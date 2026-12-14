@@ -1,0 +1,11 @@
+{
+  "module_name": "05_quantum_mps_vqe",
+  "ops": [
+    {
+      "op": "replace_node",
+      "target_id": null,
+      "target_fn": "vqe_4q_ansatz",
+      "replacement_src": "pub qkernel vqe_4q_ansatz(theta0: f64, theta1: f64) -> [bool; 4] {\n  let mut q = qreg<4>()\n  for i in 0..4 {\n    h(&mut q[i])\n    ry(&mut q[i], theta0)\n  }\n  for j in 0..3 {\n    cnot(&mut q[j], &mut q[j + 1])\n  }\n  for i in 0..4 {\n    rz(&mut q[i], theta1)\n  }\n  measure_all(q)\n}"
+    }
+  ]
+}

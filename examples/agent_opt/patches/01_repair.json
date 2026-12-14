@@ -1,0 +1,11 @@
+{
+  "module_name": "01_gamedev_rollback_physics",
+  "ops": [
+    {
+      "op": "replace_node",
+      "target_id": null,
+      "target_fn": "main",
+      "replacement_src": "pub fn main() {\n  region sim {\n    let n: usize = 65536\n    let px = alloc<f32>(n) in sim\n    let py = alloc<f32>(n) in sim\n    let pz = alloc<f32>(n) in sim\n    let vx = alloc<f32>(n) in sim\n    let vy = alloc<f32>(n) in sim\n    let vz = alloc<f32>(n) in sim\n    let mass = alloc<f32>(n) in sim\n    let w = alloc<f32>(16) in sim\n    for i in 0..n {\n      let fi = (i % 256usize) as f32\n      px[i] = (fi - 128.0f32) * 0.03125f32\n      py[i] = (fi * 0.5f32 + 8.0f32) * 0.0625f32\n      pz[i] = (256usize - i % 256usize) as f32 * 0.03125f32\n      vx[i] = 0.25f32\n      vy[i] = -0.125f32\n      vz[i] = 0.1875f32\n      mass[i] = 1.0f32 + fi * 0.00390625f32\n    }\n    w[0] = 0.25f32\n    w[1] = -0.125f32\n    w[2] = 0.5f32\n    w[3] = 0.125f32\n    w[4] = -0.25f32\n    w[5] = 0.375f32\n    w[6] = -0.125f32\n    w[7] = 0.625f32\n    w[8] = 0.125f32\n    w[9] = -0.375f32\n    w[10] = 0.25f32\n    w[11] = -0.125f32\n    w[12] = 0.05f32\n    w[13] = 0.1f32\n    w[14] = -0.05f32\n    w[15] = 0.025f32\n    let mut checksum = 0.0\n    for f in 0..256 {\n      region frame {\n        let scores = alloc<f32>(n) in frame\n        let dt = 0.016f32 + (f % 4) as f32 * 0.0005f32\n        step_physics_and_score(px, py, pz, vx, vy, vz, mass, w, scores, dt, 0.995f32, n)\n        checksum += sum_npc_scores(scores, n)\n      }\n    }\n    print_f64(checksum)\n  }\n}"
+    }
+  ]
+}

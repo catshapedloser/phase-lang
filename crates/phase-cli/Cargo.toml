@@ -1,0 +1,28 @@
+[package]
+name = "phase-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "phasec"
+path = "src/main.rs"
+
+[[example]]
+name = "run_agent_pipeline"
+path = "../../examples/agent_opt/run_agent_pipeline.rs"
+
+[dependencies]
+phase-lexer.workspace = true
+phase-ast.workspace = true
+phase-parser.workspace = true
+phase-hir.workspace = true
+phase-graph.workspace = true
+phase-codegen.workspace = true
+phase-qasm.workspace = true
+phase-agent.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tempfile.workspace = true

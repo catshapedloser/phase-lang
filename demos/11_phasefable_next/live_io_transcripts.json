@@ -1,0 +1,101 @@
+{
+  "model": "PhaseFable-Next v3 (S=64 Multi-Line Causal Codegen)",
+  "raw_pass_at_1_pct": 100.0,
+  "mcts_pass_pct": 100.0,
+  "tok_per_s": 3523.9,
+  "speculative_token_drift": 0,
+  "speculative_tokens_verified": 438,
+  "all_10_categories_verified": true,
+  "transcripts": [
+    {
+      "task_id": 0,
+      "category": "bit_twiddle_popcount",
+      "generated_phase_source": "fn solve ( x : u64 , y : u64 ) -> u64 {\nlet mut t = x ^ y ;\nlet mut c = 0u64 ;\nwhile t != 0u64 {\nc += ( t & 1u64 ) ;\nt = t >> 1u64 }\nc + 0u64 }",
+      "phasec_check_exit": 0,
+      "phasec_build_exit": 0,
+      "unit_assertions_exit": 0,
+      "verified_pass": true
+    },
+    {
+      "task_id": 5,
+      "category": "number_theory_gcd",
+      "generated_phase_source": "fn solve ( x : i64 , y : i64 ) -> i64 {\nlet mut a = x ;\nlet mut b = y ;\nwhile b != 0i64 {\nlet t = a % b ;\na = b ;\nb = t }\na + 0i64 }",
+      "phasec_check_exit": 0,
+      "phasec_build_exit": 0,
+      "unit_assertions_exit": 0,
+      "verified_pass": true
+    },
+    {
+      "task_id": 10,
+      "category": "region_alloc_reduction",
+      "generated_phase_source": "fn solve ( x : f64 , y : f64 ) -> f64 {\nlet mut r = 0.0f64 ;\nregion rd {\nlet mut buf = alloc<f64>(4) in rd ;\nfor i in 0usize..4usize {\nbuf [ i ] = x * y ;\nr += buf [ i ] }\n}\nr }",
+      "phasec_check_exit": 0,
+      "phasec_build_exit": 0,
+      "unit_assertions_exit": 0,
+      "verified_pass": true
+    },
+    {
+      "task_id": 15,
+      "category": "sdf_3d_smin",
+      "generated_phase_source": "fn solve ( x : f64 , y : f64 ) -> f64 {\nlet mut a = 0.5f64 + 0.5f64 * ( y - x ) ;\nif a < 0.0f64 {\na = 0.0f64 }\n\nif a > 1.0f64 {\na = 1.0f64 }\n( 1.0f64 - a ) * y + a * x - 0.5f64 * a }",
+      "phasec_check_exit": 0,
+      "phasec_build_exit": 0,
+      "unit_assertions_exit": 0,
+      "verified_pass": true
+    },
+    {
+      "task_id": 20,
+      "category": "ml_ternary_quant",
+      "generated_phase_source": "fn solve ( x : f64 , y : f64 ) -> f64 {\nlet mut a = x ;\nif a < 0.0f64 {\na = 0.0f64 - x }\n\nif a < 0.5f64 {\n0.0f64 } else if x > 0.0f64 {\ny } else {\n0.0f64 - y }\n}",
+      "phasec_check_exit": 0,
+      "phasec_build_exit": 0,
+      "unit_assertions_exit": 0,
+      "verified_pass": true
+    },
+    {
+      "task_id": 25,
+      "category": "pacejka_lat_slip",
+      "generated_phase_source": "fn solve ( x : f64 , y : f64 ) -> f64 {\nlet mut a = x - y ;\nif a > 1.0f64 {\na = 1.0f64 }\n\nif a < 0.0f64 - 1.0f64 {\na = 0.0f64 - 1.0f64 }\nsin ( 2.0f64 * a ) * 2.0f64 }",
+      "phasec_check_exit": 0,
+      "phasec_build_exit": 0,
+      "unit_assertions_exit": 0,
+      "verified_pass": true
+    },
+    {
+      "task_id": 30,
+      "category": "binary_search_isqrt",
+      "generated_phase_source": "fn solve ( x : i64 , y : i64 ) -> i64 {\nlet mut lo = 0i64 \nlet mut hi = x \nwhile lo < hi {\nlet mid = ( lo + hi ) / 2i64 \nif mid * mid < y {\nlo = mid + 1i64 } else {\nhi = mid }\n}\nlo }",
+      "phasec_check_exit": 0,
+      "phasec_build_exit": 0,
+      "unit_assertions_exit": 0,
+      "verified_pass": true
+    },
+    {
+      "task_id": 35,
+      "category": "fnv1a_iter_hash",
+      "generated_phase_source": "fn solve ( x : u64 , y : u64 ) -> u64 {\nlet mut a = 2166136261u64 ;\nlet mut i = 0u64 ;\nwhile i < 13u64 {\na = ( a ^ ( x + i ) ) * 16777619u64 ;\ni += 1u64 }\na ^ y }",
+      "phasec_check_exit": 0,
+      "phasec_build_exit": 0,
+      "unit_assertions_exit": 0,
+      "verified_pass": true
+    },
+    {
+      "task_id": 40,
+      "category": "fib_iter_loop",
+      "generated_phase_source": "fn solve ( x : i64 , y : i64 ) -> i64 {\nlet mut a = 0i64 \nlet mut b = 1i64 ;\nlet mut i = 0i64 ;\nwhile i < x {\nlet t = a + b ;\na = b ;\nb = t ;\ni += 1i64 }\na + y }",
+      "phasec_check_exit": 0,
+      "phasec_build_exit": 0,
+      "unit_assertions_exit": 0,
+      "verified_pass": true
+    },
+    {
+      "task_id": 45,
+      "category": "xorshift64_4hop",
+      "generated_phase_source": "fn solve ( x : u64 , y : u64 ) -> u64 {\nlet mut a = x ^ ( x << 13u64 ) ;\na = a ^ ( a >> 17u64 ) ;\na = a ^ ( a << 31u64 ) ;\n( a + y ) * 16777619u64 }",
+      "phasec_check_exit": 0,
+      "phasec_build_exit": 0,
+      "unit_assertions_exit": 0,
+      "verified_pass": true
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/phase-lexer",
+    "crates/phase-ast",
+    "crates/phase-parser",
+    "crates/phase-hir",
+    "crates/phase-graph",
+    "crates/phase-egraph",
+    "crates/phase-par",
+    "crates/phase-codegen",
+    "crates/phase-qasm",
+    "crates/phase-tensor",
+    "crates/phase-agent",
+    "crates/phase-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+clap = { version = "4.6", features = ["derive"] }
+tempfile = "3.27"
+phase-lexer = { path = "crates/phase-lexer" }
+phase-ast = { path = "crates/phase-ast" }
+phase-parser = { path = "crates/phase-parser" }
+phase-hir = { path = "crates/phase-hir" }
+phase-graph = { path = "crates/phase-graph" }
+phase-egraph = { path = "crates/phase-egraph" }
+phase-par = { path = "crates/phase-par" }
+phase-codegen = { path = "crates/phase-codegen" }
+phase-qasm = { path = "crates/phase-qasm" }
+phase-tensor = { path = "crates/phase-tensor" }
+phase-agent = { path = "crates/phase-agent" }

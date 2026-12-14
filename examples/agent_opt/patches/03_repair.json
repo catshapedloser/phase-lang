@@ -1,0 +1,11 @@
+{
+  "module_name": "03_ml_fused_mlp_gemm",
+  "ops": [
+    {
+      "op": "replace_node",
+      "target_id": null,
+      "target_fn": "main",
+      "replacement_src": "#gpu\npub fn main() {\n  region r {\n    let m: usize = 2048\n    let n: usize = 2048\n    let k: usize = 2048\n    let a = alloc<f32>(m * k) in r\n    let b = alloc<f32>(k * n) in r\n    let bias = alloc<f32>(n) in r\n    let c = alloc<f32>(m * n) in r\n    for i in 0..m * k {\n      a[i] = (i % 17usize) as f32 * 0.015625f32 - 0.1f32\n    }\n    for i in 0..k * n {\n      b[i] = (i % 13usize) as f32 * 0.015625f32 - 0.08f32\n    }\n    for j in 0..n {\n      bias[j] = (j % 7usize) as f32 * 0.0625f32\n    }\n    let mut loss_sum = 0.0\n    for step in 0..12 {\n      mlp_gemm_bias_relu(a, b, bias, c, m, n, k)\n      loss_sum += mlp_loss_reduce(c, m * n) * (0.00001 + step as f64 * 0.000001)\n    }\n    print_f64(loss_sum)\n  }\n}"
+    }
+  ]
+}

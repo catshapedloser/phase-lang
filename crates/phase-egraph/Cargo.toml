@@ -1,0 +1,15 @@
+[package]
+name = "phase-egraph"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+phase-lexer = { workspace = true }
+phase-ast = { workspace = true }
+phase-hir = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+phase-parser = { workspace = true }

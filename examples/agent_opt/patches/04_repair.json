@@ -1,0 +1,10 @@
+{
+  "module_name": "04_systems_csr_analytics",
+  "ops": [
+    {
+      "op": "delete_node",
+      "target_id": null,
+      "target_fn": "escape_probe"
+    }
+  ]
+}

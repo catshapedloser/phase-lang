@@ -1,0 +1,11 @@
+[package]
+name = "phase-parser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+phase-lexer = { workspace = true }
+phase-ast = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }

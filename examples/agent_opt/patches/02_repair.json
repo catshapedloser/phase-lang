@@ -1,0 +1,11 @@
+{
+  "module_name": "02_gamedev_raymarch_fields",
+  "ops": [
+    {
+      "op": "replace_node",
+      "target_id": null,
+      "target_fn": "raymarch_batch",
+      "replacement_src": "pub fn raymarch_batch(ox: &[f32], oy: &[f32], oz: &[f32], dx: &[f32], dy: &[f32], dz: &[f32], out_radiance: &mut [f32], n_rays: usize, time_t: f32)\n  requires ox.len == n_rays && oy.len == n_rays && oz.len == n_rays && dx.len == n_rays && dy.len == n_rays && dz.len == n_rays && out_radiance.len == n_rays\n{\n  par for i in 0..n_rays {\n    let rox = ox[i]\n    let roy = oy[i]\n    let roz = oz[i]\n    let rdx = dx[i]\n    let rdy = dy[i]\n    let rdz = dz[i]\n    let mut accum = 0.0f32\n    let mut trans = 1.0f32\n    for s in 0..32 {\n      let t = 0.1f32 + s as f32 * 0.14f32\n      let px = rox + rdx * t\n      let py = roy + rdy * t\n      let pz = roz + rdz * t\n      let d0 = (px - 0.5f32) * (px - 0.5f32) + py * py + (pz - 2.0f32) * (pz - 2.0f32)\n      let d1 = (px + 0.6f32) * (px + 0.6f32) + (py - 0.3f32) * (py - 0.3f32) + (pz - 2.4f32) * (pz - 2.4f32)\n      let s0 = d0 - 0.36f32\n      let s1 = d1 - 0.25f32\n      let sdf = if s0 < s1 { s0 } else { s1 }\n      let density = if sdf < 0.4f32 { (0.4f32 - sdf) * 0.22f32 } else { 0.02f32 }\n      let light = 0.5f32 + 0.25f32 * ((px + py + time_t) * 0.125f32)\n      let contrib = trans * density * (if light > 0.05f32 { light } else { 0.05f32 })\n      accum += contrib\n      trans = trans * (1.0f32 - density * 0.35f32)\n    }\n    out_radiance[i] = accum + (1.0f32 - trans) * 0.15f32\n  }\n}"
+    }
+  ]
+}

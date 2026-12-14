@@ -1,0 +1,36 @@
+# Rust / Cargo build outputs
+target/
+**/*.rs.bk
+
+# macOS debug symbols & OS junk
+*.dSYM/
+.DS_Store
+
+# Raw uncompressed renders, videos & compiled artifacts
+*.ppm
+*.mp4
+*.dylib
+*.so
+*.o
+*.a
+*.phbin
+
+# Logs, temporary files & profiler dumps
+*.log
+*.tmp
+*.profraw
+*.profdata
+phase.output
+phase.tab.c
+phase.tab.h
+
+# Secrets & environment files
+.env
+.env.*
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Local evolution locks / scratch
+.phase/evolution.lock

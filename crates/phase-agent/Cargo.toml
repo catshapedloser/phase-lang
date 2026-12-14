@@ -1,0 +1,18 @@
+[package]
+name = "phase-agent"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+phase-lexer = { path = "../phase-lexer" }
+phase-ast = { path = "../phase-ast" }
+phase-parser = { path = "../phase-parser" }
+phase-hir = { path = "../phase-hir" }
+phase-graph = { path = "../phase-graph" }
+phase-egraph = { path = "../phase-egraph" }
+phase-codegen = { path = "../phase-codegen" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tempfile = "3.27"

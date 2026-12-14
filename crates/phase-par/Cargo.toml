@@ -1,0 +1,15 @@
+[package]
+name = "phase-par"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+phase-ast = { workspace = true }
+phase-hir = { workspace = true }
+phase-egraph = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+phase-lexer = { workspace = true }
+phase-parser = { workspace = true }

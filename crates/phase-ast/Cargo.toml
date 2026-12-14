@@ -1,0 +1,9 @@
+[package]
+name = "phase-ast"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+phase-lexer = { workspace = true }
+serde = { workspace = true }

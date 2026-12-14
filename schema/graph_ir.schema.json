@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://phase-lang.org/schema/graph_ir.v1.schema.json",
+  "title": "Phase Dual-Representation Canonical Graph IR (v1)",
+  "type": "object",
+  "required": ["version", "module", "strings", "spans", "regions", "types", "nodes", "edges", "roots"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "module": { "type": "string", "minLength": 1 },
+    "strings": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "spans": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "file_str", "start_byte", "end_byte", "line", "col"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "integer", "minimum": 0 },
+          "file_str": { "type": "integer", "minimum": 0 },
+          "start_byte": { "type": "integer", "minimum": 0 },
+          "end_byte": { "type": "integer", "minimum": 0 },
+          "line": { "type": "integer", "minimum": 1 },
+          "col": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "regions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name_str", "parent_region", "span_id"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "integer", "minimum": 0 },
+          "name_str": { "type": "integer", "minimum": 0 },
+          "parent_region": { "type": ["integer", "null"], "minimum": 0 },
+          "span_id": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "types": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "mode", "kind", "region_id"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "integer", "minimum": 0 },
+          "mode": { "type": "string", "enum": ["copy", "aff", "lin"] },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "Unit", "Bool", "Int", "UInt", "Float", "Str", "Char",
+              "Named", "Struct", "Enum", "Alias",
+              "Ref", "MutRef", "Slice", "MutSlice", "Ptr", "MutPtr", "Array", "Tuple", "Fn",
+              "Tensor", "Mps", "QBit", "QReg", "Infer", "SoaTable", "Bit1", "Trit2"
+            ]
+          },
+          "region_id": { "type": ["integer", "null"], "minimum": 0 },
+          "name_str": { "type": ["integer", "null"], "minimum": 0 },
+          "bit_width": { "type": ["integer", "null"], "minimum": 0 },
+          "elem_type": { "type": ["integer", "null"], "minimum": 0 },
+          "param_types": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+          "dim_nodes": { "type": "array", "items": { "type": "integer", "minimum": 0 } }
+        }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "type_id", "region_id", "linearity_mask", "effect_mask", "span_id", "flags"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "integer", "minimum": 0 },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "Program", "Mod", "Use", "Const", "TypeAlias", "TypeParam", "TypeRef",
+              "StructDecl", "SoaTableDecl", "EnumDecl", "FieldDecl", "VariantDecl",
+              "ExternDecl", "ExternFn", "FnDecl", "QKernelDecl", "Param", "Binding", "ContractRequires", "ContractEnsures",
+              "Block", "Let", "Assign", "Return", "Break", "Continue", "Invariant", "Assert",
+              "Region", "ParBlock", "ParFor", "ParReduce", "For", "While", "UnsafeBlock",
+              "Literal", "PathRef", "TupleLit", "ArrayLit", "Alloc", "QRegNew", "TensorNew", "MpsNew",
+              "TensorContract", "ContractTerm",
+              "UnaryOp", "BinaryOp", "Range", "Cast", "FieldAccess", "Index", "Call", "NamedArg",
+              "If", "Match", "MatchArm", "Closure", "Pattern", "Attr"
+            ]
+          },
+          "type_id": { "type": "integer", "minimum": 0 },
+          "region_id": { "type": "integer", "minimum": 0 },
+          "linearity_mask": { "type": "integer", "minimum": 0, "maximum": 255 },
+          "effect_mask": { "type": "integer", "minimum": 0, "maximum": 65535 },
+          "span_id": { "type": "integer", "minimum": 0 },
+          "op_or_name_str": { "type": ["integer", "null"], "minimum": 0 },
+          "aux_str": { "type": ["integer", "null"], "minimum": 0 },
+          "imm_i64": { "type": ["integer", "null"] },
+          "imm_u64": { "type": ["integer", "null"], "minimum": 0 },
+          "imm_f64": { "type": ["number", "null"] },
+          "flags": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["src", "dst", "kind", "slot", "order"],
+        "additionalProperties": false,
+        "properties": {
+          "src": { "type": "integer", "minimum": 0 },
+          "dst": { "type": "integer", "minimum": 0 },
+          "kind": {
+            "type": "string",
+            "enum": ["AstChild", "Data", "Control", "Region", "Borrow", "LinearConsume", "TensorContract", "ContractObligation"]
+          },
+          "slot": {
+            "type": "string",
+            "enum": [
+              "item", "attr", "arg", "type_param", "type_ref", "field", "variant", "payload",
+              "param", "ret_type", "requires", "ensures", "stmt", "tail",
+              "pattern", "init", "lhs", "rhs", "value", "cond", "iter_var",
+              "iter_range", "body", "then_branch", "else_branch", "scrutinee",
+              "arm", "term", "dim", "target", "index", "elem"
+            ]
+          },
+          "order": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "roots": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 0 }
+    }
+  }
+}

@@ -1,0 +1,80 @@
+{
+  "target_fn": "csr_pagerank_pull",
+  "static_ir": {
+    "work_ops": 40370176.0,
+    "is_gemm": false,
+    "has_soa": true,
+    "has_indirect_index": true,
+    "is_quantum": false,
+    "is_tensor_mpo": false
+  },
+  "baseline_ms": 81.557875,
+  "best_ms": 64.297833,
+  "speedup": 1.2684389379032417,
+  "baseline_instructions": 4938495436,
+  "best_instructions": 4123022425,
+  "baseline_output": "2.43298953056335\n",
+  "best_schedule": {
+    "backend": "CpuGcd",
+    "tile": 64,
+    "unroll": 4,
+    "soa_fuse": 3,
+    "requires_assume": true,
+    "faulty_inject": false
+  },
+  "best_source": "#simd\n#tile(64, 64)\n#unroll(4)\n#fast_math\npub fn csr_pagerank_pull(row_ptr: &[usize], col_idx: &[usize], edge_w: &[f32], contrib0: &[f32], contrib1: &[f32], contrib2: &[f32], contrib3: &[f32], next0: &mut [f32], next1: &mut [f32], next2: &mut [f32], next3: &mut [f32], n: usize, damping: f32)\n  requires row_ptr.len == n + 1 && contrib0.len == n && contrib1.len == n && contrib2.len == n && contrib3.len == n && next0.len == n && next1.len == n && next2.len == n && next3.len == n\n{\n  let base = (1.0f32 - damping) / n as f32\n  par for u in 0..n {\n    let mut s0 = 0.0f32\n    let mut s1 = 0.0f32\n    let mut s2 = 0.0f32\n    let mut s3 = 0.0f32\n    for e in row_ptr[u]..row_ptr[u + 1] {\n      let v = col_idx[e]\n      let w = edge_w[e]\n      let c0_v = contrib0[v]\n      let c1_v = contrib1[v]\n      let c2_v = contrib2[v]\n      let c3_v = contrib3[v]\n      let inv_w = 1.0f32 / (1.0f32 + w * 0.25f32)\n      let w2 = w * w * 0.125f32\n      s0 += c0_v * inv_w + c1_v * w2\n      s1 += c1_v * inv_w + c2_v * w2\n      s2 += c2_v * inv_w + c3_v * w2\n      s3 += c3_v * inv_w + c0_v * w2\n    }\n    let mut x0 = base + damping * (s0 + 0.0625f32 * s1)\n    let mut x1 = base + damping * (s1 + 0.0625f32 * s2)\n    let mut x2 = base + damping * (s2 + 0.0625f32 * s3)\n    let mut x3 = base + damping * (s3 + 0.0625f32 * s0)\n    for hop in 0..8 {\n      let norm = 1.0f32 / (1.0f32 + x0 * x0 + x1 * x1 + x2 * x2 + x3 * x3)\n      let nx0 = base + damping * (x0 * (1.0f32 - 0.05f32 * norm) + 0.0625f32 * x1)\n      let nx1 = base + damping * (x1 * (1.0f32 - 0.05f32 * norm) + 0.0625f32 * x2)\n      let nx2 = base + damping * (x2 * (1.0f32 - 0.05f32 * norm) + 0.0625f32 * x3)\n      let nx3 = base + damping * (x3 * (1.0f32 - 0.05f32 * norm) + 0.0625f32 * x0)\n      x0 = nx0\n      x1 = nx1\n      x2 = nx2\n      x3 = nx3\n      let _h = hop\n    }\n    next0[u] = x0\n    next1[u] = x1\n    next2[u] = x2\n    next3[u] = x3\n  }\n}\n\npub fn pagerank_l1_swap(r0: &mut [f32], r1: &mut [f32], r2: &mut [f32], r3: &mut [f32], out_deg: &[f32], c0: &mut [f32], c1: &mut [f32], c2: &mut [f32], c3: &mut [f32], n0: &[f32], n1: &[f32], n2: &[f32], n3: &[f32], n: usize) -> f64\n  requires r0.len == n && r1.len == n && r2.len == n && r3.len == n && out_deg.len == n && c0.len == n && c1.len == n && c2.len == n && c3.len == n && n0.len == n && n1.len == n && n2.len == n && n3.len == n\n{\n  par reduce(+, 0.0) for u in 0..n {\n    let d = abs((n0[u] - r0[u]) as f64) + abs((n1[u] - r1[u]) as f64) + abs((n2[u] - r2[u]) as f64) + abs((n3[u] - r3[u]) as f64)\n    let inv_d = 1.0f32 / out_deg[u]\n    r0[u] = n0[u]\n    r1[u] = n1[u]\n    r2[u] = n2[u]\n    r3[u] = n3[u]\n    c0[u] = n0[u] * inv_d\n    c1[u] = n1[u] * inv_d\n    c2[u] = n2[u] * inv_d\n    c3[u] = n3[u] * inv_d\n    d\n  }\n}\n\npub fn main() {\n  region g {\n    let n: usize = 16384\n    let deg: usize = 64\n    let m: usize = n * deg\n    let row_ptr = alloc<usize>(n + 1usize) in g\n    let col_idx = alloc<usize>(m) in g\n    let edge_w = alloc<f32>(m) in g\n    let out_deg = alloc<f32>(n) in g\n    let r0 = alloc<f32>(n) in g\n    let r1 = alloc<f32>(n) in g\n    let r2 = alloc<f32>(n) in g\n    let r3 = alloc<f32>(n) in g\n    let c0 = alloc<f32>(n) in g\n    let c1 = alloc<f32>(n) in g\n    let c2 = alloc<f32>(n) in g\n    let c3 = alloc<f32>(n) in g\n    let n0 = alloc<f32>(n) in g\n    let n1 = alloc<f32>(n) in g\n    let n2 = alloc<f32>(n) in g\n    let n3 = alloc<f32>(n) in g\n    let init_r = 1.0f32 / n as f32\n    let init_c = init_r / deg as f32\n    for u in 0..n {\n      row_ptr[u] = u * deg\n      out_deg[u] = deg as f32\n      r0[u] = init_r\n      r1[u] = init_r * 0.5f32\n      r2[u] = init_r * 0.25f32\n      r3[u] = init_r * 0.125f32\n      c0[u] = init_c\n      c1[u] = init_c * 0.5f32\n      c2[u] = init_c * 0.25f32\n      c3[u] = init_c * 0.125f32\n      for k in 0..deg {\n        let e = u * deg + k\n        col_idx[e] = (u + k * 7919usize + 1usize) % n\n        edge_w[e] = 0.875f32 + (k % 4usize) as f32 * 0.0625f32\n      }\n    }\n    row_ptr[n] = m\n    let mut l1 = 0.0\n    for iter in 0..96 {\n      csr_pagerank_pull(row_ptr, col_idx, edge_w, c0, c1, c2, c3, n0, n1, n2, n3, n, 0.85f32)\n      l1 += pagerank_l1_swap(r0, r1, r2, r3, out_deg, c0, c1, c2, c3, n0, n1, n2, n3, n) * (1.0 + iter as f64 * 0.001)\n    }\n    print_f64(l1)\n  }\n}\n",
+  "verified_win": true,
+  "oracle_rejects": 0,
+  "crc_rejects": 0,
+  "rollbacks": 0,
+  "trials": [
+    {
+      "label": "CPU-GCD(t=16,u=1,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 77.361792,
+      "instructions_retired": 4472395089
+    },
+    {
+      "label": "CPU-GCD(t=16,u=4,f=0,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 68.699792,
+      "instructions_retired": 4543854337
+    },
+    {
+      "label": "CPU-GCD(t=64,u=4,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 64.297833,
+      "instructions_retired": 4123022425
+    },
+    {
+      "label": "CPU-GCD(t=1,u=4,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 71.144959,
+      "instructions_retired": 4121632418
+    },
+    {
+      "label": "CPU-GCD(t=16,u=1,f=0,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 85.02908400000001,
+      "instructions_retired": 4949639507
+    },
+    {
+      "label": "NEON-1T(t=1,u=4,f=0,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 71.169042,
+      "instructions_retired": 4553953013
+    }
+  ]
+}

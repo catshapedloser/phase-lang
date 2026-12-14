@@ -1,0 +1,80 @@
+{
+  "target_fn": "raymarch_batch",
+  "static_ir": {
+    "work_ops": 138543104.0,
+    "is_gemm": false,
+    "has_soa": true,
+    "has_indirect_index": false,
+    "is_quantum": false,
+    "is_tensor_mpo": false
+  },
+  "baseline_ms": 77.05099999999999,
+  "best_ms": 49.22175,
+  "speedup": 1.5653852209643093,
+  "baseline_instructions": 6555178690,
+  "best_instructions": 4394978558,
+  "baseline_output": "1527348.98888522\n",
+  "best_schedule": {
+    "backend": "CpuGcd",
+    "tile": 1,
+    "unroll": 1,
+    "soa_fuse": 3,
+    "requires_assume": true,
+    "faulty_inject": false
+  },
+  "best_source": "#simd\n#fast_math\npub fn raymarch_batch(ox: &[f32], oy: &[f32], oz: &[f32], dx: &[f32], dy: &[f32], dz: &[f32], out_radiance: &mut [f32], n_rays: usize, time_t: f32)\n  requires ox.len == n_rays && oy.len == n_rays && oz.len == n_rays && dx.len == n_rays && dy.len == n_rays && dz.len == n_rays && out_radiance.len == n_rays\n{\n  par for i in 0..n_rays {\n    let rox = ox[i]\n    let roy = oy[i]\n    let roz = oz[i]\n    let rdx = dx[i]\n    let rdy = dy[i]\n    let rdz = dz[i]\n    let mut accum = 0.0f32\n    let mut trans = 1.0f32\n    for s in 0..32 {\n      let t = 0.1f32 + s as f32 * 0.14f32\n      let px = rox + rdx * t\n      let py = roy + rdy * t\n      let pz = roz + rdz * t\n      let d0 = (px - 0.5f32) * (px - 0.5f32) + py * py + (pz - 2.0f32) * (pz - 2.0f32)\n      let d1 = (px + 0.6f32) * (px + 0.6f32) + (py - 0.3f32) * (py - 0.3f32) + (pz - 2.4f32) * (pz - 2.4f32)\n      let s0 = d0 - 0.36f32\n      let s1 = d1 - 0.25f32\n      let sdf = if s0 < s1 {\n        s0\n      } else {\n        s1\n      }\n      let density = if sdf < 0.4f32 {\n        (0.4f32 - sdf) * 0.22f32\n      } else {\n        0.02f32\n      }\n      let light = 0.5f32 + 0.25f32 * ((px + py + time_t) * 0.125f32)\n      let contrib = trans * density * (if light > 0.05f32 {\n        light\n      } else {\n        0.05f32\n      })\n      accum += contrib\n      trans = trans * (1.0f32 - density * 0.35f32)\n    }\n    out_radiance[i] = accum + (1.0f32 - trans) * 0.15f32\n  }\n}\n\npub fn reduce_radiance(out_radiance: &[f32], n_rays: usize) -> f64\n  requires out_radiance.len == n_rays\n{\n  par reduce(+, 0.0) for i in 0..n_rays {\n    out_radiance[i] as f64\n  }\n}\n\npub fn main() {\n  region frame {\n    let n_rays: usize = 131072\n    let ox = alloc<f32>(n_rays) in frame\n    let oy = alloc<f32>(n_rays) in frame\n    let oz = alloc<f32>(n_rays) in frame\n    let dx = alloc<f32>(n_rays) in frame\n    let dy = alloc<f32>(n_rays) in frame\n    let dz = alloc<f32>(n_rays) in frame\n    let out_radiance = alloc<f32>(n_rays) in frame\n    for i in 0..n_rays {\n      let u = (i % 512usize) as f32 * 0.00390625f32 - 1.0f32\n      let v = (i / 512usize) as f32 * 0.0078125f32 - 1.0f32\n      ox[i] = u * 0.25f32\n      oy[i] = v * 0.25f32\n      oz[i] = -1.5f32\n      let inv_norm = 1.0f32 / (u * u + v * v + 1.0f32)\n      dx[i] = u * inv_norm\n      dy[i] = v * inv_norm\n      dz[i] = inv_norm\n    }\n    let mut total = 0.0\n    for pass in 0..32 {\n      let time_t = pass as f32 * 0.125f32\n      raymarch_batch(ox, oy, oz, dx, dy, dz, out_radiance, n_rays, time_t)\n      total += reduce_radiance(out_radiance, n_rays)\n    }\n    print_f64(total)\n  }\n}\n",
+  "verified_win": true,
+  "oracle_rejects": 0,
+  "crc_rejects": 0,
+  "rollbacks": 0,
+  "trials": [
+    {
+      "label": "CPU-GCD(t=16,u=1,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 70.153875,
+      "instructions_retired": 4398545148
+    },
+    {
+      "label": "CPU-GCD(t=16,u=4,f=0,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 102.375125,
+      "instructions_retired": 7110935506
+    },
+    {
+      "label": "CPU-GCD(t=64,u=1,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 58.632166999999995,
+      "instructions_retired": 4398770714
+    },
+    {
+      "label": "CPU-GCD(t=1,u=4,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 54.70316699999999,
+      "instructions_retired": 4751425195
+    },
+    {
+      "label": "CPU-GCD(t=16,u=2,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 57.370791999999994,
+      "instructions_retired": 4569949136
+    },
+    {
+      "label": "CPU-GCD(t=1,u=1,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 49.22175,
+      "instructions_retired": 4394978558
+    }
+  ]
+}

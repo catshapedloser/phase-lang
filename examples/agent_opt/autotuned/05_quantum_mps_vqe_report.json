@@ -1,0 +1,80 @@
+{
+  "target_fn": "vqe_ising_shot_batch",
+  "static_ir": {
+    "work_ops": 305397879.0,
+    "is_gemm": false,
+    "has_soa": true,
+    "has_indirect_index": false,
+    "is_quantum": true,
+    "is_tensor_mpo": true
+  },
+  "baseline_ms": 119.908958,
+  "best_ms": 80.878084,
+  "speedup": 1.4825890039630514,
+  "baseline_instructions": 9677334007,
+  "best_instructions": 6606845492,
+  "baseline_output": "-13.6167881477526\n",
+  "best_schedule": {
+    "backend": "CpuGcd",
+    "tile": 1,
+    "unroll": 4,
+    "soa_fuse": 3,
+    "requires_assume": true,
+    "faulty_inject": false
+  },
+  "best_source": "pub qkernel vqe_4q_ansatz(theta0: f64, theta1: f64) -> [bool; 4] {\n  let mut q = qreg<4>()\n  for i in 0..4 {\n    h(&mut q[i])\n    ry(&mut q[i], theta0)\n  }\n  for j in 0..3 {\n    cnot(&mut q[j], &mut q[j + 1])\n  }\n  for i in 0..4 {\n    rz(&mut q[i], theta1)\n  }\n  measure_all(q)\n}\n\n#simd\n#unroll(4)\n#fast_math\npub fn vqe_ising_shot_batch(angles: &[f64], couplings: &[f64], energies: &mut [f64], n_shots: usize, n_terms: usize)\n  requires angles.len == n_shots && couplings.len == n_terms && energies.len == n_shots\n{\n  par for s in 0..n_shots {\n    let th = angles[s]\n    let mut e0 = 0.0\n    let mut e1 = 0.0\n    let mut e2 = 0.0\n    let mut e3 = 0.0\n    let c0 = cos(th)\n    let s0 = sin(th)\n    let mut c_val = c0\n    let mut s_val = s0\n    for t in 0..n_terms {\n      let j_t = couplings[t]\n      let next_c = c_val * 0.99609375 - s_val * 0.087890625\n      let next_s = s_val * 0.99609375 + c_val * 0.087890625\n      c_val = next_c\n      s_val = next_s\n      let c2 = c_val * c_val - s_val * s_val\n      let cs = c_val * s_val\n      e0 += j_t * c2\n      e1 += 0.5 * j_t * cs\n      e2 += 0.25 * j_t * (c2 * c0 + cs * s0)\n      e3 += 0.125 * j_t * (cs * c0 - c2 * s0)\n    }\n    energies[s] = e0 + e1 + e2 + e3\n  }\n}\n\npub fn mean_energy(energies: &[f64], n_shots: usize) -> f64\n  requires energies.len == n_shots\n{\n  let sum = par reduce(+, 0.0) for s in 0..n_shots {\n    energies[s]\n  }\n  sum / n_shots as f64\n}\n\npub fn main() {\n  let h_gate: [f64; 8] = [0.7071067811865475, 0.0, 0.7071067811865475, 0.0, 0.7071067811865475, 0.0, -0.7071067811865475, 0.0]\n  let cnot_gate: [f64; 32] = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]\n  let mut mps16 = mps<f64>[16usize; 8usize]()\n  mps16.apply_1q(0usize, &h_gate)\n  for q in 0usize..15usize {\n    mps16.apply_2q_svd(q, &cnot_gate, 8usize, 1e-12)\n  }\n  let mps_zz = mps16.exp_zz(0usize, 15usize)\n  if abs(mps_zz - 1.0) >= 1e-9 {\n    print_f64(-9999.0)\n  }\n  let mut q_parity = 0.0\n  for qshot in 0..8 {\n    let bits = vqe_4q_ansatz(0.35 + qshot as f64 * 0.05, 0.25)\n    let p_term = if bits[0] == bits[3] {\n      1.0\n    } else {\n      -1.0\n    }\n    q_parity += p_term\n  }\n  region qsim {\n    let n_shots: usize = 262144\n    let n_terms: usize = 96\n    let angles = alloc<f64>(n_shots) in qsim\n    let couplings = alloc<f64>(n_terms) in qsim\n    let energies = alloc<f64>(n_shots) in qsim\n    for s in 0..n_shots {\n      angles[s] = 0.15 + (s % 1024usize) as f64 * 0.0012\n    }\n    for t in 0..n_terms {\n      couplings[t] = if t % 2usize == 0usize {\n        0.75\n      } else {\n        -0.5\n      }\n    }\n    let mut total_e = q_parity * 0.0001\n    for ep in 0..12 {\n      vqe_ising_shot_batch(angles, couplings, energies, n_shots, n_terms)\n      total_e += mean_energy(energies, n_shots) * (1.0 + ep as f64 * 0.01)\n    }\n    print_f64(total_e + mps_zz)\n  }\n}\n",
+  "verified_win": true,
+  "oracle_rejects": 0,
+  "crc_rejects": 0,
+  "rollbacks": 0,
+  "trials": [
+    {
+      "label": "CPU-GCD(t=16,u=1,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 117.321166,
+      "instructions_retired": 6652113827
+    },
+    {
+      "label": "CPU-GCD(t=16,u=4,f=0,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 97.34875,
+      "instructions_retired": 6833774287
+    },
+    {
+      "label": "CPU-GCD(t=64,u=4,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 96.29870799999999,
+      "instructions_retired": 6606098734
+    },
+    {
+      "label": "CPU-GCD(t=1,u=4,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 80.878084,
+      "instructions_retired": 6606845492
+    },
+    {
+      "label": "CPU-GCD(t=16,u=4,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 95.00966700000001,
+      "instructions_retired": 6611849711
+    },
+    {
+      "label": "CPU-GCD(t=16,u=2,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 87.657916,
+      "instructions_retired": 6515409076
+    }
+  ]
+}

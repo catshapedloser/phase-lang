@@ -1,0 +1,19 @@
+[package]
+name = "phase-codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+phase-lexer.workspace = true
+phase-ast.workspace = true
+phase-hir.workspace = true
+phase-egraph.workspace = true
+phase-par.workspace = true
+phase-qasm.workspace = true
+phase-tensor.workspace = true
+thiserror.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+phase-parser.workspace = true

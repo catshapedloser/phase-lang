@@ -1,0 +1,80 @@
+{
+  "target_fn": "mlp_gemm_bias_relu",
+  "static_ir": {
+    "work_ops": 103137937408.0,
+    "is_gemm": true,
+    "has_soa": true,
+    "has_indirect_index": false,
+    "is_quantum": false,
+    "is_tensor_mpo": false
+  },
+  "baseline_ms": 181.14649999999997,
+  "best_ms": 112.842792,
+  "speedup": 1.6052996987171317,
+  "baseline_instructions": 1306973432,
+  "best_instructions": 332008602,
+  "baseline_output": "695.347989694703\n",
+  "best_schedule": {
+    "backend": "MetalGpu",
+    "tile": 64,
+    "unroll": 1,
+    "soa_fuse": 3,
+    "requires_assume": true,
+    "faulty_inject": false
+  },
+  "best_source": "#gpu\n#tile(64, 64)\n#fast_math\npub fn mlp_gemm_bias_relu(a: &[f32], b: &[f32], bias: &[f32], c: &mut [f32], m: usize, n: usize, k: usize)\n  requires a.len == m * k && b.len == k * n && bias.len == n && c.len == m * n\n{\n  par for i in 0..m {\n    for j in 0..n {\n      let mut acc = 0.0f32\n      for p in 0..k {\n        acc += a[i * k + p] * b[p * n + j]\n      }\n      let z = acc + bias[j]\n      c[i * n + j] = if z > 0.0f32 {\n        z\n      } else {\n        0.0f32\n      }\n    }\n  }\n}\n\npub fn mlp_loss_reduce(c: &[f32], n_elems: usize) -> f64\n  requires c.len == n_elems\n{\n  par reduce(+, 0.0) for idx in 0..n_elems {\n    c[idx] as f64\n  }\n}\n\n#gpu\npub fn main() {\n  region r {\n    let m: usize = 2048\n    let n: usize = 2048\n    let k: usize = 2048\n    let a = alloc<f32>(m * k) in r\n    let b = alloc<f32>(k * n) in r\n    let bias = alloc<f32>(n) in r\n    let c = alloc<f32>(m * n) in r\n    for i in 0..m * k {\n      a[i] = (i % 17usize) as f32 * 0.015625f32 - 0.1f32\n    }\n    for i in 0..k * n {\n      b[i] = (i % 13usize) as f32 * 0.015625f32 - 0.08f32\n    }\n    for j in 0..n {\n      bias[j] = (j % 7usize) as f32 * 0.0625f32\n    }\n    let mut loss_sum = 0.0\n    for step in 0..12 {\n      mlp_gemm_bias_relu(a, b, bias, c, m, n, k)\n      loss_sum += mlp_loss_reduce(c, m * n) * (0.00001 + step as f64 * 0.000001)\n    }\n    print_f64(loss_sum)\n  }\n}\n",
+  "verified_win": true,
+  "oracle_rejects": 0,
+  "crc_rejects": 0,
+  "rollbacks": 0,
+  "trials": [
+    {
+      "label": "Metal-GPU(t=64,u=1,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 112.842792,
+      "instructions_retired": 332008602
+    },
+    {
+      "label": "SME2-GCD(t=64,u=1,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 165.08,
+      "instructions_retired": 1308058508
+    },
+    {
+      "label": "SME2-GCD(t=1,u=1,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 163.54120799999998,
+      "instructions_retired": 1306107697
+    },
+    {
+      "label": "SME2-GCD(t=16,u=1,f=0,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 146.185666,
+      "instructions_retired": 1310614568
+    },
+    {
+      "label": "SME2-GCD(t=64,u=2,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 147.83070800000002,
+      "instructions_retired": 1313351747
+    },
+    {
+      "label": "SME2-GCD(t=1,u=2,f=0,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 183.594541,
+      "instructions_retired": 1310026238
+    }
+  ]
+}

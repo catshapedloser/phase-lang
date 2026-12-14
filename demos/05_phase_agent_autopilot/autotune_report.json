@@ -1,0 +1,88 @@
+{
+  "target_fn": "step_swarm_physics_ml",
+  "static_ir": {
+    "work_ops": 226623488.0,
+    "is_gemm": false,
+    "has_soa": true,
+    "has_indirect_index": false,
+    "is_quantum": false,
+    "is_tensor_mpo": false
+  },
+  "baseline_ms": 225.027375,
+  "best_ms": 95.807291,
+  "speedup": 2.348750002752922,
+  "baseline_instructions": 8380088180,
+  "best_instructions": 2586982342,
+  "baseline_output": "8706618.85609722\n",
+  "best_schedule": {
+    "backend": "CpuGcd",
+    "tile": 1,
+    "unroll": 4,
+    "soa_fuse": 3,
+    "requires_assume": true,
+    "faulty_inject": false
+  },
+  "best_source": "// Phase v2 Flagship Demo 5 — Autonomous Self-Evolving Agent Autopilot Draft (Buggy!)\n//\n// Deliberate draft defect (`E_NO_ACTIVE_REGION`): `main()` allocates `ParticleSwarm::new(n) in sim`\n// and `alloc<f32>(16) in sim` without opening `region sim { ... }`.\n// The autonomous Phase Agent Autopilot diagnoses this via `phasec query` + `phasec check --format json`,\n// synthesizes a CRC-32C binary `PHPT` patch, verifies 0 unproven contracts (< 300 us cold witness_v6),\n// and superoptimizes `step_swarm_physics_ml` via matched `-O3` vs `-O3` Contextual LinTS `phasec autotune`!\nsoa table ParticleSwarm {\n  px: f32,\n  py: f32,\n  pz: f32,\n  vx: f32,\n  vy: f32,\n  vz: f32,\n  mass: f32,\n  score: f32,\n  @cold entity_id: u64,\n  @cold faction: u64,\n}\n\n#simd\n#schedule(\"cpu_gcd\")\n#unroll(4)\n#fuse(3)\n#assume_contracts\n#fast_math\npub fn step_swarm_physics_ml(s: &mut ParticleSwarm, w: &[f32], dt: f32, damping: f32, n: usize)\n  requires s.len == n && w.len == 16\n{\n  let sub_dt: f32 = dt * 0.125f32\n  let w0: f32 = w[0]\n  let w1: f32 = w[1]\n  let w2: f32 = w[2]\n  let w3: f32 = w[3]\n  let w4: f32 = w[4]\n  let w5: f32 = w[5]\n  let w6: f32 = w[6]\n  let w7: f32 = w[7]\n  let w8: f32 = w[8]\n  let w9: f32 = w[9]\n  let w10: f32 = w[10]\n  let w11: f32 = w[11]\n  let w12: f32 = w[12]\n  let w13: f32 = w[13]\n  let w14: f32 = w[14]\n  let w15: f32 = w[15]\n  par for i in 0..n {\n    let mut x: f32 = s.px[i]\n    let mut y: f32 = s.py[i]\n    let mut z: f32 = s.pz[i]\n    let mut cvx: f32 = s.vx[i]\n    let mut cvy: f32 = s.vy[i]\n    let mut cvz: f32 = s.vz[i]\n    let m_i: f32 = s.mass[i]\n    let inv_m: f32 = if m_i > 0.0f32 {\n      1.0f32 / m_i\n    } else {\n      1.0f32\n    }\n    for sub in 0..8 {\n      let r2: f32 = x * x + y * y + z * z + 0.35f32\n      let inv_r: f32 = 1.0f32 / (r2 * 0.5f32 + 1.0f32)\n      let inv_r2: f32 = inv_r * inv_r\n      let fx: f32 = -0.22f32 * x * inv_r2 - 0.035f32 * cvx\n      let fy: f32 = -0.22f32 * y * inv_r2 - 9.81f32 * m_i * 0.008f32 - 0.035f32 * cvy\n      let fz: f32 = -0.22f32 * z * inv_r2 - 0.035f32 * cvz\n      cvx = (cvx + fx * inv_m * sub_dt) * damping\n      cvy = (cvy + fy * inv_m * sub_dt) * damping\n      cvz = (cvz + fz * inv_m * sub_dt) * damping\n      x += cvx * sub_dt\n      y += cvy * sub_dt\n      z += cvz * sub_dt\n      let _sub = sub\n    }\n    s.vx[i] = cvx\n    s.vy[i] = cvy\n    s.vz[i] = cvz\n    s.px[i] = x\n    s.py[i] = y\n    s.pz[i] = z\n    // 2-Layer fused MLP tactical threat/energy scorer\n    let h0: f32 = w0 * x + w1 * y + w2 * cvx + w3 * cvy + w12\n    let h1: f32 = w4 * y + w5 * z + w6 * cvy + w7 * cvz + w13\n    let h2: f32 = w8 * x + w9 * z + w10 * cvx + w11 * cvz + w14\n    let a0: f32 = if h0 > 0.0f32 {\n      h0\n    } else {\n      0.0f32\n    }\n    let a1: f32 = if h1 > 0.0f32 {\n      h1\n    } else {\n      0.0f32\n    }\n    let a2: f32 = if h2 > 0.0f32 {\n      h2\n    } else {\n      0.0f32\n    }\n    let l2: f32 = a0 * 0.45f32 + a1 * 0.35f32 + a2 * 0.20f32 + w15\n    s.score[i] = l2 / (1.0f32 + l2 * l2 * 0.05f32)\n  }\n}\n\npub fn sum_swarm_scores(s: &ParticleSwarm, n: usize) -> f64\n  requires s.len == n\n{\n  par reduce(+, 0.0) for i in 0..n {\n    s.score[i] as f64\n  }\n}\n\npub fn main() {\n  region sim {\n    let n: usize = 131072\n    let mut swarm = ParticleSwarm::new(n) in sim\n    let w = alloc<f32>(16) in sim\n    for i in 0..n {\n      let fi: f32 = (i % 256usize) as f32\n      swarm.px[i] = (fi - 128.0f32) * 0.03125f32\n      swarm.py[i] = (fi * 0.5f32 + 8.0f32) * 0.0625f32\n      swarm.pz[i] = (256usize - i % 256usize) as f32 * 0.03125f32\n      swarm.vx[i] = 0.25f32\n      swarm.vy[i] = -0.125f32\n      swarm.vz[i] = 0.1875f32\n      swarm.mass[i] = 1.0f32 + fi * 0.00390625f32\n      swarm.score[i] = 0.0f32\n      swarm.entity_id[i] = i as u64\n      swarm.faction[i] = (i & 3usize) as u64\n    }\n    w[0] = 0.25f32\n    w[1] = -0.125f32\n    w[2] = 0.5f32\n    w[3] = 0.125f32\n    w[4] = -0.25f32\n    w[5] = 0.375f32\n    w[6] = -0.125f32\n    w[7] = 0.625f32\n    w[8] = 0.125f32\n    w[9] = -0.375f32\n    w[10] = 0.25f32\n    w[11] = -0.125f32\n    w[12] = 0.05f32\n    w[13] = 0.1f32\n    w[14] = -0.05f32\n    w[15] = 0.025f32\n    let mut checksum: f64 = 0.0\n    for f in 0..192 {\n      let dt: f32 = 0.016f32 + (f % 4) as f32 * 0.0005f32\n      step_swarm_physics_ml(&mut swarm, w, dt, 0.995f32, n)\n      checksum += sum_swarm_scores(&swarm, n)\n    }\n    print_f64(checksum)\n  }\n}\n",
+  "verified_win": true,
+  "oracle_rejects": 0,
+  "crc_rejects": 0,
+  "rollbacks": 0,
+  "trials": [
+    {
+      "label": "CPU-GCD(t=16,u=1,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 122.46704199999999,
+      "instructions_retired": 2712623509
+    },
+    {
+      "label": "CPU-GCD(t=32,u=4,f=0,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 105.415666,
+      "instructions_retired": 3161622352
+    },
+    {
+      "label": "CPU-GCD(t=128,u=4,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 96.95625,
+      "instructions_retired": 3156694443
+    },
+    {
+      "label": "CPU-GCD(t=1,u=4,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 96.809708,
+      "instructions_retired": 3166184728
+    },
+    {
+      "label": "CPU-GCD(t=16,u=4,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 105.6985,
+      "instructions_retired": 3157004331
+    },
+    {
+      "label": "CPU-GCD(t=32,u=4,f=3,asm=1)",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 101.159583,
+      "instructions_retired": 3154301985
+    },
+    {
+      "label": "CPU-GCD(t=1,u=4,f=3,asm=1)+fast_math",
+      "phpt_bytes": 23,
+      "accepted": true,
+      "reject_reason": null,
+      "median_ms": 95.807291,
+      "instructions_retired": 2586982342
+    }
+  ]
+}
