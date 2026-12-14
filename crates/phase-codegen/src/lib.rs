@@ -91,7 +91,20 @@ pub fn emit_llvm_ir_with_dylib(
     opt_level: u8,
     dylib: bool,
 ) -> Result<String, CodegenError> {
-    if opt_level >= 2 {
+    emit_llvm_ir_with_egraph_toggle(prog, hir, target, source_name, sanitize, opt_level, dylib, true)
+}
+
+pub fn emit_llvm_ir_with_egraph_toggle(
+    prog: &Program,
+    hir: &TypedHir,
+    target: Target,
+    source_name: &str,
+    sanitize: bool,
+    opt_level: u8,
+    dylib: bool,
+    enable_egraph: bool,
+) -> Result<String, CodegenError> {
+    if opt_level >= 2 && enable_egraph {
         let cost_model = HardwareCostModel::m5_pro();
         let mut hir_opt = hir.clone();
         let egraph_report = optimize_hir(prog, &mut hir_opt, &cost_model);
@@ -104,6 +117,21 @@ pub fn emit_llvm_ir_with_dylib(
             sanitize,
             opt_level,
             Some(egraph_report.plan),
+            Some(par_plan),
+            dylib,
+        )
+    } else if opt_level >= 2 {
+        let cost_model = HardwareCostModel::m5_pro();
+        let empty_plan = phase_egraph::OptimizationPlan::default();
+        let par_plan = analyze_parallel(prog, hir, &empty_plan, &cost_model);
+        emit::emit_module_with_plans_dylib(
+            prog,
+            hir,
+            target,
+            source_name,
+            sanitize,
+            opt_level,
+            None,
             Some(par_plan),
             dylib,
         )

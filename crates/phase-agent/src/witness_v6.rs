@@ -4533,6 +4533,22 @@ pub fn verify_hir_egraph_opt(
                 }),
             )
         }
+        EGraphNodeOpt::ShiftRightS { .. }
+        | EGraphNodeOpt::BitAndMask { .. }
+        | EGraphNodeOpt::Rotl { .. }
+        | EGraphNodeOpt::Rotr { .. }
+        | EGraphNodeOpt::MulConstFloat { .. }
+        | EGraphNodeOpt::UnaryNeg { .. }
+        | EGraphNodeOpt::UnaryNot { .. }
+        | EGraphNodeOpt::BitXor { .. }
+        | EGraphNodeOpt::BitAdd { .. }
+        | EGraphNodeOpt::BitSub { .. }
+        | EGraphNodeOpt::FactoredMul { .. }
+        | EGraphNodeOpt::Fms { .. }
+        | EGraphNodeOpt::Fnma { .. }
+        | EGraphNodeOpt::FmaConst { .. } => {
+            return Err("extended v2.8 superopt variant not lowered into witness_v6 kernel".into());
+        }
     };
 
     let (proved_l, proved_r) =

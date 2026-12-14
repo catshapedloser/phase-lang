@@ -17,9 +17,10 @@ pub use hir_opt::{
 };
 pub use ir::{EClassId, ENode, ENodeKey, EffectMask, PhaseOp, ReduceKind, ValueType};
 pub use rewrite::{
-    AssociativeReassoc, FastMathFloatIdentity, FmaFusion, IntAlgebraicIdentity,
-    IntStrengthReduction, MatMulBiasReluFusion, RewriteRecord, RewriteRule, SaturationConfig,
-    SaturationStats, default_sound_rewrites, saturate,
+    AssociativeReassoc, FastMathFloatIdentity, FloatStrengthReduction, FmaFusion,
+    IntAlgebraicIdentity, IntBitTwiddle, IntConstFold, IntStrengthReduction, MatMulBiasReluFusion,
+    RewriteRecord, RewriteRule, SaturationConfig, SaturationStats, default_sound_rewrites,
+    exact_pow2_float_recip, saturate,
 };
 
 #[cfg(test)]

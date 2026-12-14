@@ -1301,6 +1301,233 @@ impl Checker {
         ty
     }
 
+    fn resolve_type_alias(&self, ty: &HirType) -> HirType {
+        let mut cur = self.resolve_infer(ty);
+        for _ in 0..16 {
+            if let HirType::Named(ref name) = cur {
+                if let Some(alias) = self.type_aliases.get(name) {
+                    cur = self.resolve_infer(alias);
+                    continue;
+                }
+            }
+            break;
+        }
+        cur
+    }
+
+    fn is_unsuffixed_int_expr(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Literal(Literal::Int { suffix: None, .. }) => true,
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr: inner,
+            } => matches!(
+                &inner.kind,
+                ExprKind::Literal(Literal::Int { suffix: None, .. })
+            ),
+            _ => false,
+        }
+    }
+
+    fn validate_unsuffixed_int_for_type(
+        &mut self,
+        value: u64,
+        raw: &str,
+        negated: bool,
+        expected: &HirType,
+        span: Span,
+        node_id: NodeId,
+    ) {
+        let resolved = self.resolve_type_alias(expected);
+        match resolved {
+            HirType::Int(64) => {
+                let max_allowed: u64 = if negated {
+                    9_223_372_036_854_775_808u64
+                } else {
+                    i64::MAX as u64
+                };
+                if value > max_allowed {
+                    if self
+                        .validated_literal_diags
+                        .insert((node_id, span.start, span.end))
+                    {
+                        let display_lit = if negated {
+                            format!("-{raw}")
+                        } else {
+                            raw.to_string()
+                        };
+                        self.diag(
+                            "E_INT_LITERAL_OVERFLOW",
+                            format!("integer literal `{display_lit}` overflows type `i64`"),
+                            span,
+                            Some(node_id),
+                        );
+                    }
+                } else {
+                    self.node_types.insert(node_id, resolved);
+                }
+            }
+            HirType::UInt(64) => {
+                if negated && value > 0 {
+                    if self
+                        .validated_literal_diags
+                        .insert((node_id, span.start, span.end))
+                    {
+                        self.diag(
+                            "E_INT_LITERAL_OVERFLOW",
+                            format!("integer literal `-{raw}` overflows type `u64`"),
+                            span,
+                            Some(node_id),
+                        );
+                    }
+                } else {
+                    self.node_types.insert(node_id, resolved);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Iteratively validates unsuffixed integer literals against a known contextual type
+    /// so literals `> i64::MAX` (or out of range for any contextual signed/unsigned integer
+    /// type) are rejected cleanly with `E_INT_LITERAL_OVERFLOW` instead of silently wrapping.
+    /// Uses an explicit worklist (`O(1)` Rust call-stack depth on deep `else if` chains).
+    fn check_contextual_int_literals(&mut self, root_expr: &Expr, expected_ty: &HirType) {
+        let mut worklist: Vec<(&Expr, HirType)> = vec![(root_expr, expected_ty.clone())];
+        while let Some((e, exp)) = worklist.pop() {
+            let resolved_exp = self.resolve_type_alias(&exp);
+            match &e.kind {
+                ExprKind::Literal(Literal::Int {
+                    value,
+                    suffix: None,
+                    raw,
+                }) => {
+                    self.validate_unsuffixed_int_for_type(
+                        *value,
+                        raw,
+                        false,
+                        &resolved_exp,
+                        e.span,
+                        e.id,
+                    );
+                }
+                ExprKind::Unary {
+                    op: UnaryOp::Neg,
+                    expr: inner,
+                } => {
+                    if let ExprKind::Literal(Literal::Int {
+                        value,
+                        suffix: None,
+                        raw,
+                    }) = &inner.kind
+                    {
+                        self.validate_unsuffixed_int_for_type(
+                            *value,
+                            raw,
+                            true,
+                            &resolved_exp,
+                            e.span,
+                            e.id,
+                        );
+                        if matches!(resolved_exp, HirType::Int(_) | HirType::UInt(_)) {
+                            self.node_types.insert(inner.id, resolved_exp);
+                        }
+                    } else {
+                        worklist.push((inner, resolved_exp));
+                    }
+                }
+                ExprKind::Unary {
+                    op: UnaryOp::Not,
+                    expr: inner,
+                } => {
+                    worklist.push((inner, resolved_exp));
+                }
+                ExprKind::Block(blk) | ExprKind::Region { body: blk, .. } => {
+                    if let Some(TailStmt::Expr(tail_e)) = blk.tail.as_deref() {
+                        worklist.push((tail_e, resolved_exp));
+                    }
+                }
+                ExprKind::If { .. } => {
+                    let mut cur = e;
+                    loop {
+                        let ExprKind::If {
+                            then_block,
+                            else_branch,
+                            ..
+                        } = &cur.kind
+                        else {
+                            break;
+                        };
+                        if let Some(TailStmt::Expr(te)) = then_block.tail.as_deref() {
+                            worklist.push((te, resolved_exp.clone()));
+                        }
+                        match else_branch {
+                            Some(ElseBranch::If(next_if)) => {
+                                cur = next_if;
+                            }
+                            Some(ElseBranch::Block(eb)) => {
+                                if let Some(TailStmt::Expr(te)) = eb.tail.as_deref() {
+                                    worklist.push((te, resolved_exp.clone()));
+                                }
+                                break;
+                            }
+                            None => break,
+                        }
+                    }
+                }
+                ExprKind::Match { arms, .. } => {
+                    for arm in arms {
+                        worklist.push((&arm.body, resolved_exp.clone()));
+                    }
+                }
+                ExprKind::Tuple(elems) => {
+                    if let HirType::Tuple(ts) = resolved_exp {
+                        for (elem, ety) in elems.iter().zip(ts.into_iter()) {
+                            worklist.push((elem, ety));
+                        }
+                    }
+                }
+                ExprKind::Array(elems) => {
+                    let elem_ty = match resolved_exp {
+                        HirType::Array { elem, .. }
+                        | HirType::Slice { elem }
+                        | HirType::RefSlice { elem, .. } => Some(*elem),
+                        _ => None,
+                    };
+                    if let Some(et) = elem_ty {
+                        for elem in elems {
+                            worklist.push((elem, et.clone()));
+                        }
+                    }
+                }
+                ExprKind::Closure { body, .. } => {
+                    if let HirType::Fn { ret, .. } = resolved_exp {
+                        worklist.push((body, *ret));
+                    }
+                }
+                ExprKind::Binary { op, lhs, rhs } => {
+                    if matches!(
+                        op,
+                        BinOp::Add
+                            | BinOp::Sub
+                            | BinOp::Mul
+                            | BinOp::Div
+                            | BinOp::Rem
+                            | BinOp::BitAnd
+                            | BinOp::BitOr
+                            | BinOp::BitXor
+                    ) {
+                        worklist.push((rhs, resolved_exp.clone()));
+                        worklist.push((lhs, resolved_exp));
+                    } else if matches!(op, BinOp::Shl | BinOp::Shr) {
+                        worklist.push((lhs, resolved_exp));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn validate_float_literal(
         &mut self,
         suffix: Option<&str>,
@@ -2043,6 +2270,7 @@ impl Checker {
                 ItemBody::Const { ty, value, .. } => {
                     let expected = self.resolve_type_expr(ty, &HashMap::new(), &HashMap::new());
                     let (actual, _) = self.check_expr(value);
+                    self.check_contextual_int_literals(value, &expected);
                     self.record_node(item.id, expected.clone(), effect::PURE);
                     let _ = self.types_compatible(&expected, &actual);
                 }
@@ -2129,6 +2357,9 @@ impl Checker {
 
         if !matches!(ret_ty, HirType::Never) {
             self.check_types_compatible(&info.ret_type, &ret_ty, body.span, fn_node_id);
+            if let Some(TailStmt::Expr(tail_e)) = body.tail.as_deref() {
+                self.check_contextual_int_literals(tail_e, &info.ret_type);
+            }
         }
 
         // Check return type region escape (cannot return local region reference from fn)
@@ -2784,9 +3015,12 @@ impl Checker {
                     let ann_ty = self.resolve_type_expr(ann, &HashMap::new(), &HashMap::new());
                     self.unify_infer(&ann_ty, &init_ty);
                     self.check_types_compatible(&ann_ty, &init_ty, init.span, *id);
+                    self.check_contextual_int_literals(init, &ann_ty);
                     ann_ty
                 } else {
-                    self.resolve_infer(&init_ty)
+                    let inferred = self.resolve_infer(&init_ty);
+                    self.check_contextual_int_literals(init, &inferred);
+                    inferred
                 };
                 let val_region = final_ty.region_bound();
                 let borrow_of = self.extract_borrow_target(init);
@@ -2805,7 +3039,10 @@ impl Checker {
                     rhs_elem_borrows = self.lookup_expr_elem_borrows(rhs);
                     rhs_field_borrows = self.lookup_expr_field_borrows(rhs);
                 }
-                let lhs_eff = self.check_assign_lhs(lhs, *op, &rhs_ty, *span);
+                let (lhs_eff, lhs_target_ty) = self.check_assign_lhs(lhs, *op, &rhs_ty, *span);
+                if let Some(ref target_ty) = lhs_target_ty {
+                    self.check_contextual_int_literals(rhs, target_ty);
+                }
                 if *op == AssignOp::Assign {
                     if let ExprKind::Path(p) = &lhs.kind {
                         if p.segments.len() == 1 {
@@ -2872,6 +3109,7 @@ impl Checker {
                     if let Some(exp) = &expected_ret_eff {
                         self.unify_infer(exp, &vty);
                         self.check_types_compatible(exp, &vty, *span, *id);
+                        self.check_contextual_int_literals(v, exp);
                     }
                     (vty, veff)
                 } else {
@@ -3575,6 +3813,16 @@ impl Checker {
                     pat.span,
                     pat.id,
                 );
+                if suffix.is_none() {
+                    self.validate_unsuffixed_int_for_type(
+                        *value,
+                        raw,
+                        false,
+                        ty,
+                        pat.span,
+                        pat.id,
+                    );
+                }
                 if ty.mode() == Mode::Lin {
                     self.diag(
                         "E_LIN_LEAK",
@@ -3832,7 +4080,13 @@ impl Checker {
         }
     }
 
-    fn check_assign_lhs(&mut self, lhs: &Expr, op: AssignOp, rhs_ty: &HirType, span: Span) -> u16 {
+    fn check_assign_lhs(
+        &mut self,
+        lhs: &Expr,
+        op: AssignOp,
+        rhs_ty: &HirType,
+        span: Span,
+    ) -> (u16, Option<HirType>) {
         match &lhs.kind {
             ExprKind::Path(p) if p.segments.len() == 1 => {
                 let name = &p.segments[0];
@@ -3905,8 +4159,8 @@ impl Checker {
                         let _ = self.check_binary_op_types(bin_op, &b.ty, rhs_ty, span, lhs.id);
                     }
                     let node_ty = self.resolve_infer(&b.ty);
-                    self.record_node(lhs.id, node_ty, effect::MEM_WRITE);
-                    effect::MEM_WRITE
+                    self.record_node(lhs.id, node_ty.clone(), effect::MEM_WRITE);
+                    (effect::MEM_WRITE, Some(node_ty))
                 } else {
                     self.diag(
                         "E_UNRESOLVED",
@@ -3914,7 +4168,7 @@ impl Checker {
                         span,
                         Some(lhs.id),
                     );
-                    effect::MEM_WRITE
+                    (effect::MEM_WRITE, None)
                 }
             }
             ExprKind::Index { target, indices } => {
@@ -4066,8 +4320,8 @@ impl Checker {
                     let _ = self.check_binary_op_types(bin_op, &elem_ty, rhs_ty, span, lhs.id);
                 }
                 let elem_ty = self.resolve_infer(&elem_ty);
-                self.record_node(lhs.id, elem_ty, eff);
-                eff
+                self.record_node(lhs.id, elem_ty.clone(), eff);
+                (eff, Some(elem_ty))
             }
             ExprKind::FieldAccess { target, field } => {
                 if let Some(root) = self.root_var_name(target) {
@@ -4154,8 +4408,12 @@ impl Checker {
                     }
                 }
                 let eff = t_eff | effect::MEM_WRITE;
-                self.record_node(lhs.id, field_ty.unwrap_or_else(|| rhs_ty.clone()), eff);
-                eff
+                self.record_node(
+                    lhs.id,
+                    field_ty.clone().unwrap_or_else(|| rhs_ty.clone()),
+                    eff,
+                );
+                (eff, field_ty)
             }
             ExprKind::Unary {
                 op: UnaryOp::Deref,
@@ -4187,14 +4445,24 @@ impl Checker {
                         Some(lhs.id),
                     );
                 }
+                let deref_target = match self.resolve_infer(&i_ty) {
+                    HirType::Ref { inner, .. }
+                    | HirType::MutRef { inner, .. }
+                    | HirType::Ptr { inner, .. } => Some(*inner),
+                    _ => None,
+                };
                 let eff = i_eff | effect::MEM_WRITE;
-                self.record_node(lhs.id, rhs_ty.clone(), eff);
-                eff
+                self.record_node(
+                    lhs.id,
+                    deref_target.clone().unwrap_or_else(|| rhs_ty.clone()),
+                    eff,
+                );
+                (eff, deref_target)
             }
             _ => {
                 let (ty, eff) = self.check_expr_with_mode(lhs, false);
-                self.record_node(lhs.id, ty, eff | effect::MEM_WRITE);
-                eff | effect::MEM_WRITE
+                self.record_node(lhs.id, ty.clone(), eff | effect::MEM_WRITE);
+                (eff | effect::MEM_WRITE, Some(ty))
             }
         }
     }
@@ -4993,6 +5261,31 @@ impl Checker {
                 // Binary operators borrow operands (including tensor `@`), never move `aff`/`lin`.
                 let (lty, leff) = self.check_expr_with_mode(lhs, false);
                 let (rty, reff) = self.check_expr_with_mode(rhs, false);
+                if matches!(
+                    op,
+                    BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::Div
+                        | BinOp::Rem
+                        | BinOp::BitAnd
+                        | BinOp::BitOr
+                        | BinOp::BitXor
+                        | BinOp::Eq
+                        | BinOp::Neq
+                        | BinOp::Lt
+                        | BinOp::Le
+                        | BinOp::Gt
+                        | BinOp::Ge
+                ) {
+                    let l_unsuf = Self::is_unsuffixed_int_expr(lhs);
+                    let r_unsuf = Self::is_unsuffixed_int_expr(rhs);
+                    if !l_unsuf && r_unsuf {
+                        self.check_contextual_int_literals(rhs, &lty);
+                    } else if l_unsuf && !r_unsuf {
+                        self.check_contextual_int_literals(lhs, &rty);
+                    }
+                }
                 let mut eff = leff | reff;
                 if *op == BinOp::MatMul {
                     eff |= effect::MEM_READ | effect::REGION_ALLOC;
@@ -5086,7 +5379,11 @@ impl Checker {
                         let s_lit = unsuffixed_int_val(start);
                         let e_lit = unsuffixed_int_val(end);
                         match (s_lit, e_lit) {
-                            (Some(_), Some(_)) => rs.clone(),
+                            (Some(_), Some(_)) => {
+                                self.check_contextual_int_literals(start, &rs);
+                                self.check_contextual_int_literals(end, &rs);
+                                rs.clone()
+                            }
                             (Some(sv), None) => {
                                 if !fits_int_spec(sv, es, eb) {
                                     self.diag(
@@ -5849,10 +6146,13 @@ impl Checker {
                                             Some(call_id),
                                         );
                                     } else {
-                                        for (pt, (at, aspan, aid)) in
-                                            params.iter().zip(arg_tys.iter())
+                                        for (i, (pt, (at, aspan, aid))) in
+                                            params.iter().zip(arg_tys.iter()).enumerate()
                                         {
                                             self.check_types_compatible(pt, at, *aspan, *aid);
+                                            if let Some(a) = args.get(i) {
+                                                self.check_contextual_int_literals(&a.value, pt);
+                                            }
                                         }
                                     }
                                     eff |= effect::MEM_READ;
@@ -6127,6 +6427,9 @@ impl Checker {
                     collect_type_param_subst(&f_tpl, aty, &mut subst);
                     let expected = substitute_type_params(&f_tpl, &subst);
                     self.check_types_compatible(&expected, aty, *aspan, *aid);
+                    if let Some(a) = args.get(i) {
+                        self.check_contextual_int_literals(&a.value, &expected);
+                    }
                     let final_fty = if matches!(expected, HirType::TypeParam { .. } | HirType::Infer(_)) {
                         aty.clone()
                     } else if aty.region_bound().is_some() {
@@ -6243,6 +6546,9 @@ impl Checker {
                                 let final_pt = if var.name == vname {
                                     if let Some((aty, aspan, aid)) = arg_tys.get(i) {
                                         self.check_types_compatible(&expected, aty, *aspan, *aid);
+                                        if let Some(a) = args.get(i) {
+                                            self.check_contextual_int_literals(&a.value, &expected);
+                                        }
                                         if aty.region_bound().is_some() {
                                             attach_region(expected, aty.region_bound())
                                         } else {
@@ -6347,6 +6653,7 @@ impl Checker {
                 let expected_pt = self.resolve_infer(&expected_pt);
                 let resolved_aty = self.resolve_infer(&aty);
                 self.check_types_compatible(&expected_pt, &resolved_aty, a.span, a.value.id);
+                self.check_contextual_int_literals(&a.value, &expected_pt);
             }
             arg_types.push(aty);
         }
@@ -6793,6 +7100,9 @@ impl Checker {
                 for a in args {
                     let (_, ae) = self.check_expr_with_mode(&a.value, false);
                     eff |= ae;
+                    if matches!(name, "print_i64" | "eprint_i64") {
+                        self.check_contextual_int_literals(&a.value, &HirType::Int(64));
+                    }
                 }
                 Some((HirType::Unit, eff))
             }
@@ -6856,10 +7166,14 @@ impl Checker {
                     };
                     if is_int(t0) && is_int(t1) {
                         if t0 == t1 {
+                            self.check_contextual_int_literals(&args[0].value, t0);
+                            self.check_contextual_int_literals(&args[1].value, t1);
                             t0.clone()
                         } else if is_unsuffixed_int(&args[1].value) {
+                            self.check_contextual_int_literals(&args[1].value, t0);
                             t0.clone()
                         } else if is_unsuffixed_int(&args[0].value) {
+                            self.check_contextual_int_literals(&args[0].value, t1);
                             t1.clone()
                         } else {
                             self.diag(
@@ -14309,5 +14623,94 @@ fn kernel(xs: &mut [f32], n: usize) {
 }
 "#;
         check(ok).expect("known attributes must pass HIR validation");
+    }
+
+    #[test]
+    fn test_v28_contextually_typed_i64_literal_overflow_and_valid_bounds() {
+        // 1. Unsuffixed integer literals > i64::MAX contextually typed as `i64` (or `isize` / default)
+        //    MUST be rejected with [E_INT_LITERAL_OVERFLOW] instead of silently wrapping negative!
+        for bad in [
+            "fn f() { let _x: i64 = 9223372036854775808 }",
+            "fn f() { let _x: i64 = 18446744073709551615 }",
+            "fn f() { let _x: i64 = 0x8000000000000000 }",
+            "fn f() { let _x: i64 = 0xffffffffffffffff }",
+            "fn f() { let _x: isize = 9223372036854775808 }",
+            "fn f() { let _x = 9223372036854775808 }",
+            "fn f() { let _x: i64 = -9223372036854775809 }",
+            "const C: i64 = 9223372036854775808;",
+            "const C: i64 = 18446744073709551615;",
+            "fn f() -> i64 { 9223372036854775808 }",
+            "fn f() -> i64 { return 18446744073709551615 }",
+            "fn f() { let mut x: i64 = 0\n x = 9223372036854775808 }",
+            "fn f() { let mut x: i64 = 0\n x += 9223372036854775808 }",
+            "fn takes_i64(_v: i64) {}\nfn f() { takes_i64(9223372036854775808) }",
+            "copy struct BoxI64 { v: i64 }\nfn f() { let _b = BoxI64(9223372036854775808) }",
+            "copy struct BoxI64 { v: i64 }\nfn f(mut b: BoxI64) { b.v = 9223372036854775808 }",
+            "copy enum OptI64 { Some(i64), None }\nfn f() { let _o = OptI64::Some(9223372036854775808) }",
+            "fn f(a: &mut [i64]) { a[0] = 9223372036854775808 }",
+            "fn f(x: i64) -> i64 { x + 9223372036854775808 }",
+            "fn f(x: i64) -> bool { x == 9223372036854775808 }",
+            "fn f(c: bool) -> i64 { if c { 1 } else { 9223372036854775808 } }",
+            "fn f(x: i64) -> i64 { match x { 9223372036854775808 => 1, _ => 0 } }",
+            "fn f() { let _a: [i64; 2] = [1, 9223372036854775808] }",
+            "fn f() { let _t: (i64, u64) = (9223372036854775808, 18446744073709551615) }",
+            "type MyI64 = i64\nfn f() { let _x: MyI64 = 9223372036854775808 }",
+            "fn f() { print_i64(9223372036854775808) }",
+            "fn f() { let _x: i64 = 1 + 9223372036854775808 }",
+            "fn f() { let _x: u64 = -1 }",
+            "fn f() { for _i in 0..9223372036854775808 {} }",
+            "fn f() { let _c: fn() -> i64 = || 9223372036854775808 }",
+            "fn f() { let _c = || 9223372036854775808 }",
+        ] {
+            assert!(
+                has_code(check(bad), "E_INT_LITERAL_OVERFLOW"),
+                "expected E_INT_LITERAL_OVERFLOW for:\n{bad}"
+            );
+        }
+
+        // 2. Valid unsuffixed & suffixed boundary literals (i64::MIN..=i64::MAX, u64/usize up to u64::MAX)
+        //    MUST pass cleanly!
+        let ok = r#"
+type MyI64 = i64
+type MyU64 = u64
+const C_I64_MAX: i64 = 9223372036854775807
+const C_I64_MIN: i64 = -9223372036854775808
+const C_U64_MAX: u64 = 18446744073709551615
+const C_HEX_U64: u64 = 0xffffffffffffffff
+
+copy struct Pair64 { s: i64, u: u64 }
+copy enum Val64 { Signed(i64), Unsigned(u64) }
+
+fn takes_both(s: i64, u: u64) -> u64 {
+  let _ = s
+  u
+}
+
+fn ret_u64() -> u64 { 18446744073709551615 }
+fn ret_i64_max() -> i64 { 9223372036854775807 }
+fn ret_i64_min() -> i64 { -9223372036854775808 }
+
+fn ok_all(c: bool, mut u_in: u64) -> u64 {
+  let a: i64 = 9223372036854775807
+  let b: i64 = -9223372036854775808
+  let a2: MyI64 = 9223372036854775807i64
+  let u1: u64 = 18446744073709551615
+  let u2: usize = 0xffffffffffffffff
+  let u3: MyU64 = 18446744073709551615u64
+  let u4: u64 = if c { 0 } else { 18446744073709551615 }
+  let u5: u64 = 1 + 18446744073709551614
+  let p = Pair64(9223372036854775807, 18446744073709551615)
+  let _v1 = Val64::Signed(-9223372036854775808)
+  let _v2 = Val64::Unsigned(18446744073709551615)
+  let _t: (i64, u64) = (9223372036854775807, 18446744073709551615)
+  let _arr: [u64; 2] = [0, 18446744073709551615]
+  let _wrap: i64 = 18446744073709551615u64 as i64
+  u_in = 18446744073709551615
+  let _m = match u_in { 18446744073709551615 => 1u64, _ => 0u64 }
+  let _ = (a, b, a2, u1, u2, u3, u4, u5, p, C_I64_MAX, C_I64_MIN, C_U64_MAX, C_HEX_U64)
+  takes_both(9223372036854775807, 18446744073709551615) + ret_u64() + (ret_i64_max() as u64) + (ret_i64_min() as u64)
+}
+"#;
+        check(ok).expect("valid contextual i64/u64 boundary literals must pass");
     }
 }

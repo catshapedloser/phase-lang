@@ -3182,9 +3182,13 @@ fn verify_callable_egraph_witnesses_v6(
         // whose referenced NodeIds lie in earlier `let` initializers outside `expr`).
         let self_contained = match opt {
             phase_egraph::EGraphNodeOpt::Identity(nid) => ast_expr_contains_id(expr, *nid),
-            phase_egraph::EGraphNodeOpt::ShiftLeft { base, .. }
-            | phase_egraph::EGraphNodeOpt::ShiftRightU { base, .. } => {
-                ast_expr_contains_id(expr, *base)
+            phase_egraph::EGraphNodeOpt::ShiftLeft { base, .. } => {
+                matches!(&expr.kind, ExprKind::Binary { op: BinOp::Mul, .. })
+                    && ast_expr_contains_id(expr, *base)
+            }
+            phase_egraph::EGraphNodeOpt::ShiftRightU { base, .. } => {
+                matches!(&expr.kind, ExprKind::Binary { op: BinOp::Div, .. })
+                    && ast_expr_contains_id(expr, *base)
             }
             phase_egraph::EGraphNodeOpt::Fma { a, b, c, .. } => {
                 ast_expr_contains_id(expr, *a)
@@ -3196,8 +3200,16 @@ fn verify_callable_egraph_witnesses_v6(
                     && ast_expr_contains_id(expr, *b)
                     && ast_expr_contains_id(expr, *bias)
             }
-            phase_egraph::EGraphNodeOpt::ConstInt { .. }
-            | phase_egraph::EGraphNodeOpt::ConstFloat { .. } => {
+            phase_egraph::EGraphNodeOpt::ConstInt { value: 0, .. } => {
+                matches!(
+                    &expr.kind,
+                    ExprKind::Binary {
+                        op: BinOp::Mul | BinOp::Sub,
+                        ..
+                    }
+                )
+            }
+            phase_egraph::EGraphNodeOpt::ConstFloat { bits: 0, .. } => {
                 matches!(
                     &expr.kind,
                     ExprKind::Binary {
@@ -3215,10 +3227,14 @@ fn verify_callable_egraph_witnesses_v6(
             continue;
         };
         // For multi-step identity chains (e.g. `((x * 8) + 0) * 1 -> x * 8`), only require
-        // single-step Identity when target is a direct child operand.
+        // single-step Identity when target is a direct child operand of a witness_v6-supported op.
         if let phase_egraph::EGraphNodeOpt::Identity(target_nid) = opt {
             let direct_child = match &expr.kind {
-                ExprKind::Binary { lhs, rhs, .. } => lhs.id == *target_nid || rhs.id == *target_nid,
+                ExprKind::Binary {
+                    op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl | BinOp::Shr,
+                    lhs,
+                    rhs,
+                } => lhs.id == *target_nid || rhs.id == *target_nid,
                 _ => false,
             };
             if !direct_child {

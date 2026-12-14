@@ -666,3 +666,182 @@ pub fn deref_not_folded(p: &i64) -> i64 {
         report.plan.node_rewrites
     );
 }
+
+#[test]
+fn test_v28_egraph_superopt_algebraic_fma_strength_and_bittwiddle_soundness() {
+    let model = HardwareCostModel::m5_pro();
+    let rules = default_sound_rewrites();
+
+    // 1. Exhaustive bit-exact IEEE-754 check for strict power-of-2 float division -> reciprocal mul
+    let f32_edge_inputs: [f32; 14] = [
+        0.0f32,
+        -0.0f32,
+        f32::from_bits(1),                  // smallest positive subnormal
+        f32::from_bits(0x8000_0001),        // smallest negative subnormal
+        f32::from_bits(0x007f_ffff),        // largest subnormal
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        1.0f32,
+        -1.0f32,
+        std::f32::consts::PI,
+        -12345.678f32,
+        f32::MAX,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    for exp_k in [-126i32, -64, -3, -1, 1, 2, 3, 8, 64, 126] {
+        for sign in [1.0f32, -1.0f32] {
+            let c = sign * 2.0f32.powi(exp_k);
+            let inv = phase_egraph::exact_pow2_float_recip(c as f64, 32)
+                .expect("normal power-of-2 with normal reciprocal must be accepted")
+                as f32;
+            for &x in &f32_edge_inputs {
+                let d = x / c;
+                let m = x * inv;
+                assert_eq!(
+                    d.to_bits(),
+                    m.to_bits(),
+                    "f32 bit-exact mismatch for x={x:?} c={c:?} inv={inv:?}"
+                );
+            }
+            assert!((f32::NAN / c).is_nan() && (f32::NAN * inv).is_nan());
+        }
+    }
+    // 2^127 (whose reciprocal 2^-127 is subnormal in f32) and non-pow2 3.0 MUST be rejected in strict mode!
+    assert!(phase_egraph::exact_pow2_float_recip(2.0f64.powi(127), 32).is_none());
+    assert!(phase_egraph::exact_pow2_float_recip(3.0, 32).is_none());
+    assert!(phase_egraph::exact_pow2_float_recip(2.0f64.powi(1023), 64).is_none());
+    assert!(phase_egraph::exact_pow2_float_recip(3.0, 64).is_none());
+
+    // 2. Strict IEEE-754: x / 8.0 rewrites to x * 0.125, while x / 3.0 and a*b - c do NOT rewrite
+    {
+        let src = r#"
+pub fn strict_fp(x: f64, a: f64, b: f64, c: f64) -> (f64, f64, f64, f64) {
+  let d8 = x / 8.0
+  let d3 = x / 3.0
+  let s1 = a * b - c
+  let s2 = c - a * b
+  (d8, d3, s1, s2)
+}
+
+#fast_math
+pub fn fast_fp(x: f64, a: f64, b: f64, c: f64) -> (f64, f64, f64, f64) {
+  let d8 = x / 8.0
+  let d3 = x / 3.0
+  let s1 = a * b - c
+  let s2 = c - a * b
+  (d8, d3, s1, s2)
+}
+"#;
+        let tokens = phase_lexer::tokenize(0, src).unwrap();
+        let prog = phase_parser::parse_program(&tokens).unwrap();
+        let mut hir = phase_hir::check_program(&prog).unwrap();
+        let report = optimize_hir(&prog, &mut hir, &model);
+        assert!(report.all_acyclic);
+
+        let strict_fn = report.functions.iter().find(|f| f.name == "strict_fp").unwrap();
+        let fast_fn = report.functions.iter().find(|f| f.name == "fast_fp").unwrap();
+
+        // Strict: exactly 1 MulConstFloat (x / 8.0 -> x * 0.125), 0 Fms, 0 Fnma
+        let strict_muls: Vec<_> = strict_fn
+            .node_rewrites
+            .values()
+            .filter(|o| matches!(o, EGraphNodeOpt::MulConstFloat { .. }))
+            .collect();
+        assert_eq!(strict_muls.len(), 1, "strict_fp should only fold x/8.0: {:?}", strict_fn.node_rewrites);
+        assert!(!strict_fn.node_rewrites.values().any(|o| matches!(o, EGraphNodeOpt::Fms { .. } | EGraphNodeOpt::Fnma { .. })));
+
+        // Fast-math: 2 MulConstFloat (x/8.0 and x/3.0), 1 Fms (a*b - c), 1 Fnma (c - a*b)
+        let fast_muls = fast_fn
+            .node_rewrites
+            .values()
+            .filter(|o| matches!(o, EGraphNodeOpt::MulConstFloat { .. }))
+            .count();
+        assert_eq!(fast_muls, 2, "fast_fp should fold both x/8.0 and x/3.0: {:?}", fast_fn.node_rewrites);
+        assert!(fast_fn.node_rewrites.values().any(|o| matches!(o, EGraphNodeOpt::Fms { fast_math: true, .. })));
+        assert!(fast_fn.node_rewrites.values().any(|o| matches!(o, EGraphNodeOpt::Fnma { fast_math: true, .. })));
+    }
+
+    // 3. Bit-twiddling, strength reduction, factoring, rotate, and signed vs unsigned `%` soundness
+    {
+        let src = r#"
+pub fn superopt_bits(x: u64, y: u64, s: i64) -> (u64, u64, u64, u64, u64, u64, i64, i64) {
+  let rem_u = x % 64u64
+  let rot_u = (x << 13u64) | (x >> 51u64)
+  let hd_xor = (x | y) - (x & y)
+  let hd_add = (x & y) + (x | y)
+  let fac = x * 5u64 + x * 3u64
+  let sh_comb = (x << 2u64) << 3u64
+  let rem_s = s % 64i64
+  let sh_ovf = (s << 40i64) << 30i64
+  (rem_u, rot_u, hd_xor, hd_add, fac, sh_comb, rem_s, sh_ovf)
+}
+"#;
+        let tokens = phase_lexer::tokenize(0, src).unwrap();
+        let prog = phase_parser::parse_program(&tokens).unwrap();
+        let mut hir = phase_hir::check_program(&prog).unwrap();
+        let report = optimize_hir(&prog, &mut hir, &model);
+        assert!(report.all_acyclic);
+        let fplan = &report.functions[0];
+        assert!(
+            fplan.node_rewrites.values().any(|o| matches!(o, EGraphNodeOpt::BitAndMask { mask: 63, .. })),
+            "expected unsigned x % 64 -> BitAndMask(63): {:?}",
+            fplan.node_rewrites
+        );
+        assert!(
+            fplan.node_rewrites.values().any(|o| matches!(o, EGraphNodeOpt::Rotl { shift: 13, .. })),
+            "expected unsigned rotate -> Rotl(13): {:?}",
+            fplan.node_rewrites
+        );
+        assert!(
+            fplan.node_rewrites.values().any(|o| matches!(o, EGraphNodeOpt::BitXor { .. })),
+            "expected (x | y) - (x & y) -> BitXor: {:?}",
+            fplan.node_rewrites
+        );
+        assert!(
+            fplan.node_rewrites.values().any(|o| matches!(o, EGraphNodeOpt::BitAdd { .. })),
+            "expected (x & y) + (x | y) -> BitAdd: {:?}",
+            fplan.node_rewrites
+        );
+        // x * 5 + x * 3 -> x * (5 + 3) -> x * 8 -> x << 3!
+        assert!(
+            fplan.node_rewrites.values().any(|o| matches!(o, EGraphNodeOpt::ShiftLeft { shift: 3, .. })),
+            "expected x*5 + x*3 -> ShiftLeft(3): {:?}",
+            fplan.node_rewrites
+        );
+        assert!(
+            fplan.node_rewrites.values().any(|o| matches!(o, EGraphNodeOpt::ShiftLeft { shift: 5, .. })),
+            "expected (x << 2) << 3 -> ShiftLeft(5): {:?}",
+            fplan.node_rewrites
+        );
+        // Signed `s % 64` MUST NOT be turned into `BitAndMask` (only 1 BitAndMask for `x % 64u64`),
+        // and overflowing `(s << 40) << 30` MUST NOT be combined to `<< 70`!
+        assert_eq!(
+            fplan.node_rewrites.values().filter(|o| matches!(o, EGraphNodeOpt::BitAndMask { .. })).count(),
+            1
+        );
+        assert!(!fplan.node_rewrites.values().any(|o| matches!(o, EGraphNodeOpt::ShiftLeft { shift, .. } if *shift >= 64)));
+    }
+
+    // 4. Trapping constant folds (`1 / 0`, `i64::MIN / -1`, `1 << 64`) MUST NEVER fold
+    {
+        let mut eg = EGraph::new();
+        let ity = ValueType::Int { signed: true, bits: 64 };
+        let one = eg.add(ENode::new(PhaseOp::ConstInt { value: 1, signed: true, bits: 64 }, vec![], ity));
+        let zero = eg.add(ENode::new(PhaseOp::ConstInt { value: 0, signed: true, bits: 64 }, vec![], ity));
+        let min_i = eg.add(ENode::new(PhaseOp::ConstInt { value: i64::MIN as i128, signed: true, bits: 64 }, vec![], ity));
+        let neg1 = eg.add(ENode::new(PhaseOp::ConstInt { value: -1, signed: true, bits: 64 }, vec![], ity));
+        let s64 = eg.add(ENode::new(PhaseOp::ConstInt { value: 64, signed: true, bits: 64 }, vec![], ity));
+
+        let d0 = eg.add(ENode::new(PhaseOp::Div, vec![one, zero], ity));
+        let dmin = eg.add(ENode::new(PhaseOp::Div, vec![min_i, neg1], ity));
+        let sh64 = eg.add(ENode::new(PhaseOp::Shl, vec![one, s64], ity));
+
+        let stats = saturate(&mut eg, &rules, SaturationConfig::default());
+        assert!(stats.records.is_empty(), "trapping const ops must not fold: {:?}", stats.records);
+        for root in [d0, dmin, sh64] {
+            let dag = extract_collective_amortized(&eg, root, &model, KernelHints::default()).unwrap();
+            assert!(!matches!(dag.nodes[dag.root_index].op, PhaseOp::ConstInt { .. }));
+        }
+    }
+}

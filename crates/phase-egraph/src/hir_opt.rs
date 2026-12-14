@@ -46,10 +46,81 @@ pub enum EGraphNodeOpt {
         base: NodeId,
         shift: u32,
     },
+    ShiftRightS {
+        base: NodeId,
+        shift: u32,
+    },
+    BitAndMask {
+        base: NodeId,
+        mask: u64,
+    },
+    Rotl {
+        base: NodeId,
+        shift: u32,
+    },
+    Rotr {
+        base: NodeId,
+        shift: u32,
+    },
+    MulConstFloat {
+        base: NodeId,
+        value: f64,
+        bits: u64,
+        width: u16,
+    },
+    UnaryNeg {
+        inner: NodeId,
+    },
+    UnaryNot {
+        inner: NodeId,
+    },
+    BitXor {
+        lhs: NodeId,
+        rhs: NodeId,
+    },
+    BitAdd {
+        lhs: NodeId,
+        rhs: NodeId,
+    },
+    BitSub {
+        lhs: NodeId,
+        rhs: NodeId,
+    },
+    FactoredMul {
+        a: NodeId,
+        b: NodeId,
+        factor: NodeId,
+        is_sub: bool,
+    },
     Fma {
         a: NodeId,
         b: NodeId,
         c: NodeId,
+        fast_math: bool,
+        in_par_reduce: bool,
+    },
+    Fms {
+        a: NodeId,
+        b: NodeId,
+        c: NodeId,
+        fast_math: bool,
+        in_par_reduce: bool,
+    },
+    Fnma {
+        a: NodeId,
+        b: NodeId,
+        c: NodeId,
+        fast_math: bool,
+        in_par_reduce: bool,
+    },
+    FmaConst {
+        a: NodeId,
+        b_val: f64,
+        b_bits: u64,
+        b_width: u16,
+        c: NodeId,
+        neg_a: bool,
+        neg_c: bool,
         fast_math: bool,
         in_par_reduce: bool,
     },
@@ -460,6 +531,7 @@ fn optimize_function(
         last_barrier: None,
         outputs: Vec::new(),
         expr_records: Vec::new(),
+        expr_spans: HashMap::new(),
         par_reduces: Vec::new(),
         loop_decisions: Vec::new(),
         nested_rewrites: Vec::new(),
@@ -522,7 +594,13 @@ fn optimize_function(
     let mut node_rewrites = lowerer.nested_node_rewrites;
 
     if let Some(dag) = &extracted_dag {
-        build_node_rewrites(&lowerer.eg, &lowerer.expr_records, dag, &mut node_rewrites);
+        build_node_rewrites(
+            &lowerer.eg,
+            &lowerer.expr_records,
+            &lowerer.expr_spans,
+            dag,
+            &mut node_rewrites,
+        );
 
         for node in &dag.nodes {
             match &node.op {
@@ -548,11 +626,16 @@ fn optimize_function(
                         });
                     }
                 }
-                PhaseOp::Fma => {
+                PhaseOp::Fma | PhaseOp::Fms | PhaseOp::Fnma => {
                     let kind = if node.in_par_reduce {
                         FusedKernelKind::ParReduceFma
                     } else {
                         FusedKernelKind::Fma
+                    };
+                    let op_kind = match node.op {
+                        PhaseOp::Fms => "fms",
+                        PhaseOp::Fnma => "fnma",
+                        _ => "fma",
                     };
                     fused_kernels.push(FusedKernelPlan {
                         fn_name: fn_name.to_string(),
@@ -565,7 +648,7 @@ fn optimize_function(
                     if let Some(nid) = node.hir_node {
                         schedule_decisions.push(ScheduleDecision {
                             node_id: nid,
-                            op_kind: "fma".to_string(),
+                            op_kind: op_kind.to_string(),
                             target: node.target,
                             tile: node.tile_hint,
                             fast_math: node.fast_math,
@@ -633,6 +716,7 @@ fn optimize_function(
 fn build_node_rewrites(
     eg: &EGraph,
     expr_records: &[(NodeId, EClassId, PhaseOp)],
+    expr_spans: &HashMap<NodeId, (usize, usize)>,
     dag: &ExtractedDag,
     out: &mut HashMap<NodeId, EGraphNodeOpt>,
 ) {
@@ -641,27 +725,62 @@ fn build_node_rewrites(
         dag_by_class.insert(eg.find(node.class_id), node);
     }
 
-    let resolve_hir = |cid: EClassId| -> Option<NodeId> {
+    let resolve_hir_strict_in = |cid: EClassId, owner_id: NodeId| -> Option<NodeId> {
+        let rc = eg.find(cid);
+        let &(lo, hi) = expr_spans.get(&owner_id)?;
+        for &(sub_id, sub_cid, _) in &expr_records[lo..hi] {
+            if sub_id != owner_id && eg.find(sub_cid) == rc {
+                return Some(sub_id);
+            }
+        }
+        None
+    };
+
+    let resolve_hir_in = |cid: EClassId, owner_id: NodeId| -> Option<NodeId> {
+        if let Some(id) = resolve_hir_strict_in(cid, owner_id) {
+            return Some(id);
+        }
         let rc = eg.find(cid);
         if let Some(n) = dag_by_class.get(&rc) {
             if let Some(id) = n.hir_node {
-                return Some(id);
+                if id != owner_id {
+                    return Some(id);
+                }
             }
         }
         eg.class(rc)
-            .and_then(|cls| cls.nodes.iter().find_map(|n| n.hir_node))
+            .and_then(|cls| cls.nodes.iter().find_map(|n| n.hir_node.filter(|&id| id != owner_id)))
     };
 
-    let resolve_shift = |cid: EClassId| -> Option<u32> {
+    let resolve_int_const = |cid: EClassId| -> Option<i128> {
         let rc = eg.find(cid);
         if let Some(n) = dag_by_class.get(&rc) {
             if let PhaseOp::ConstInt { value, .. } = n.op {
-                return u32::try_from(value).ok();
+                return Some(value);
             }
         }
         eg.class(rc).and_then(|cls| {
             cls.nodes.iter().find_map(|n| match n.op {
-                PhaseOp::ConstInt { value, .. } => u32::try_from(value).ok(),
+                PhaseOp::ConstInt { value, .. } => Some(value),
+                _ => None,
+            })
+        })
+    };
+
+    let resolve_shift = |cid: EClassId| -> Option<u32> {
+        resolve_int_const(cid).and_then(|v| u32::try_from(v).ok())
+    };
+
+    let resolve_float_const = |cid: EClassId| -> Option<(u64, u16)> {
+        let rc = eg.find(cid);
+        if let Some(n) = dag_by_class.get(&rc) {
+            if let PhaseOp::ConstFloat { bits, width } = n.op {
+                return Some((bits, width));
+            }
+        }
+        eg.class(rc).and_then(|cls| {
+            cls.nodes.iter().find_map(|n| match n.op {
+                PhaseOp::ConstFloat { bits, width } => Some((bits, width)),
                 _ => None,
             })
         })
@@ -670,6 +789,32 @@ fn build_node_rewrites(
     for &(expr_id, orig_cid, ref orig_op) in expr_records {
         let rc = eg.find(orig_cid);
         let Some(ext) = dag_by_class.get(&rc) else {
+            // Even if this e-class was absorbed by a parent FMA/fusion in the DAG,
+            // still emit local strength reduction (`Div -> MulConstFloat`, `Rem -> BitAndMask`)
+            // in case the parent isn't lowered directly at this AST boundary.
+            if matches!(orig_op, PhaseOp::Div) {
+                if let Some(cls) = eg.class(rc) {
+                    for n in &cls.nodes {
+                        if n.op == PhaseOp::Mul && n.children.len() == 2 {
+                            if let (Some(base), Some((bits, width))) = (
+                                resolve_hir_strict_in(n.children[0], expr_id),
+                                resolve_float_const(n.children[1]),
+                            ) {
+                                out.insert(
+                                    expr_id,
+                                    EGraphNodeOpt::MulConstFloat {
+                                        base,
+                                        value: decode_const_float_bits(bits, width),
+                                        bits,
+                                        width,
+                                    },
+                                );
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             continue;
         };
 
@@ -698,45 +843,335 @@ fn build_node_rewrites(
                     },
                 );
             }
-            (PhaseOp::Shl, &[base_cid, shift_cid]) if matches!(orig_op, PhaseOp::Mul) => {
+            (PhaseOp::Shl, &[base_cid, shift_cid])
+                if matches!(orig_op, PhaseOp::Mul | PhaseOp::Add | PhaseOp::Shl) =>
+            {
                 if let (Some(base), Some(shift)) =
-                    (resolve_hir(base_cid), resolve_shift(shift_cid))
+                    (resolve_hir_in(base_cid, expr_id), resolve_shift(shift_cid))
                 {
-                    out.insert(expr_id, EGraphNodeOpt::ShiftLeft { base, shift });
+                    // Avoid emitting no-op ShiftLeft for an unchanged `x << k`.
+                    let is_same_shl = matches!(orig_op, PhaseOp::Shl)
+                        && ext.hir_node == Some(expr_id);
+                    if !is_same_shl {
+                        out.insert(expr_id, EGraphNodeOpt::ShiftLeft { base, shift });
+                    }
                 }
             }
-            (PhaseOp::Shr, &[base_cid, shift_cid]) if matches!(orig_op, PhaseOp::Div) => {
+            (PhaseOp::Shr, &[base_cid, shift_cid])
+                if matches!(orig_op, PhaseOp::Div | PhaseOp::Shr) =>
+            {
                 if let (Some(base), Some(shift)) =
-                    (resolve_hir(base_cid), resolve_shift(shift_cid))
+                    (resolve_hir_in(base_cid, expr_id), resolve_shift(shift_cid))
                 {
-                    out.insert(expr_id, EGraphNodeOpt::ShiftRightU { base, shift });
+                    let is_same_shr = matches!(orig_op, PhaseOp::Shr)
+                        && ext.hir_node == Some(expr_id);
+                    if !is_same_shr {
+                        let is_signed = eg
+                            .class(rc)
+                            .and_then(|c| c.nodes.first())
+                            .is_some_and(|n| matches!(n.ty, ValueType::Int { signed: true, .. }));
+                        if is_signed {
+                            out.insert(expr_id, EGraphNodeOpt::ShiftRightS { base, shift });
+                        } else {
+                            out.insert(expr_id, EGraphNodeOpt::ShiftRightU { base, shift });
+                        }
+                    }
                 }
             }
-            (PhaseOp::Fma, &[a_cid, b_cid, c_cid]) if matches!(orig_op, PhaseOp::Add) => {
-                if let (Some(a), Some(b), Some(c)) = (
-                    resolve_hir(a_cid),
-                    resolve_hir(b_cid),
-                    resolve_hir(c_cid),
+            (PhaseOp::BitAnd, &[base_cid, mask_cid]) if matches!(orig_op, PhaseOp::Rem) => {
+                if let (Some(base), Some(mask_i)) =
+                    (resolve_hir_in(base_cid, expr_id), resolve_int_const(mask_cid))
+                {
+                    if let Ok(mask) = u64::try_from(mask_i) {
+                        out.insert(expr_id, EGraphNodeOpt::BitAndMask { base, mask });
+                    }
+                }
+            }
+            (PhaseOp::Rotl, &[base_cid, shift_cid])
+                if matches!(orig_op, PhaseOp::BitOr | PhaseOp::BitXor) =>
+            {
+                if let (Some(base), Some(shift)) =
+                    (resolve_hir_in(base_cid, expr_id), resolve_shift(shift_cid))
+                {
+                    out.insert(expr_id, EGraphNodeOpt::Rotl { base, shift });
+                }
+            }
+            (PhaseOp::Rotr, &[base_cid, shift_cid])
+                if matches!(orig_op, PhaseOp::BitOr | PhaseOp::BitXor) =>
+            {
+                if let (Some(base), Some(shift)) =
+                    (resolve_hir_in(base_cid, expr_id), resolve_shift(shift_cid))
+                {
+                    out.insert(expr_id, EGraphNodeOpt::Rotr { base, shift });
+                }
+            }
+            (PhaseOp::Mul, &[a_cid, b_cid]) if matches!(orig_op, PhaseOp::Div) => {
+                if let (Some(base), Some((bits, width))) = (
+                    resolve_hir_in(a_cid, expr_id),
+                    resolve_float_const(b_cid),
                 ) {
                     out.insert(
                         expr_id,
-                        EGraphNodeOpt::Fma {
+                        EGraphNodeOpt::MulConstFloat {
+                            base,
+                            value: decode_const_float_bits(bits, width),
+                            bits,
+                            width,
+                        },
+                    );
+                }
+            }
+            (PhaseOp::Mul, &[sum_cid, fac_cid])
+                if matches!(orig_op, PhaseOp::Add | PhaseOp::Sub) =>
+            {
+                if let (Some(sum_ext), Some(factor)) = (
+                    dag_by_class.get(&eg.find(sum_cid)),
+                    resolve_hir_in(fac_cid, expr_id),
+                ) {
+                    if matches!(sum_ext.op, PhaseOp::Add | PhaseOp::Sub)
+                        && sum_ext.children_classes.len() == 2
+                    {
+                        if let (Some(a), Some(b)) = (
+                            resolve_hir_in(sum_ext.children_classes[0], expr_id),
+                            resolve_hir_in(sum_ext.children_classes[1], expr_id),
+                        ) {
+                            out.insert(
+                                expr_id,
+                                EGraphNodeOpt::FactoredMul {
+                                    a,
+                                    b,
+                                    factor,
+                                    is_sub: sum_ext.op == PhaseOp::Sub,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            (PhaseOp::Neg, &[inner_cid]) if matches!(orig_op, PhaseOp::Sub | PhaseOp::Mul) => {
+                if let Some(inner) = resolve_hir_in(inner_cid, expr_id) {
+                    out.insert(expr_id, EGraphNodeOpt::UnaryNeg { inner });
+                }
+            }
+            (PhaseOp::Not, &[inner_cid]) if matches!(orig_op, PhaseOp::BitXor) => {
+                if let Some(inner) = resolve_hir_in(inner_cid, expr_id) {
+                    out.insert(expr_id, EGraphNodeOpt::UnaryNot { inner });
+                }
+            }
+            (PhaseOp::BitXor, &[lhs_cid, rhs_cid])
+                if matches!(orig_op, PhaseOp::Sub | PhaseOp::BitXor) =>
+            {
+                let is_same_xor = matches!(orig_op, PhaseOp::BitXor)
+                    && ext.hir_node == Some(expr_id);
+                if !is_same_xor {
+                    if let (Some(lhs), Some(rhs)) = (
+                        resolve_hir_in(lhs_cid, expr_id),
+                        resolve_hir_in(rhs_cid, expr_id),
+                    ) {
+                        out.insert(expr_id, EGraphNodeOpt::BitXor { lhs, rhs });
+                    }
+                }
+            }
+            (PhaseOp::Add, &[lhs_cid, rhs_cid])
+                if matches!(orig_op, PhaseOp::Sub | PhaseOp::Add) =>
+            {
+                let is_same_add = matches!(orig_op, PhaseOp::Add)
+                    && ext.hir_node == Some(expr_id);
+                if !is_same_add {
+                    if let (Some(lhs), Some(rhs)) = (
+                        resolve_hir_in(lhs_cid, expr_id),
+                        resolve_hir_in(rhs_cid, expr_id),
+                    ) {
+                        out.insert(expr_id, EGraphNodeOpt::BitAdd { lhs, rhs });
+                    }
+                }
+            }
+            (PhaseOp::Sub, &[lhs_cid, rhs_cid]) if matches!(orig_op, PhaseOp::Add) => {
+                if let (Some(lhs), Some(rhs)) = (
+                    resolve_hir_in(lhs_cid, expr_id),
+                    resolve_hir_in(rhs_cid, expr_id),
+                ) {
+                    out.insert(expr_id, EGraphNodeOpt::BitSub { lhs, rhs });
+                }
+            }
+            (PhaseOp::Fma, &[a_cid, b_cid, c_cid]) if matches!(orig_op, PhaseOp::Add) => {
+                let try_fma = |a_c: EClassId,
+                               b_c: EClassId,
+                               c_c: EClassId,
+                               fast_math: bool,
+                               in_par_reduce: bool|
+                 -> Option<EGraphNodeOpt> {
+                    if let (Some(a), Some(b), Some(c)) = (
+                        resolve_hir_strict_in(a_c, expr_id),
+                        resolve_hir_strict_in(b_c, expr_id),
+                        resolve_hir_strict_in(c_c, expr_id),
+                    ) {
+                        return Some(EGraphNodeOpt::Fma {
                             a,
                             b,
                             c,
-                            fast_math: ext.fast_math,
-                            in_par_reduce: ext.in_par_reduce,
-                        },
-                    );
+                            fast_math,
+                            in_par_reduce,
+                        });
+                    }
+                    if let (Some(a), Some((b_bits, b_width)), Some(c)) = (
+                        resolve_hir_strict_in(a_c, expr_id),
+                        resolve_float_const(b_c),
+                        resolve_hir_strict_in(c_c, expr_id),
+                    ) {
+                        return Some(EGraphNodeOpt::FmaConst {
+                            a,
+                            b_val: decode_const_float_bits(b_bits, b_width),
+                            b_bits,
+                            b_width,
+                            c,
+                            neg_a: false,
+                            neg_c: false,
+                            fast_math,
+                            in_par_reduce,
+                        });
+                    }
+                    if let (Some((b_bits, b_width)), Some(a), Some(c)) = (
+                        resolve_float_const(a_c),
+                        resolve_hir_strict_in(b_c, expr_id),
+                        resolve_hir_strict_in(c_c, expr_id),
+                    ) {
+                        return Some(EGraphNodeOpt::FmaConst {
+                            a,
+                            b_val: decode_const_float_bits(b_bits, b_width),
+                            b_bits,
+                            b_width,
+                            c,
+                            neg_a: false,
+                            neg_c: false,
+                            fast_math,
+                            in_par_reduce,
+                        });
+                    }
+                    None
+                };
+                if let Some(opt) = try_fma(a_cid, b_cid, c_cid, ext.fast_math, ext.in_par_reduce) {
+                    out.insert(expr_id, opt);
+                } else if let Some(cls) = eg.class(rc) {
+                    for n in &cls.nodes {
+                        if n.op == PhaseOp::Fma && n.children.len() == 3 {
+                            if let Some(opt) = try_fma(
+                                n.children[0],
+                                n.children[1],
+                                n.children[2],
+                                n.fast_math,
+                                n.in_par_reduce,
+                            ) {
+                                out.insert(expr_id, opt);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            (PhaseOp::Fms | PhaseOp::Fnma, &[a_cid, b_cid, c_cid])
+                if matches!(orig_op, PhaseOp::Sub) =>
+            {
+                let try_sub_fma = |op: &PhaseOp,
+                                   a_c: EClassId,
+                                   b_c: EClassId,
+                                   c_c: EClassId,
+                                   fast_math: bool,
+                                   in_par_reduce: bool|
+                 -> Option<EGraphNodeOpt> {
+                    if let (Some(a), Some(b), Some(c)) = (
+                        resolve_hir_strict_in(a_c, expr_id),
+                        resolve_hir_strict_in(b_c, expr_id),
+                        resolve_hir_strict_in(c_c, expr_id),
+                    ) {
+                        return Some(if *op == PhaseOp::Fms {
+                            EGraphNodeOpt::Fms {
+                                a,
+                                b,
+                                c,
+                                fast_math,
+                                in_par_reduce,
+                            }
+                        } else {
+                            EGraphNodeOpt::Fnma {
+                                a,
+                                b,
+                                c,
+                                fast_math,
+                                in_par_reduce,
+                            }
+                        });
+                    }
+                    let (neg_a, neg_c) = if *op == PhaseOp::Fms {
+                        (false, true)
+                    } else {
+                        (true, false)
+                    };
+                    if let (Some(a), Some((b_bits, b_width)), Some(c)) = (
+                        resolve_hir_strict_in(a_c, expr_id),
+                        resolve_float_const(b_c),
+                        resolve_hir_strict_in(c_c, expr_id),
+                    ) {
+                        return Some(EGraphNodeOpt::FmaConst {
+                            a,
+                            b_val: decode_const_float_bits(b_bits, b_width),
+                            b_bits,
+                            b_width,
+                            c,
+                            neg_a,
+                            neg_c,
+                            fast_math,
+                            in_par_reduce,
+                        });
+                    }
+                    if let (Some((b_bits, b_width)), Some(a), Some(c)) = (
+                        resolve_float_const(a_c),
+                        resolve_hir_strict_in(b_c, expr_id),
+                        resolve_hir_strict_in(c_c, expr_id),
+                    ) {
+                        return Some(EGraphNodeOpt::FmaConst {
+                            a,
+                            b_val: decode_const_float_bits(b_bits, b_width),
+                            b_bits,
+                            b_width,
+                            c,
+                            neg_a,
+                            neg_c,
+                            fast_math,
+                            in_par_reduce,
+                        });
+                    }
+                    None
+                };
+                if let Some(opt) =
+                    try_sub_fma(&ext.op, a_cid, b_cid, c_cid, ext.fast_math, ext.in_par_reduce)
+                {
+                    out.insert(expr_id, opt);
+                } else if let Some(cls) = eg.class(rc) {
+                    for n in &cls.nodes {
+                        if matches!(n.op, PhaseOp::Fms | PhaseOp::Fnma) && n.children.len() == 3 {
+                            if let Some(opt) = try_sub_fma(
+                                &n.op,
+                                n.children[0],
+                                n.children[1],
+                                n.children[2],
+                                n.fast_math,
+                                n.in_par_reduce,
+                            ) {
+                                out.insert(expr_id, opt);
+                                break;
+                            }
+                        }
+                    }
                 }
             }
             (PhaseOp::FusedMatMulBiasRelu, &[a_cid, b_cid, bias_cid])
                 if ext.fast_math && matches!(orig_op, PhaseOp::Relu | PhaseOp::BiasRelu) =>
             {
                 if let (Some(a), Some(b), Some(bias)) = (
-                    resolve_hir(a_cid),
-                    resolve_hir(b_cid),
-                    resolve_hir(bias_cid),
+                    resolve_hir_in(a_cid, expr_id),
+                    resolve_hir_in(b_cid, expr_id),
+                    resolve_hir_in(bias_cid, expr_id),
                 ) {
                     out.insert(
                         expr_id,
@@ -753,15 +1188,38 @@ fn build_node_rewrites(
             }
             _ => {
                 if !matches!(orig_op, PhaseOp::Var(_)) {
-                    if let Some(target_id) = ext.hir_node {
+                    if let Some(target_id) = resolve_hir_in(rc, expr_id).or(ext.hir_node) {
                         if target_id != expr_id && ext.op != *orig_op {
                             out.insert(expr_id, EGraphNodeOpt::Identity(target_id));
                         } else if target_id != expr_id
                             && matches!(
                                 orig_op,
-                                PhaseOp::Add | PhaseOp::Sub | PhaseOp::Mul | PhaseOp::Shl | PhaseOp::Shr
+                                PhaseOp::Add
+                                    | PhaseOp::Sub
+                                    | PhaseOp::Mul
+                                    | PhaseOp::Div
+                                    | PhaseOp::Shl
+                                    | PhaseOp::Shr
+                                    | PhaseOp::BitAnd
+                                    | PhaseOp::BitOr
+                                    | PhaseOp::BitXor
+                                    | PhaseOp::Neg
+                                    | PhaseOp::Not
                             )
-                            && !matches!(ext.op, PhaseOp::Add | PhaseOp::Sub | PhaseOp::Mul | PhaseOp::Shl | PhaseOp::Shr)
+                            && !matches!(
+                                ext.op,
+                                PhaseOp::Add
+                                    | PhaseOp::Sub
+                                    | PhaseOp::Mul
+                                    | PhaseOp::Div
+                                    | PhaseOp::Shl
+                                    | PhaseOp::Shr
+                                    | PhaseOp::BitAnd
+                                    | PhaseOp::BitOr
+                                    | PhaseOp::BitXor
+                                    | PhaseOp::Neg
+                                    | PhaseOp::Not
+                            )
                         {
                             out.insert(expr_id, EGraphNodeOpt::Identity(target_id));
                         }
@@ -789,6 +1247,7 @@ struct HirLowerer<'a> {
     last_barrier: Option<EClassId>,
     outputs: Vec<EClassId>,
     expr_records: Vec<(NodeId, EClassId, PhaseOp)>,
+    expr_spans: HashMap<NodeId, (usize, usize)>,
     par_reduces: Vec<ParReducePlan>,
     loop_decisions: Vec<ScheduleDecision>,
     nested_rewrites: Vec<RewriteRecord>,
@@ -1187,6 +1646,14 @@ impl<'a> HirLowerer<'a> {
     }
 
     fn lower_expr(&mut self, expr: &Expr) -> EClassId {
+        let rec_start = self.expr_records.len();
+        let cid = self.lower_expr_inner(expr);
+        let rec_end = self.expr_records.len();
+        self.expr_spans.insert(expr.id, (rec_start, rec_end));
+        cid
+    }
+
+    fn lower_expr_inner(&mut self, expr: &Expr) -> EClassId {
         let ty = self.node_type(expr.id);
         let eff = self.node_effect(expr.id);
 
@@ -1930,10 +2397,17 @@ fn is_safe_nonzero_divisor(
     const_ints: &HashMap<String, i128>,
 ) -> bool {
     if let ValueType::Float(_) = ty {
-        return matches!(
-            &rhs.kind,
-            ExprKind::Literal(Literal::Float { value, .. }) if value.is_finite() && *value != 0.0
-        );
+        return match &rhs.kind {
+            ExprKind::Literal(Literal::Float { value, .. }) => value.is_finite() && *value != 0.0,
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr: inner,
+            } => matches!(
+                &inner.kind,
+                ExprKind::Literal(Literal::Float { value, .. }) if value.is_finite() && *value != 0.0
+            ),
+            _ => false,
+        };
     }
     if let Some(v) = eval_const_int(rhs, const_ints) {
         if v == 0 {

@@ -143,6 +143,8 @@ enum Cmd {
         target: String,
         #[arg(long = "opt-level", default_value_t = 2, value_parser = clap::value_parser!(u8).range(0..=3))]
         opt_level: u8,
+        #[arg(long)]
+        dylib: bool,
         #[arg(short = 'o', long)]
         out: PathBuf,
     },
@@ -642,17 +644,19 @@ fn run_cli() -> Result<i32, String> {
             file,
             target,
             opt_level,
+            dylib,
             out,
         } => {
             let (prog, hir) = load_and_check(&file)?;
             let tgt = parse_target(&target)?;
-            let ir = emit_llvm_ir_with_options(
+            let ir = emit_llvm_ir_with_dylib(
                 &prog,
                 &hir,
                 tgt,
                 &file.display().to_string(),
                 false,
                 opt_level,
+                dylib,
             )
             .map_err(|e| e.to_string())?;
             if tgt == Target::Nvptx64 {

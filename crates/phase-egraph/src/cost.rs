@@ -205,7 +205,12 @@ impl HardwareCostModel {
                     ExecutionTarget::NeonSimd
                 }
             }
-            PhaseOp::Fma | PhaseOp::BiasRelu | PhaseOp::BiasAdd | PhaseOp::Relu => {
+            PhaseOp::Fma
+            | PhaseOp::Fms
+            | PhaseOp::Fnma
+            | PhaseOp::BiasRelu
+            | PhaseOp::BiasAdd
+            | PhaseOp::Relu => {
                 if hints.simd_attr || hints.tile.is_some() {
                     ExecutionTarget::NeonSimd
                 } else {
@@ -237,7 +242,13 @@ impl HardwareCostModel {
             | PhaseOp::Var(_) => 1,
             PhaseOp::Opaque(_) | PhaseOp::RootList => 1,
 
-            PhaseOp::Shl | PhaseOp::Shr | PhaseOp::BitAnd | PhaseOp::BitOr | PhaseOp::BitXor => 1,
+            PhaseOp::Shl
+            | PhaseOp::Shr
+            | PhaseOp::Rotl
+            | PhaseOp::Rotr
+            | PhaseOp::BitAnd
+            | PhaseOp::BitOr
+            | PhaseOp::BitXor => 1,
             PhaseOp::Not | PhaseOp::Neg => 1,
             PhaseOp::Add | PhaseOp::Sub => {
                 if is_float { 3 } else { 2 }
@@ -245,7 +256,7 @@ impl HardwareCostModel {
             PhaseOp::Mul => {
                 if is_float { 4 } else { 3 }
             }
-            PhaseOp::Fma => 4, // Single FP FMA vs Mul(4) + Add(3) = 7
+            PhaseOp::Fma | PhaseOp::Fms | PhaseOp::Fnma => 4, // Single FP FMA/FMS/FNMA vs Mul(4) + Add/Sub(3) = 7
             PhaseOp::Div | PhaseOp::Rem => {
                 if is_float { 12 } else { 10 }
             }

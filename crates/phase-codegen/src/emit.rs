@@ -2045,6 +2045,17 @@ impl ModuleEmitter {
         name
     }
 
+    fn ensure_fsh_intrinsic(&mut self, is_left: bool, bits: u16) -> String {
+        let dir = if is_left { "fshl" } else { "fshr" };
+        let name = format!("llvm.{dir}.i{bits}");
+        let i_ir = format!("i{bits}");
+        self.declare_extern_raw(
+            &name,
+            format!("declare {i_ir} @{name}({i_ir}, {i_ir}, {i_ir})"),
+        );
+        name
+    }
+
     fn declare_int_op_overflow(&mut self, op: &str, bits: u16, signed: bool) -> String {
         let prefix = match (op, signed) {
             ("add", true) => "sadd",
@@ -8935,6 +8946,344 @@ impl<'a> FnEmitter<'a> {
                 let r = self.next_reg("eg_lshr");
                 self.emit_line(format!("{r} = lshr {ir} {}, {shift}", bv.reg));
                 Ok(Some(Some(IrVal { reg: r, ty: tty })))
+            }
+            phase_egraph::EGraphNodeOpt::ShiftRightS { base, shift } => {
+                let Some(base_e) = Self::find_subexpr_by_id(expr, base) else {
+                    return Ok(None);
+                };
+                let Some(tty @ ValType::Int(w)) = target_hint else {
+                    return Ok(None);
+                };
+                if shift >= u32::from(w) {
+                    return Ok(None);
+                }
+                let Some(bv) = self.emit_expr(base_e, Some(&tty))? else {
+                    return Ok(Some(None));
+                };
+                let bv = self.coerce(bv, &tty);
+                let ir = self.mod_emit.tctx.ir_ty(&tty);
+                let r = self.next_reg("eg_ashr");
+                self.emit_line(format!("{r} = ashr {ir} {}, {shift}", bv.reg));
+                Ok(Some(Some(IrVal { reg: r, ty: tty })))
+            }
+            phase_egraph::EGraphNodeOpt::BitAndMask { base, mask } => {
+                let Some(base_e) = Self::find_subexpr_by_id(expr, base) else {
+                    return Ok(None);
+                };
+                let Some(tty @ ValType::UInt(_)) = target_hint else {
+                    return Ok(None);
+                };
+                let Some(bv) = self.emit_expr(base_e, Some(&tty))? else {
+                    return Ok(Some(None));
+                };
+                let bv = self.coerce(bv, &tty);
+                let ir = self.mod_emit.tctx.ir_ty(&tty);
+                let r = self.next_reg("eg_andmask");
+                self.emit_line(format!("{r} = and {ir} {}, {mask}", bv.reg));
+                Ok(Some(Some(IrVal { reg: r, ty: tty })))
+            }
+            phase_egraph::EGraphNodeOpt::Rotl { base, shift }
+            | phase_egraph::EGraphNodeOpt::Rotr { base, shift } => {
+                let is_left = matches!(opt, phase_egraph::EGraphNodeOpt::Rotl { .. });
+                let Some(base_e) = Self::find_subexpr_by_id(expr, base) else {
+                    return Ok(None);
+                };
+                if Self::expr_may_trap_or_have_effect(base_e) {
+                    return Ok(None);
+                }
+                let Some(tty @ ValType::UInt(w)) = target_hint else {
+                    return Ok(None);
+                };
+                if !matches!(w, 8 | 16 | 32 | 64) || shift == 0 || shift >= u32::from(w) {
+                    return Ok(None);
+                }
+                let Some(bv) = self.emit_expr(base_e, Some(&tty))? else {
+                    return Ok(Some(None));
+                };
+                let bv = self.coerce(bv, &tty);
+                let ir = self.mod_emit.tctx.ir_ty(&tty);
+                let intr = self.mod_emit.ensure_fsh_intrinsic(is_left, w);
+                let r = self.next_reg(if is_left { "eg_rotl" } else { "eg_rotr" });
+                self.emit_line(format!(
+                    "{r} = call {ir} @{intr}({ir} {}, {ir} {}, {ir} {shift})",
+                    bv.reg, bv.reg
+                ));
+                Ok(Some(Some(IrVal { reg: r, ty: tty })))
+            }
+            phase_egraph::EGraphNodeOpt::MulConstFloat {
+                base,
+                value,
+                width,
+                ..
+            } => {
+                let Some(base_e) = Self::find_subexpr_by_id(expr, base) else {
+                    return Ok(None);
+                };
+                let fty = match target_hint {
+                    Some(ValType::Float(32)) => ValType::Float(32),
+                    Some(ValType::Float(64)) => ValType::Float(64),
+                    None if width == 32 => ValType::Float(32),
+                    None if width == 64 => ValType::Float(64),
+                    _ => return Ok(None),
+                };
+                let Some(bv) = self.emit_expr(base_e, Some(&fty))? else {
+                    return Ok(Some(None));
+                };
+                let bv = self.coerce(bv, &fty);
+                let fir = self.mod_emit.tctx.ir_ty(&fty);
+                let creg = match fty {
+                    ValType::Float(32) => {
+                        let f32_as_f64 = (value as f32) as f64;
+                        format!("0x{:016X}", f32_as_f64.to_bits())
+                    }
+                    _ => format!("0x{:016X}", value.to_bits()),
+                };
+                let ff = if self.in_fast_math { "fast " } else { "" };
+                let r = self.next_reg("eg_fmul_recip");
+                self.emit_line(format!("{r} = fmul {ff}{fir} {}, {creg}", bv.reg));
+                Ok(Some(Some(IrVal { reg: r, ty: fty })))
+            }
+            phase_egraph::EGraphNodeOpt::UnaryNeg { inner } => {
+                let Some(inner_e) = Self::find_subexpr_by_id(expr, inner) else {
+                    return Ok(None);
+                };
+                let Some(tty @ (ValType::Int(_) | ValType::UInt(_))) = target_hint else {
+                    return Ok(None);
+                };
+                let Some(iv) = self.emit_expr(inner_e, Some(&tty))? else {
+                    return Ok(Some(None));
+                };
+                let iv = self.coerce(iv, &tty);
+                let ir = self.mod_emit.tctx.ir_ty(&tty);
+                let r = self.next_reg("eg_neg");
+                self.emit_line(format!("{r} = sub {ir} 0, {}", iv.reg));
+                Ok(Some(Some(IrVal { reg: r, ty: tty })))
+            }
+            phase_egraph::EGraphNodeOpt::UnaryNot { inner } => {
+                let Some(inner_e) = Self::find_subexpr_by_id(expr, inner) else {
+                    return Ok(None);
+                };
+                let Some(tty @ (ValType::Int(_) | ValType::UInt(_))) = target_hint else {
+                    return Ok(None);
+                };
+                let Some(iv) = self.emit_expr(inner_e, Some(&tty))? else {
+                    return Ok(Some(None));
+                };
+                let iv = self.coerce(iv, &tty);
+                let ir = self.mod_emit.tctx.ir_ty(&tty);
+                let r = self.next_reg("eg_not");
+                self.emit_line(format!("{r} = xor {ir} {}, -1", iv.reg));
+                Ok(Some(Some(IrVal { reg: r, ty: tty })))
+            }
+            phase_egraph::EGraphNodeOpt::BitXor { lhs, rhs }
+            | phase_egraph::EGraphNodeOpt::BitAdd { lhs, rhs }
+            | phase_egraph::EGraphNodeOpt::BitSub { lhs, rhs } => {
+                let (Some(le), Some(re)) = (
+                    Self::find_subexpr_by_id(expr, lhs),
+                    Self::find_subexpr_by_id(expr, rhs),
+                ) else {
+                    return Ok(None);
+                };
+                if Self::expr_may_trap_or_have_effect(le) || Self::expr_may_trap_or_have_effect(re) {
+                    return Ok(None);
+                }
+                let Some(tty @ (ValType::Int(_) | ValType::UInt(_))) = target_hint else {
+                    return Ok(None);
+                };
+                let Some(lv) = self.emit_expr(le, Some(&tty))? else {
+                    return Ok(Some(None));
+                };
+                let Some(rv) = self.emit_expr(re, Some(&tty))? else {
+                    return Ok(Some(None));
+                };
+                let lv = self.coerce(lv, &tty);
+                let rv = self.coerce(rv, &tty);
+                let ir = self.mod_emit.tctx.ir_ty(&tty);
+                let (op_str, tag) = match opt {
+                    phase_egraph::EGraphNodeOpt::BitXor { .. } => ("xor", "eg_xor"),
+                    phase_egraph::EGraphNodeOpt::BitAdd { .. } => ("add", "eg_add"),
+                    _ => ("sub", "eg_sub"),
+                };
+                let r = self.next_reg(tag);
+                self.emit_line(format!("{r} = {op_str} {ir} {}, {}", lv.reg, rv.reg));
+                Ok(Some(Some(IrVal { reg: r, ty: tty })))
+            }
+            phase_egraph::EGraphNodeOpt::FactoredMul {
+                a,
+                b,
+                factor,
+                is_sub,
+            } => {
+                if Self::expr_may_trap_or_have_effect(expr) {
+                    return Ok(None);
+                }
+                let (Some(ae), Some(be), Some(fe)) = (
+                    Self::find_subexpr_by_id(expr, a),
+                    Self::find_subexpr_by_id(expr, b),
+                    Self::find_subexpr_by_id(expr, factor),
+                ) else {
+                    return Ok(None);
+                };
+                let Some(tty @ (ValType::Int(_) | ValType::UInt(_))) = target_hint else {
+                    return Ok(None);
+                };
+                let Some(av) = self.emit_expr(ae, Some(&tty))? else {
+                    return Ok(Some(None));
+                };
+                let Some(bv) = self.emit_expr(be, Some(&tty))? else {
+                    return Ok(Some(None));
+                };
+                let Some(fv) = self.emit_expr(fe, Some(&tty))? else {
+                    return Ok(Some(None));
+                };
+                let av = self.coerce(av, &tty);
+                let bv = self.coerce(bv, &tty);
+                let fv = self.coerce(fv, &tty);
+                let ir = self.mod_emit.tctx.ir_ty(&tty);
+                let op_str = if is_sub { "sub" } else { "add" };
+                let s = self.next_reg("eg_fac_sum");
+                self.emit_line(format!("{s} = {op_str} {ir} {}, {}", av.reg, bv.reg));
+                let r = self.next_reg("eg_fac_mul");
+                self.emit_line(format!("{r} = mul {ir} {s}, {}", fv.reg));
+                Ok(Some(Some(IrVal { reg: r, ty: tty })))
+            }
+            phase_egraph::EGraphNodeOpt::Fms {
+                a,
+                b,
+                c,
+                fast_math,
+                in_par_reduce,
+            }
+            | phase_egraph::EGraphNodeOpt::Fnma {
+                a,
+                b,
+                c,
+                fast_math,
+                in_par_reduce,
+            } => {
+                let is_fms = matches!(opt, phase_egraph::EGraphNodeOpt::Fms { .. });
+                if !(fast_math || in_par_reduce || self.in_fast_math || self.in_par_reduce) {
+                    return Ok(None);
+                }
+                let (Some(ae), Some(be), Some(ce)) = (
+                    Self::find_subexpr_by_id(expr, a),
+                    Self::find_subexpr_by_id(expr, b),
+                    Self::find_subexpr_by_id(expr, c),
+                ) else {
+                    return Ok(None);
+                };
+                let resolved_ty = target_hint
+                    .or_else(|| self.resolve_hir_node_ty(ae.id))
+                    .or_else(|| self.resolve_hir_node_ty(be.id))
+                    .or_else(|| self.resolve_hir_node_ty(ce.id));
+                let w = match resolved_ty {
+                    Some(ValType::Float(32)) => 32,
+                    Some(ValType::Float(64)) => 64,
+                    _ => return Ok(None),
+                };
+                let fty = ValType::Float(w);
+                let Some(av) = self.emit_expr(ae, Some(&fty))? else {
+                    return Ok(Some(None));
+                };
+                let Some(bv) = self.emit_expr(be, Some(&fty))? else {
+                    return Ok(Some(None));
+                };
+                let Some(cv) = self.emit_expr(ce, Some(&fty))? else {
+                    return Ok(Some(None));
+                };
+                let av = self.coerce(av, &fty);
+                let bv = self.coerce(bv, &fty);
+                let cv = self.coerce(cv, &fty);
+                let fir = self.mod_emit.tctx.ir_ty(&fty);
+                let intr = self.mod_emit.ensure_fma_intrinsic(w);
+                let ff = if fast_math || self.in_fast_math {
+                    "reassoc contract "
+                } else {
+                    ""
+                };
+                let (a_reg, c_reg) = if is_fms {
+                    let nc = self.next_reg("eg_fms_negc");
+                    self.emit_line(format!("{nc} = fneg {fir} {}", cv.reg));
+                    (av.reg, nc)
+                } else {
+                    let na = self.next_reg("eg_fnma_nega");
+                    self.emit_line(format!("{na} = fneg {fir} {}", av.reg));
+                    (na, cv.reg)
+                };
+                let r = self.next_reg(if is_fms { "eg_fms" } else { "eg_fnma" });
+                self.emit_line(format!(
+                    "{r} = call {ff}{fir} @{intr}({fir} {a_reg}, {fir} {}, {fir} {c_reg})",
+                    bv.reg
+                ));
+                Ok(Some(Some(IrVal { reg: r, ty: fty })))
+            }
+            phase_egraph::EGraphNodeOpt::FmaConst {
+                a,
+                b_val,
+                b_width,
+                c,
+                neg_a,
+                neg_c,
+                fast_math,
+                in_par_reduce,
+                ..
+            } => {
+                if !(fast_math || in_par_reduce || self.in_fast_math || self.in_par_reduce) {
+                    return Ok(None);
+                }
+                let (Some(ae), Some(ce)) = (
+                    Self::find_subexpr_by_id(expr, a),
+                    Self::find_subexpr_by_id(expr, c),
+                ) else {
+                    return Ok(None);
+                };
+                let resolved_ty = target_hint
+                    .or_else(|| self.resolve_hir_node_ty(ae.id))
+                    .or_else(|| self.resolve_hir_node_ty(ce.id));
+                let w = match resolved_ty {
+                    Some(ValType::Float(32)) => 32,
+                    Some(ValType::Float(64)) => 64,
+                    None if b_width == 32 => 32,
+                    None if b_width == 64 => 64,
+                    _ => return Ok(None),
+                };
+                let fty = ValType::Float(w);
+                let Some(av) = self.emit_expr(ae, Some(&fty))? else {
+                    return Ok(Some(None));
+                };
+                let Some(cv) = self.emit_expr(ce, Some(&fty))? else {
+                    return Ok(Some(None));
+                };
+                let av = self.coerce(av, &fty);
+                let cv = self.coerce(cv, &fty);
+                let fir = self.mod_emit.tctx.ir_ty(&fty);
+                let intr = self.mod_emit.ensure_fma_intrinsic(w);
+                let ff = if fast_math || self.in_fast_math {
+                    "reassoc contract "
+                } else {
+                    ""
+                };
+                let eff_b = if neg_a { -b_val } else { b_val };
+                let b_reg = match fty {
+                    ValType::Float(32) => {
+                        let f32_as_f64 = (eff_b as f32) as f64;
+                        format!("0x{:016X}", f32_as_f64.to_bits())
+                    }
+                    _ => format!("0x{:016X}", eff_b.to_bits()),
+                };
+                let c_reg = if neg_c {
+                    let nc = self.next_reg("eg_fmac_negc");
+                    self.emit_line(format!("{nc} = fneg {fir} {}", cv.reg));
+                    nc
+                } else {
+                    cv.reg
+                };
+                let r = self.next_reg("eg_fma_const");
+                self.emit_line(format!(
+                    "{r} = call {ff}{fir} @{intr}({fir} {}, {fir} {b_reg}, {fir} {c_reg})",
+                    av.reg
+                ));
+                Ok(Some(Some(IrVal { reg: r, ty: fty })))
             }
             phase_egraph::EGraphNodeOpt::Fma {
                 a,

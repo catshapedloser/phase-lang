@@ -1273,3 +1273,39 @@ Date: 2026-12-14
 - **C Runtime Suites**: `test_phase_bitnet.c` (Release `-Wall -Wextra -Werror`, ASan+UBSan, TSan, `-DPHASE_DISABLE_SME2`, `-U__ARM_NEON`, outside-repo `/tmp` invocation, full `gemm_t2` 4-chunk GCD + heap-fallback parity) & `test_phase_tensor_rt.c` (Release, ASan+UBSan, TSan, including subnormal & `FLT_MAX` `silu_mul_f32`) -> **100% PASS** (`live_allocs=0 live_bytes=0`).
 - **Coppurr Bridge Sync**: Synced `phase.gbnf`, `agent_spec.json` (`2.7`), `phasefable_next_v3_5_speculative.ph`, and updated `FROM_PHASE.md` (`12/12` SHA-256 verified).
 - **Hygiene & Root Commit**: `0` local host paths, `0` secrets/PII across all tracked files; cleanly squashed `main` into a single public root commit (unpushed).
+
+---
+
+## Sprint V2.8 — Demo 13 Live `< 1 ms` `.dylib` Hot-Reload 3D Drift Engine, Contextually-Typed `i64` Overflow Closure & E-Graph Superoptimizer Leap
+
+Date: 2026-12-14
+
+### 1. Part 1 — Demo 13 (`demos/13_phase_live_3d_hotreload/`): Live `< 1 ms` `.dylib` Hot-Reload inside 100% Pure-`.ph` Metal PBR 3D Drift Engine
+- Built `phase_live_3d_hotreload.ph` (100% pure native `.ph`, `ZERO extern "C"`, `ZERO` standalone `.metal`/`.m` files) paired with three hot-swappable pure-`.ph` world/physics/lighting `.dylib` plugins sharing a compiler-reflected `26`-field `soa table DriftWorld` (verified via Castagnoli CRC-32C + FIPS 180-4 SHA-256 on every open/swap):
+  - `world_v1_sunset.ph` (`PHASE_PLUGIN_VERSION = 1`, `mu = 1.24`, warm sunset dusk canyon lighting + dry asphalt grip)
+  - `world_v2_aurora_ice.ph` (`PHASE_PLUGIN_VERSION = 2`, `mu = 0.62`, midnight emerald/violet Aurora Borealis ice sheet + wide low-friction ice drift)
+  - `world_v3_quantum_warp.ph` (`PHASE_PLUGIN_VERSION = 3`, `mu = 1.38`, neon cyan/magenta Quantum Warp tunnel + superposed boost trails at `240.99 km/h`)
+- Added `phasec emit-ir --dylib` in `crates/phase-cli/src/main.rs` so `.dylib` plugins can emit LLVM IR with `@__phase_plugin_fill_descriptor` for full TSan (`sanitize_thread`) instrumentation.
+- **Measured Apple M5 Pro Receipts (`1280×720`, 600-frame continuous 10s drive, 3 warm Release `--opt-level 3` runs + ASan+UBSan + TSan)**:
+  - **Release 3-Run Medians (SSD `/tmp` staging)**: `v1_open = 650 us` (`631–709 us`), **`swap V1->V2 = 726 us` (`618–757 us`)**, **`swap V2->V3 = 690 us` (`670–780 us`)**, **`kinematic_drift = 0.0 / 0.0`**, **`sustained_mean_fps = 145.71 FPS`** (`143.21–148.85 FPS`, `p50 = 8.29 ms`, `p95 = 9.10 ms`, `max = 9.47 ms`), **`0 / 600` dropped frames**, **Peak RSS `19.55 MiB`** (`20,496,384` B). (First-ever-after-compile macOS `syspolicyd`/AMFI cold scan and spinning external USB HDD `TMPDIR` staging tax `1,047–1,408 us` documented transparently in `DEMO13_REPORT.md`.)
+  - **Direct `.ph` `write_stdout_bytes` -> `rgb2mp4`**: Streamed `600 × 1280 × 720 × 3` raw RGB24 bytes directly into VideoToolbox H.264 encode (`phase_live_3d_hotreload_60fps.mp4`, `19 MB`, ignored by `.gitignore`, verified playable via `file` and Apple `AVFoundation`: `playable=true, duration=10.000s, size=1280x720, fps=60.00, bitrate=15.91 Mbps, tracks=1`) in **`5.885s` (`101.96 effective FPS`)**.
+  - **Visually Verified Keyframes & Multi-View QA**: Inspected `renders/v1_sunset.png` (`574 KB`), `renders/v2_aurora_ice.png` (`746 KB`), `renders/v3_quantum_warp.png` (`616 KB`), plus 4 multi-view camera sweeps (`mv_rear34`, `mv_front34`, `mv_side`, `mv_aerial`) — eliminated reflected starfield road speckles, corrected front windshield glass bounds, balanced dramatic twilight/midnight/obsidian contrast, and ensured clean 4-car tandem pacing + zero HUD overlap.
+  - **Sanitizers & Zero-Leak Gate**: Release (`--opt-level 3`), ASan+UBSan (`--sanitize`, `ASAN_OPTIONS=symbolize=0:detect_leaks=0`: `682–824 us` swaps, `151.04 FPS`, `0/600` drops, `0` ASan/UBSan errors; LSan disabled via `detect_leaks=0`), and TSan (`-fsanitize=thread` + LLVM `sanitize_thread` on host + all 3 `.dylib`s, `TSAN_OPTIONS=symbolize=0:halt_on_error=1`: `0` data races, `146.49 FPS`) ALL PASS with `hot_reload_live_allocs == 0 && hot_reload_live_bytes == 0 && gpu_gfx_live_allocs == 0`.
+
+### 2. Part 2 — Compiler Soundness & E-Graph Superoptimization Leap (`crates/phase-hir`, `crates/phase-egraph`, `crates/phase-codegen`, `crates/phase-agent`)
+- **Contextually-Typed `i64` Literal Check (`crates/phase-hir/src/lib.rs`)**:
+  - Added `resolve_type_alias`, `is_unsuffixed_int_expr`, `validate_unsuffixed_int_for_type`, and iterative `O(1)`-stack `check_contextual_int_literals` across `const`, `fn` tail returns, `let` (annotated and unannotated default `i64`), `return`, assignments (`Path`/`Index`/`FieldAccess`/`Deref`), function/extern/closure/struct/enum calls, binary/range expressions, and `match` patterns.
+  - Rejects unsuffixed literals `> i64::MAX` (e.g., `9223372036854775808`, `18446744073709551615`, `0x8000000000000000`), `< i64::MIN` (`-9223372036854775809`), and negated unsuffixed `u64` (`-1`) with `[E_INT_LITERAL_OVERFLOW]` instead of wrapping negative, while permitting valid `i64::MIN..=i64::MAX` and unsuffixed `u64`/`usize` up to `u64::MAX`. Added unit tests (`phase-hir`: `24/24` PASS) and E2E compile-fail + Release/ASan runtime tests (`v28_hotreload_egraph_and_i64_e2e.rs`).
+- **E-Graph Superoptimizer Expansion (`crates/phase-egraph`, `crates/phase-codegen`, `crates/phase-agent`)**:
+  - Added `PhaseOp::{Rotl, Rotr, Fms, Fnma}`, width-aware wrapping `IntConstFold`, expanded `IntAlgebraicIdentity` (negation/identity/annihilator/distributive factoring `a*c ± b*c -> (a ± b)*c`), `IntBitTwiddle` (bitwise identities, De Morgan, absorption, self-inverse XOR, Hacker's Delight `(x|y)-(x&y) -> x^y` / `(x&y)+(x|y) -> x+y` / `(x^y)+((x&y)<<1) -> x+y`, non-trapping shift combine, unsigned bit-rotate -> `@llvm.fshl`/`@llvm.fshr`), unsigned power-of-2 modulo masking `x % 2^k -> x & (2^k - 1)`, strict IEEE-754 bit-exact normal power-of-2 reciprocal division (`FloatStrengthReduction::exact_pow2_float_recip`, exhaustively tested across f32 subnormals/zeros/Inf/NaN), and `#fast_math`-gated FMA/FMS/FNMA/reciprocal-FMA (`FmaConst`) fusion with scoped in-subtree `expr_spans` resolution.
+  - Updated `phase-agent` (`verify.rs`, `witness_v6.rs`) for full `EGraphNodeOpt` witness compatibility (`agent_tests` `20/20` PASS).
+  - **Measured Apple M5 Pro Superoptimization Receipts (`crates/phase-codegen/tests/v28_egraph_superopt_bench.rs`)**:
+    - `fast_physics` (`25M` iters): `O0 = 513.60 ms` -> `O3 (E-Graph OFF) = 262.78 ms` -> **`O3 (E-Graph ON) = 133.32 ms`** (**`1.97x–2.04x` pure E-Graph-only speedup** on top of identical `clang -O3 -mcpu=native`; **`3.85x–4.14x` vs `-O0`**; `rel_err = 0.00e0`).
+    - `int_superopt` (`4M` iters): `O0 = 27.82 ms` -> `O3 (ON) = 8.05 ms` (`3.46x`), **`0-bit diff`** across `O0`, `O3(OFF)`, `O3(ON)`, ASan+UBSan.
+    - `strict_fp_pow2` (`4M` iters, strict IEEE-754): `O0 = 23.60 ms` -> `O3 (ON) = 7.87 ms` (`3.00x`), **`0-bit diff`** across `O0`, `O3(OFF)`, `O3(ON)`, ASan+UBSan.
+
+### 3. Part 3 — Sprint V2.8 Final Verification Gate
+- **Bison Grammar**: `/usr/bin/bison -v grammar/phase.y` -> **`0` S/R, `0` R/R conflicts**.
+- **Full Cargo Workspace Suite**: `RUSTFLAGS="-D warnings" cargo test --workspace -- --test-threads=1` -> **`313/313` (`100%`) PASS across `59` test runners (`0` warnings, `0` failed, `0` ignored, `0` filtered out)**.
+- **Coppurr Bridge Sync**: Synced Demo 13 pure-`.ph` sources + updated `FROM_PHASE.md` (`16/16` artifacts `100%` SHA-256 parity verified).
+- **Public-Repo Hygiene**: `0` local host paths, `0` secrets/PII, `0` tracked files `> 5 MB`, clean commit on `main` (unpushed).

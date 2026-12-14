@@ -1,4 +1,4 @@
-# Project Phase (`phasec` v2.7)
+# Project Phase (`phasec` v2.8)
 
 **A memory-safe, data-oriented, agent-first systems, ML, graphics, and quantum programming language — co-designed with its compiler, grammar, and Apple Silicon runtimes for zero-two-language-tax performance.**
 
@@ -6,7 +6,11 @@ Phase compiles pure `.ph` source directly to native LLVM IR and Apple Silicon AR
 
 ---
 
-## Visual Gallery (Demos 01–12)
+## Visual Gallery (Demos 01–13)
+
+| Demo 13 (V1): Sunset Dusk Canyon (`631 us` open, `0` drops) | Demo 13 (V2): Live Swap `V1->V2` (`618 us`, `0.0` drift) | Demo 13 (V3): Live Swap `V2->V3` (`780 us`, `220+ km/h`) |
+|---|---|---|
+| ![Demo 13 V1 Sunset](demos/13_phase_live_3d_hotreload/renders/v1_sunset.png) | ![Demo 13 V2 Aurora Ice](demos/13_phase_live_3d_hotreload/renders/v2_aurora_ice.png) | ![Demo 13 V3 Quantum Warp](demos/13_phase_live_3d_hotreload/renders/v3_quantum_warp.png) |
 
 | Demo 07: `PhaseCraft` 3D Voxel Engine (`446–451 FPS`) | Demo 10: `PhaseDrift 3D ULTRA` 100% Pure `.ph` Metal PBR (`196.2 FPS`) |
 |---|---|
@@ -58,7 +62,7 @@ phase/
 │   ├── phase_quantum_rt.{h,c} # Stabilizer tableau, pooled FCMA statevector, hierarchical Walker-Vose
 │   └── phase_hotreload.{h,c}  # SHA-256 + CRC-32C ABI-checked < 1 ms .dylib hot-reload
 ├── benches/                   # 7-Language Rosetta Gauntlet & microbenchmarks
-├── demos/                     # Flagship Demos 01–12 (all pure native .ph verified with phasec check/fmt)
+├── demos/                     # Flagship Demos 01–13 (all pure native .ph verified with phasec check/fmt)
 ├── docs/                      # GRAMMAR.md, GRAPH_IR.md, LINEAR_OWNERSHIP.md
 └── schema/                    # graph_ir.schema.json
 ```
@@ -81,7 +85,7 @@ One clean, un-stitched serial pass (`3` warmups + `7` timed reps via `/usr/bin/t
 
 ---
 
-## Flagship Demos (`01`–`12`)
+## Flagship Demos (`01`–`13`)
 
 Every flagship Phase demo below is **100% pure native `.ph` (`ZERO extern "C"`)** — all runnable demo `.ph` sources pass `phasec check`, PURE-GBNF validation, and (except Demo 05's intentionally broken `draft.ph` repair input and Demo 06's verbatim `migrate`/`lift` outputs) `phasec fmt --check` (Demos 10 & 12 also ship optional standalone Objective-C/Metal PBR viewers in `metal/`):
 
@@ -99,6 +103,7 @@ Every flagship Phase demo below is **100% pure native `.ph` (`ZERO extern "C"`)*
 | **10** | [`10_phasedrift_3d`](demos/10_phasedrift_3d/DEMO10_REPORT.md) | `PhaseDrift 3D ULTRA`: Tri-Teacher 3D AST coder + **100% pure native `.ph` Metal PBR (`phasedrift_ultra_native.ph`, ZERO `extern "C"`, ZERO `.m` harness)** | `100%` unseen 20-prompt AST fidelity (`3,680 tok/s`); 10K-step physics **`0.165 ms`** (`1.94x` C++, `78.8x` Python); **pure `.ph` Metal PBR `196.2 FPS` (`5.10 ms/frame`, `1280×720`, live 4-car Pacejka, `0` leaks)** |
 | **11** | [`11_phasefable_next`](demos/11_phasefable_next/PHASEFABLE_NEXT_REPORT.md) | `PhaseFable-Next v3` (`S=64` multi-line codegen) + **v3.5 Batched Self-Speculative Decoding (`phasefable_next_v3_5_speculative.ph`)** + V2.7 SME2 VG4 proof | **`100.0%` (`50/50`)** raw `pass@1` @ `3,523.9 tok/s`; **v3.5 true Layer-0 `T=1->T=8` spec `1.91x` (`15,268 tok/s` @ `D=256`) & `2.04x` (peak `2.29x`, `6,487 tok/s` @ `D=512`), `0` drift**; VG4 `bitnet_gemm_t2_cpu` **`1.86x–3.01x` (up to `3.79M tok/s`)** |
 | **12** | [`12_phase_diff_quantum_drift`](demos/12_phase_diff_quantum_drift/DEMO11B_REPORT.md) | Manual reverse-mode backprop (`backward_pacejka_200`) through 200-step 3D Pacejka physics + `O(1)` contiguous `region` snapshot-ring Quantum Timeline MCTS + standalone ObjC Metal PBR viewer | Central FD **`1.086e-07`**; 80 AdamW steps in **`0.906 ms`** (`-17.3%` loss); **16 timelines (`640` states) in `23.0 us`** (`0` per-step allocs, `1.91 MiB` RSS; Rank 4 `63.48`); standalone ObjC Metal viewer **`54.5 FPS`** |
+| **13** | [`13_phase_live_3d_hotreload`](demos/13_phase_live_3d_hotreload/DEMO13_REPORT.md) | **100% pure `.ph` Metal PBR 3D Drift Engine with live `< 1 ms` `.dylib` mid-drive hot-reload** (`world_v1_sunset` -> `world_v2_aurora_ice` -> `world_v3_quantum_warp`, 600-frame 10s @ 60 FPS) | **`726 us` (`V1->V2`) / `690 us` (`V2->V3`)** median swaps (`618–780 us`), **`0.0` kinematic drift**, **`145.71 FPS` (`0/600` dropped frames)** @ `1280×720`, **`19.55 MiB` RSS**, raw `write_stdout_bytes` -> 10s 60 FPS MP4 in `5.89s` (`102 FPS`), Release + ASan+UBSan + TSan CLEAN |
 
 ### Sprint V2.7 SME2 VG4 Batched Self-Speculative Decoding & Native Metal PBR (`ZERO extern "C"`)
 
@@ -149,13 +154,16 @@ target/release/phasec agent-spec --format json --gbnf /tmp/phase.gbnf
 
 ---
 
-## Verification Receipts (Sprint V2.7)
+## Verification Receipts (Sprint V2.8)
 
 - **Bison LALR(1) Grammar (`grammar/phase.y`)**: **`0` shift/reduce, `0` reduce/reduce conflicts**.
 - **PURE-GBNF Constrained Decoding (`grammar/phase.gbnf`)**: `1,249` live rules / `4,616` `libllama.1.dylib` rules, `0` LR cycles, `0` undefined refs, **`473/473` (`100.0%`, `0` divergences)** live `libllama.1.dylib` parity, byte-for-byte parity-locked with `phase-agent` generator (`spec_version = "2.7"`, exact `21/21` `agent_spec == validate_attr` attribute set equality).
-- **Workspace Build & Test Suite (`12` crates)**: `RUSTFLAGS="-D warnings" cargo test --workspace -- --test-threads=1` -> **`308/308` (`100%`) Rust tests PASS across `57` test runners (`0` warnings, `0` failed, `0` ignored; external macOS `/usr/bin/leaks` subprocess opt-in via `PHASE_RUN_MACOS_LEAKS=1`)**.
-- **Compiler Soundness & Demos `01`–`12`**: Strict `[E_INVALID_LITERAL_SUFFIX]` / `[E_INT_LITERAL_OVERFLOW]` validation across expressions, patterns, tensor/MPS dims, compound array/slice lengths, attribute argument expressions, and negated unsigned literals (while permitting `-128i8`, `-32768i16`, `-2147483648i32`, `-9223372036854775808i64` under unary `-`); iterative `AdOp::BranchChain` inside `grad()` with LLVM-grouped merge PHIs verified stack-safe on 550-branch expression, multi-mut nested, and no-`else` chains in debug `phasec`; `phasefable_next_v3_5_speculative.ph` (`1.86x–2.04x` median, `2.29x` peak, `0` drift) and `phasedrift_ultra_native.ph` (`196.2 FPS`, `1280×720`, live 4-car Pacejka, `0` `.m` harness) verified under Release `--opt-level 3`, ASan+UBSan, and TSan.
-- **Sanitizers & Runtime Hardening**: `test_phase_bitnet.c` (Release `-Wall -Wextra -Werror`, ASan+UBSan, TSan, `-DPHASE_DISABLE_SME2`, `-U__ARM_NEON`, portable outside-repo invocation, full `gemm_t2` 4-chunk GCD + heap-fallback parity) and `test_phase_tensor_rt.c` (Release, ASan+UBSan, TSan, including subnormal & `FLT_MAX`-boundary `silu_mul_f32`) PASS with `0.00e+00` SME2 parity and deterministic `live_allocs == 0 && live_bytes == 0` (`ASAN_OPTIONS=symbolize=0:detect_leaks=0` checks ASan/UBSan with LSan disabled; `TSAN_OPTIONS=symbolize=0:halt_on_error=1` verifies `0` data races).
+- **Workspace Build & Test Suite (`12` crates)**: `RUSTFLAGS="-D warnings" cargo test --workspace -- --test-threads=1` -> **`313/313` (`100%`) Rust tests PASS across `59` test runners (`0` warnings, `0` failed, `0` ignored, `0` filtered out; external macOS `/usr/bin/leaks` subprocess opt-in via `PHASE_RUN_MACOS_LEAKS=1`)**.
+- **Sprint V2.8 Compiler & E-Graph Superoptimization Leap**:
+  - **Contextually-Typed `i64` Literal Soundness (`phase-hir`)**: Rejects unsuffixed integer literals `> i64::MAX` (and `< i64::MIN` / negated `u64`) cleanly with `[E_INT_LITERAL_OVERFLOW]` across `let`, `const`, `fn` returns, call args, assignments, binary/range ops, aliases, structs/enums, and `match` patterns (never silently wraps negative), while permitting valid `i64::MIN..=i64::MAX` and unsuffixed `u64`/`usize` literals up to `u64::MAX`.
+  - **E-Graph Superoptimizer (`phase-egraph`, `phase-codegen`)**: Expanded verified algebraic identities, width-aware wrapping constant folding, Hacker's Delight bit-twiddling & unsigned bit-rotates (`@llvm.fshl`/`@llvm.fshr`), unsigned power-of-2 modulo masking, strict IEEE-754 exact normal power-of-2 reciprocal division (`0-bit diff`), and `#fast_math` FMA/FMS/FNMA/reciprocal-FMA (`FmaConst`) fusion — delivering **`1.97x–2.04x` pure E-Graph-only wall-clock speedup** on top of identical `clang -O3 -mcpu=native` (`262.78 -> 133.32 ms`, **`3.85x` vs `-O0`**, `rel_err = 0.00e0`) plus `0-bit diff` across integer & strict-FP suites (`O0`, `O3`, ASan+UBSan).
+- **Demo 13 Live `< 1 ms` `.dylib` Hot-Reload 3D Drift Engine (`demos/13_phase_live_3d_hotreload/`)**: Pure-`.ph` Metal PBR host + 3 hot-swappable `.ph` worlds (`V1 Sunset Canyon -> V2 Aurora Ice Sheet -> V3 Quantum Warp Tunnel`) delivering **`726 us` / `690 us`** 3-run median live swaps (`618–780 us`), **`0.0` kinematic drift**, **`145.71 FPS` (`0/600` dropped frames)** @ `1280×720`, **`19.55 MiB` Peak RSS**, `phasec emit-ir --dylib`, direct `write_stdout_bytes` -> 10s 60 FPS MP4 stream in `5.89s` (`101.96 FPS`, verified playable via Apple `AVFoundation`), and clean **Release + ASan+UBSan (`ASAN_OPTIONS=symbolize=0:detect_leaks=0`) + TSan (`TSAN_OPTIONS=symbolize=0:halt_on_error=1`)** runs with `hot_reload_live_allocs == 0 && hot_reload_live_bytes == 0 && gpu_gfx_live_allocs == 0`.
+- **Sanitizers & Runtime Hardening**: `test_phase_bitnet.c` & `test_phase_tensor_rt.c` + Demos `01`–`13` verified under Release, ASan+UBSan (`detect_leaks=0`: `0` ASan/UBSan errors; LSan disabled via `detect_leaks=0`), and TSan (`halt_on_error=1`: `0` data races) with deterministic `live_allocs == 0 && live_bytes == 0`.
 - **Public-Repo Hygiene**: `0` local/host paths, `0` secrets/PII, `0` files `> 5 MB` (largest tracked file `1.18 MiB`), dual-licensed under `LICENSE-MIT` / `LICENSE-APACHE`.
 - **Full Development & Audit History**: See [`PHASE_LOG.md`](PHASE_LOG.md).
 
