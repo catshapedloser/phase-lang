@@ -522,6 +522,7 @@ fn optimize_function(
         hints,
         in_par_reduce: false,
         pure_env: HashMap::new(),
+        var_versions: HashMap::new(),
         barrier_vars: HashMap::new(),
         local_names,
         user_fn_names,
@@ -1238,6 +1239,7 @@ struct HirLowerer<'a> {
     hints: KernelHints,
     in_par_reduce: bool,
     pure_env: HashMap<String, EClassId>,
+    var_versions: HashMap<String, u64>,
     barrier_vars: HashMap<String, EffectMask>,
     local_names: HashSet<String>,
     user_fn_names: &'a HashSet<String>,
@@ -1378,6 +1380,7 @@ impl<'a> HirLowerer<'a> {
                 self.eg.bump_mem_epoch();
                 self.pure_env.remove(var);
                 self.const_ints.remove(var);
+                self.bump_var_version(var);
                 let saved = self.hints;
                 self.hints = effective_hints;
                 let body_cid = self.lower_block(body);
@@ -1386,6 +1389,7 @@ impl<'a> HirLowerer<'a> {
                 self.const_ints = saved_env.1;
                 mutated.remove(var);
                 self.invalidate_vars(&mutated);
+                self.bump_var_version(var);
                 if self.eg.mem_epoch() != epoch_before || !mutated.is_empty() {
                     self.strip_mem_dependent_pure_env();
                     self.eg.bump_mem_epoch();
@@ -1440,6 +1444,7 @@ impl<'a> HirLowerer<'a> {
                 self.eg.bump_mem_epoch();
                 self.pure_env.remove(var);
                 self.const_ints.remove(var);
+                self.bump_var_version(var);
                 let saved = self.hints;
                 self.hints = loop_hints;
                 let body_cid = self.lower_block(body);
@@ -1448,6 +1453,7 @@ impl<'a> HirLowerer<'a> {
                 self.const_ints = saved_env.1;
                 mutated.remove(var);
                 self.invalidate_vars(&mutated);
+                self.bump_var_version(var);
                 if self.eg.mem_epoch() != epoch_before || !mutated.is_empty() {
                     self.strip_mem_dependent_pure_env();
                     self.eg.bump_mem_epoch();
@@ -1547,6 +1553,7 @@ impl<'a> HirLowerer<'a> {
                 if let PatternKind::Path(p) = &pattern.kind {
                     if let Some(name) = p.segments.last() {
                         self.local_names.insert(name.clone());
+                        self.bump_var_version(name);
                         if let Some(val) = eval_const_int(init, &self.const_ints) {
                             self.const_ints.insert(name.clone(), val);
                         } else {
@@ -1572,6 +1579,7 @@ impl<'a> HirLowerer<'a> {
                     collect_pattern_idents(pattern, &mut pat_names);
                     for name in &pat_names {
                         self.local_names.insert(name.clone());
+                        self.bump_var_version(name);
                         self.pure_env.remove(name);
                         self.const_ints.remove(name);
                         if init_eff.is_barrier() {
@@ -1595,6 +1603,7 @@ impl<'a> HirLowerer<'a> {
                 if let Some(root_name) = extract_root_ident_egraph(lhs) {
                     self.pure_env.remove(&root_name);
                     self.const_ints.remove(&root_name);
+                    self.bump_var_version(&root_name);
                     if matches!(&lhs.kind, ExprKind::Path(_)) {
                         let rhs_eff = self.node_effect(rhs.id).union(self.eg.class_effect_mask(r));
                         if rhs_eff.is_barrier() {
@@ -1633,10 +1642,23 @@ impl<'a> HirLowerer<'a> {
         None
     }
 
+    fn bump_var_version(&mut self, name: &str) {
+        let entry = self.var_versions.entry(name.to_string()).or_insert(0);
+        *entry += 1;
+    }
+
+    fn versioned_var_name(&self, name: &str) -> String {
+        match self.var_versions.get(name).copied().unwrap_or(0) {
+            0 => name.to_string(),
+            v => format!("{name}@v{v}"),
+        }
+    }
+
     fn invalidate_vars(&mut self, vars: &HashSet<String>) {
         for v in vars {
             self.pure_env.remove(v);
             self.const_ints.remove(v);
+            self.bump_var_version(v);
         }
     }
 
@@ -1666,7 +1688,7 @@ impl<'a> HirLowerer<'a> {
                             _ => (true, 64),
                         };
                         PhaseOp::ConstInt {
-                            value: *value as i128,
+                            value: crate::rewrite::wrap_int_width(*value as i128, signed, bits),
                             signed,
                             bits,
                         }
@@ -1709,7 +1731,7 @@ impl<'a> HirLowerer<'a> {
                     .copied()
                     .map(|m| eff.union(m))
                     .unwrap_or(eff);
-                let op = PhaseOp::Var(name);
+                let op = PhaseOp::Var(self.versioned_var_name(&name));
                 let cid = self.eg.add(
                     ENode::new(op.clone(), vec![], ty)
                         .with_effect(var_eff)
@@ -1860,6 +1882,10 @@ impl<'a> HirLowerer<'a> {
                 };
                 let bin_eff = if matches!(op, BinOp::Div | BinOp::Rem)
                     && !is_safe_nonzero_divisor(rhs, ty, &self.const_ints)
+                {
+                    eff.union(EffectMask::MAY_TRAP_MASK)
+                } else if matches!(op, BinOp::Shl | BinOp::Shr)
+                    && !is_safe_shift_count(rhs, ty, self.node_type(rhs.id), &self.const_ints)
                 {
                     eff.union(EffectMask::MAY_TRAP_MASK)
                 } else {
@@ -2100,6 +2126,7 @@ impl<'a> HirLowerer<'a> {
                 self.eg.bump_mem_epoch();
                 self.pure_env.remove(var);
                 self.const_ints.remove(var);
+                self.bump_var_version(var);
                 let prev_par = self.in_par_reduce;
                 self.in_par_reduce = true;
                 let body_cid = self.lower_block(body);
@@ -2108,6 +2135,7 @@ impl<'a> HirLowerer<'a> {
                 self.const_ints = saved_env.1;
                 mutated.remove(var);
                 self.invalidate_vars(&mutated);
+                self.bump_var_version(var);
                 if self.eg.mem_epoch() != epoch_before || !mutated.is_empty() {
                     self.strip_mem_dependent_pure_env();
                     self.eg.bump_mem_epoch();
@@ -2410,15 +2438,43 @@ fn is_safe_nonzero_divisor(
         };
     }
     if let Some(v) = eval_const_int(rhs, const_ints) {
-        if v == 0 {
+        let (signed, bits) = match ty {
+            ValueType::Int { signed, bits } if bits > 0 && bits <= 64 => (signed, bits),
+            _ => return false,
+        };
+        let wv = crate::rewrite::wrap_int_width(v, signed, bits);
+        if wv == 0 {
             return false;
         }
-        if matches!(ty, ValueType::Int { signed: true, .. }) && v == -1 {
+        if signed && wv == -1 {
             return false;
         }
         return true;
     }
     false
+}
+
+fn is_safe_shift_count(
+    rhs: &Expr,
+    lhs_ty: ValueType,
+    rhs_ty: ValueType,
+    const_ints: &HashMap<String, i128>,
+) -> bool {
+    let ValueType::Int { bits, .. } = lhs_ty else {
+        return false;
+    };
+    if bits == 0 || bits > 64 {
+        return false;
+    }
+    let Some(v) = eval_const_int(rhs, const_ints) else {
+        return false;
+    };
+    let (r_signed, r_bits) = match rhs_ty {
+        ValueType::Int { signed, bits } if bits > 0 && bits <= 64 => (signed, bits),
+        _ => (true, 64),
+    };
+    let wv = crate::rewrite::wrap_int_width(v, r_signed, r_bits);
+    wv >= 0 && wv < bits as i128
 }
 
 fn shape2_to_3(s: &[usize]) -> Option<(usize, usize, usize)> {

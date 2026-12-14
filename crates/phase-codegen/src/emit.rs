@@ -8810,6 +8810,124 @@ impl<'a> FnEmitter<'a> {
         }
     }
 
+    /// Returns `true` if any node in `expr` OUTSIDE the surviving subexpressions `keep_ids`
+    /// may trap or perform observable side effects. Used as defense-in-depth in
+    /// `try_emit_egraph_opt` so E-Graph lowering can never silently delete a runtime trap.
+    fn expr_dropped_part_may_trap(&self, expr: &Expr, keep_ids: &[NodeId]) -> bool {
+        fn wrap_bits(v: i128, signed: bool, bits: u16) -> i128 {
+            if bits == 0 || bits > 64 {
+                return v;
+            }
+            let mask: u128 = if bits == 64 {
+                u64::MAX as u128
+            } else {
+                (1u128 << bits) - 1
+            };
+            let u = (v as u128) & mask;
+            if signed {
+                let sign_bit = 1u128 << (bits - 1);
+                if (u & sign_bit) != 0 {
+                    (u | !mask) as i128
+                } else {
+                    u as i128
+                }
+            } else {
+                u as i128
+            }
+        }
+        let mut stack: Vec<&Expr> = vec![expr];
+        while let Some(cur) = stack.pop() {
+            if keep_ids.contains(&cur.id) {
+                continue;
+            }
+            match &cur.kind {
+                ExprKind::Index { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::Alloc { .. }
+                | ExprKind::TensorNew { .. }
+                | ExprKind::MpsNew { .. }
+                | ExprKind::QRegNew { .. }
+                | ExprKind::TensorContract { .. }
+                | ExprKind::ParReduce { .. } => return true,
+                ExprKind::Binary { op, lhs, rhs } => {
+                    if matches!(op, BinOp::Div | BinOp::Rem) {
+                        let is_float = matches!(
+                            self.hir.node_types.get(&cur.id),
+                            Some(HirType::Float(_))
+                        );
+                        if !is_float {
+                            let (signed, bits) = match self.hir.node_types.get(&cur.id) {
+                                Some(HirType::Int(w)) => (true, *w),
+                                Some(HirType::UInt(w)) => (false, *w),
+                                _ => return true,
+                            };
+                            let safe = match Self::const_int_lit_i128(rhs) {
+                                Some(v) => {
+                                    let wv = wrap_bits(v, signed, bits);
+                                    wv != 0 && !(signed && wv == -1)
+                                }
+                                None => false,
+                            };
+                            if !safe {
+                                return true;
+                            }
+                        }
+                    } else if matches!(op, BinOp::Shl | BinOp::Shr) {
+                        let lhs_bits: i128 = match self.hir.node_types.get(&cur.id) {
+                            Some(HirType::Int(w) | HirType::UInt(w)) => i128::from(*w),
+                            _ => return true,
+                        };
+                        let (rs, rb) = match self.hir.node_types.get(&rhs.id) {
+                            Some(HirType::Int(w)) => (true, *w),
+                            Some(HirType::UInt(w)) => (false, *w),
+                            _ => (true, 64),
+                        };
+                        let safe = match Self::const_int_lit_i128(rhs) {
+                            Some(v) => {
+                                let wv = wrap_bits(v, rs, rb);
+                                wv >= 0 && wv < lhs_bits
+                            }
+                            None => false,
+                        };
+                        if !safe {
+                            return true;
+                        }
+                    }
+                    stack.push(lhs);
+                    stack.push(rhs);
+                }
+                ExprKind::Range { start, end, .. } => {
+                    stack.push(start);
+                    stack.push(end);
+                }
+                ExprKind::Unary {
+                    op: UnaryOp::Deref, ..
+                } => return true,
+                ExprKind::Unary { expr: inner, .. }
+                | ExprKind::Cast { expr: inner, .. }
+                | ExprKind::FieldAccess { target: inner, .. } => stack.push(inner),
+                ExprKind::Array(es) | ExprKind::Tuple(es) => {
+                    for x in es {
+                        stack.push(x);
+                    }
+                }
+                ExprKind::Block(_)
+                | ExprKind::Region { .. }
+                | ExprKind::If { .. }
+                | ExprKind::Match { .. } => {
+                    if Self::expr_may_trap_or_have_effect(cur) {
+                        return true;
+                    }
+                }
+                ExprKind::Literal(_)
+                | ExprKind::Path(_)
+                | ExprKind::Unit
+                | ExprKind::Closure { .. } => {}
+            }
+        }
+        false
+    }
+
     fn try_emit_egraph_opt(
         &mut self,
         expr: &Expr,
@@ -8909,6 +9027,9 @@ impl<'a> FnEmitter<'a> {
                 let Some(base_e) = Self::find_subexpr_by_id(expr, base) else {
                     return Ok(None);
                 };
+                if self.expr_dropped_part_may_trap(expr, &[base]) {
+                    return Ok(None);
+                }
                 let Some(tty) = target_hint else {
                     return Ok(None);
                 };
@@ -8932,6 +9053,9 @@ impl<'a> FnEmitter<'a> {
                 let Some(base_e) = Self::find_subexpr_by_id(expr, base) else {
                     return Ok(None);
                 };
+                if self.expr_dropped_part_may_trap(expr, &[base]) {
+                    return Ok(None);
+                }
                 let Some(tty @ ValType::UInt(w)) = target_hint else {
                     return Ok(None);
                 };
@@ -8951,6 +9075,9 @@ impl<'a> FnEmitter<'a> {
                 let Some(base_e) = Self::find_subexpr_by_id(expr, base) else {
                     return Ok(None);
                 };
+                if self.expr_dropped_part_may_trap(expr, &[base]) {
+                    return Ok(None);
+                }
                 let Some(tty @ ValType::Int(w)) = target_hint else {
                     return Ok(None);
                 };
@@ -8970,6 +9097,9 @@ impl<'a> FnEmitter<'a> {
                 let Some(base_e) = Self::find_subexpr_by_id(expr, base) else {
                     return Ok(None);
                 };
+                if self.expr_dropped_part_may_trap(expr, &[base]) {
+                    return Ok(None);
+                }
                 let Some(tty @ ValType::UInt(_)) = target_hint else {
                     return Ok(None);
                 };
@@ -8988,7 +9118,9 @@ impl<'a> FnEmitter<'a> {
                 let Some(base_e) = Self::find_subexpr_by_id(expr, base) else {
                     return Ok(None);
                 };
-                if Self::expr_may_trap_or_have_effect(base_e) {
+                if Self::expr_may_trap_or_have_effect(base_e)
+                    || self.expr_dropped_part_may_trap(expr, &[base])
+                {
                     return Ok(None);
                 }
                 let Some(tty @ ValType::UInt(w)) = target_hint else {
@@ -9019,6 +9151,9 @@ impl<'a> FnEmitter<'a> {
                 let Some(base_e) = Self::find_subexpr_by_id(expr, base) else {
                     return Ok(None);
                 };
+                if self.expr_dropped_part_may_trap(expr, &[base]) {
+                    return Ok(None);
+                }
                 let fty = match target_hint {
                     Some(ValType::Float(32)) => ValType::Float(32),
                     Some(ValType::Float(64)) => ValType::Float(64),
@@ -9038,7 +9173,11 @@ impl<'a> FnEmitter<'a> {
                     }
                     _ => format!("0x{:016X}", value.to_bits()),
                 };
-                let ff = if self.in_fast_math { "fast " } else { "" };
+                let ff = if self.in_fast_math {
+                    "reassoc contract "
+                } else {
+                    ""
+                };
                 let r = self.next_reg("eg_fmul_recip");
                 self.emit_line(format!("{r} = fmul {ff}{fir} {}, {creg}", bv.reg));
                 Ok(Some(Some(IrVal { reg: r, ty: fty })))
@@ -9047,6 +9186,9 @@ impl<'a> FnEmitter<'a> {
                 let Some(inner_e) = Self::find_subexpr_by_id(expr, inner) else {
                     return Ok(None);
                 };
+                if self.expr_dropped_part_may_trap(expr, &[inner]) {
+                    return Ok(None);
+                }
                 let Some(tty @ (ValType::Int(_) | ValType::UInt(_))) = target_hint else {
                     return Ok(None);
                 };
@@ -9063,6 +9205,9 @@ impl<'a> FnEmitter<'a> {
                 let Some(inner_e) = Self::find_subexpr_by_id(expr, inner) else {
                     return Ok(None);
                 };
+                if self.expr_dropped_part_may_trap(expr, &[inner]) {
+                    return Ok(None);
+                }
                 let Some(tty @ (ValType::Int(_) | ValType::UInt(_))) = target_hint else {
                     return Ok(None);
                 };
@@ -9084,7 +9229,10 @@ impl<'a> FnEmitter<'a> {
                 ) else {
                     return Ok(None);
                 };
-                if Self::expr_may_trap_or_have_effect(le) || Self::expr_may_trap_or_have_effect(re) {
+                if Self::expr_may_trap_or_have_effect(le)
+                    || Self::expr_may_trap_or_have_effect(re)
+                    || self.expr_dropped_part_may_trap(expr, &[lhs, rhs])
+                {
                     return Ok(None);
                 }
                 let Some(tty @ (ValType::Int(_) | ValType::UInt(_))) = target_hint else {
@@ -9172,6 +9320,9 @@ impl<'a> FnEmitter<'a> {
                 ) else {
                     return Ok(None);
                 };
+                if self.expr_dropped_part_may_trap(expr, &[a, b, c]) {
+                    return Ok(None);
+                }
                 let resolved_ty = target_hint
                     .or_else(|| self.resolve_hir_node_ty(ae.id))
                     .or_else(|| self.resolve_hir_node_ty(be.id))
@@ -9237,6 +9388,9 @@ impl<'a> FnEmitter<'a> {
                 ) else {
                     return Ok(None);
                 };
+                if self.expr_dropped_part_may_trap(expr, &[a, c]) {
+                    return Ok(None);
+                }
                 let resolved_ty = target_hint
                     .or_else(|| self.resolve_hir_node_ty(ae.id))
                     .or_else(|| self.resolve_hir_node_ty(ce.id));
@@ -9302,6 +9456,9 @@ impl<'a> FnEmitter<'a> {
                 ) else {
                     return Ok(None);
                 };
+                if self.expr_dropped_part_may_trap(expr, &[a, b, c]) {
+                    return Ok(None);
+                }
                 let resolved_ty = target_hint
                     .or_else(|| self.resolve_hir_node_ty(ae.id))
                     .or_else(|| self.resolve_hir_node_ty(be.id))

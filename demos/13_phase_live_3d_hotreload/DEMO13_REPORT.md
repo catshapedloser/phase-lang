@@ -42,10 +42,12 @@ Measured on Apple M5 Pro (`15`-core ARM64, macOS, `Apple clang 21.0.0`, `-mcpu=n
   - `renders/v2_aurora_ice.png` (`746 KB`, Frame `259/600`): Midnight emerald/violet Aurora Borealis ice sheet, `SWAP V1>V2: 618.0 US  EP:2  0DRIFT`, `SLIP: 19 DEG`, `GRIP: 0.62`, `60FPS 0DROP`.
   - `renders/v3_quantum_warp.png` (`616 KB`, Frame `469/600`): Neon cyan/magenta Quantum Warp tunnel + superposed boost trails, `SWAP V2>V3: 780.0 US  EP:3  0DRIFT`, `KMH: 220`, `GRIP: 1.38`, `60FPS 0DROP`.
 - **Multi-View 360° Visual Inspection (`--multiview`)**: Inspected Rear 3/4 (V1), Front 3/4 (V2, smoked-mirror front windshield + LED headlights + wheel grounding), Low Side Profile (V3), and Aerial Bird's-Eye (V3 4-car tandem spacing & tunnel curvature) — confirmed zero floating wheels, zero road starfield speckles, zero car overlap, and clean non-overlapping HUD panels.
+- **Encoded MP4 Swap-Boundary Frame Continuity**: Decoded exact frames `199 -> 200` (`V1 -> V2`) and `399 -> 400` (`V2 -> V3`) directly from `renders/phase_live_3d_hotreload_60fps.mp4` via Apple `AVFoundation` and visually verified zero visual glitching, exact continuous car trajectories, and immediate live HUD swap-latency updates (`652.0 us`, `862.0 us`).
 
 ## 4. Verification Gate
 - `phasec fmt --check` & `phasec check`: **PASS** (`4/4` files: `phase_live_3d_hotreload.ph`, `world_v1_sunset.ph`, `world_v2_aurora_ice.ph`, `world_v3_quantum_warp.ph`).
 - **Release (`--opt-level 3`)**: **PASS** (`618–780 us` live swaps, `143.2–148.9 FPS`, `0/600` dropped frames, `0.0` drift).
+- **Adversarial ABI-Mismatch Rejection**: **PASS** (compiled schema-mismatched `world_bad_abi.dylib` against Demo 13's `26`-field `DriftWorld`; `hot_reload_swap` cleanly returned `< 0` while preserving active V1 epoch/version, `0.0` kinematic drift, and `0` live allocs/bytes).
 - **ASan+UBSan (`--sanitize`, `ASAN_OPTIONS=symbolize=0:detect_leaks=0`)**: **PASS** (`0` ASan/UBSan errors on host + all 3 `.dylib`s; LSan disabled via `detect_leaks=0`).
 - **TSan (`-fsanitize=thread` + LLVM `sanitize_thread` on host + all 3 `.dylib`s via `phasec emit-ir --dylib`, `TSAN_OPTIONS=symbolize=0:halt_on_error=1`)**: **PASS** (`0` data races).
 - **Deterministic Zero-Leak Gate**: `hot_reload_live_allocs() == 0 && hot_reload_live_bytes() == 0 && gpu_gfx_live_allocs() == 0`: **PASS**.

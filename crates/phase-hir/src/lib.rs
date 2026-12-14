@@ -520,6 +520,8 @@ struct Checker {
     next_infer: u32,
     infer_subst: HashMap<u32, HirType>,
     validated_literal_diags: HashSet<(NodeId, u32, u32)>,
+    unsuffixed_int_lits: Vec<(NodeId, u64, String, bool, Span)>,
+    validated_contextual_int_nodes: HashSet<NodeId>,
 }
 
 pub fn check_program(prog: &Program) -> Result<TypedHir, Vec<TypeDiag>> {
@@ -535,6 +537,7 @@ pub fn check_program(prog: &Program) -> Result<TypedHir, Vec<TypeDiag>> {
             }
         }
     }
+    c.validate_default_i64_unsuffixed_literals();
     if c.diags.is_empty() {
         Ok(TypedHir {
             node_types: c.node_types,
@@ -602,6 +605,8 @@ impl Checker {
             next_infer: 0,
             infer_subst: HashMap::new(),
             validated_literal_diags: HashSet::new(),
+            unsuffixed_int_lits: Vec::new(),
+            validated_contextual_int_nodes: HashSet::new(),
         }
     }
 
@@ -1315,18 +1320,93 @@ impl Checker {
         cur
     }
 
-    fn is_unsuffixed_int_expr(expr: &Expr) -> bool {
-        match &expr.kind {
-            ExprKind::Literal(Literal::Int { suffix: None, .. }) => true,
+    /// Returns `true` iff `expr` is built purely from unsuffixed integer literals and
+    /// arithmetic/bitwise/shift/control-flow combinators whose concrete integer width/signedness
+    /// comes from the surrounding context (iterative `O(1)`-stack).
+    fn is_pure_unsuffixed_int_expr(root: &Expr) -> bool {
+        let mut stack: Vec<&Expr> = vec![root];
+        while let Some(e) = stack.pop() {
+            match &e.kind {
+                ExprKind::Literal(Literal::Int { suffix: None, .. }) => {}
+                ExprKind::Unary {
+                    op: UnaryOp::Neg | UnaryOp::Not,
+                    expr: inner,
+                } => stack.push(inner),
+                ExprKind::Binary {
+                    op:
+                        BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                        | BinOp::Div
+                        | BinOp::Rem
+                        | BinOp::BitAnd
+                        | BinOp::BitOr
+                        | BinOp::BitXor,
+                    lhs,
+                    rhs,
+                } => {
+                    stack.push(lhs);
+                    stack.push(rhs);
+                }
+                ExprKind::Binary {
+                    op: BinOp::Shl | BinOp::Shr,
+                    lhs,
+                    ..
+                } => stack.push(lhs),
+                ExprKind::Block(blk) | ExprKind::Region { body: blk, .. } => {
+                    if let Some(TailStmt::Expr(te)) = blk.tail.as_deref() {
+                        stack.push(te);
+                    } else {
+                        return false;
+                    }
+                }
+                ExprKind::If { .. } => {
+                    let mut cur = e;
+                    loop {
+                        let ExprKind::If {
+                            then_block,
+                            else_branch,
+                            ..
+                        } = &cur.kind
+                        else {
+                            return false;
+                        };
+                        let Some(TailStmt::Expr(te)) = then_block.tail.as_deref() else {
+                            return false;
+                        };
+                        stack.push(te);
+                        match else_branch {
+                            Some(ElseBranch::If(next_if)) => cur = next_if,
+                            Some(ElseBranch::Block(eb)) => {
+                                let Some(TailStmt::Expr(ee)) = eb.tail.as_deref() else {
+                                    return false;
+                                };
+                                stack.push(ee);
+                                break;
+                            }
+                            None => return false,
+                        }
+                    }
+                }
+                ExprKind::Match { arms, .. } if !arms.is_empty() => {
+                    for arm in arms {
+                        stack.push(&arm.body);
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    fn is_direct_negated_unsuffixed_int(expr: &Expr) -> bool {
+        matches!(
+            &expr.kind,
             ExprKind::Unary {
                 op: UnaryOp::Neg,
                 expr: inner,
-            } => matches!(
-                &inner.kind,
-                ExprKind::Literal(Literal::Int { suffix: None, .. })
-            ),
-            _ => false,
-        }
+            } if matches!(&inner.kind, ExprKind::Literal(Literal::Int { suffix: None, .. }))
+        )
     }
 
     fn validate_unsuffixed_int_for_type(
@@ -1341,6 +1421,7 @@ impl Checker {
         let resolved = self.resolve_type_alias(expected);
         match resolved {
             HirType::Int(64) => {
+                self.validated_contextual_int_nodes.insert(node_id);
                 let max_allowed: u64 = if negated {
                     9_223_372_036_854_775_808u64
                 } else {
@@ -1368,6 +1449,7 @@ impl Checker {
                 }
             }
             HirType::UInt(64) => {
+                self.validated_contextual_int_nodes.insert(node_id);
                 if negated && value > 0 {
                     if self
                         .validated_literal_diags
@@ -1384,18 +1466,44 @@ impl Checker {
                     self.node_types.insert(node_id, resolved);
                 }
             }
+            HirType::Int(_) | HirType::UInt(_) => {
+                self.validated_contextual_int_nodes.insert(node_id);
+                self.node_types.insert(node_id, resolved);
+            }
             _ => {}
+        }
+    }
+
+    /// Final sweep over all unsuffixed integer literals whose contextual type was never
+    /// narrowed away from the default `i64` (e.g., standalone expression statements,
+    /// `match` scrutinees, `assert(...)`, `if`/`while` conditions, `x as f64`, etc.).
+    fn validate_default_i64_unsuffixed_literals(&mut self) {
+        let lits = std::mem::take(&mut self.unsuffixed_int_lits);
+        for (nid, val, raw, neg, span) in lits {
+            if self.validated_contextual_int_nodes.contains(&nid) {
+                continue;
+            }
+            let resolved = self
+                .node_types
+                .get(&nid)
+                .map(|t| self.resolve_type_alias(t));
+            if matches!(resolved, Some(HirType::Int(64))) {
+                self.validate_unsuffixed_int_for_type(val, &raw, neg, &HirType::Int(64), span, nid);
+            }
         }
     }
 
     /// Iteratively validates unsuffixed integer literals against a known contextual type
     /// so literals `> i64::MAX` (or out of range for any contextual signed/unsigned integer
-    /// type) are rejected cleanly with `E_INT_LITERAL_OVERFLOW` instead of silently wrapping.
+    /// type) are rejected cleanly with `E_INT_LITERAL_OVERFLOW` instead of silently wrapping,
+    /// AND propagates concrete integer types to compound unsuffixed expressions so E-Graph
+    /// constant folding uses the exact contextual width/signedness (e.g., `u64` `udiv`/`lshr`).
     /// Uses an explicit worklist (`O(1)` Rust call-stack depth on deep `else if` chains).
     fn check_contextual_int_literals(&mut self, root_expr: &Expr, expected_ty: &HirType) {
         let mut worklist: Vec<(&Expr, HirType)> = vec![(root_expr, expected_ty.clone())];
         while let Some((e, exp)) = worklist.pop() {
             let resolved_exp = self.resolve_type_alias(&exp);
+            let is_concrete_int = matches!(resolved_exp, HirType::Int(_) | HirType::UInt(_));
             match &e.kind {
                 ExprKind::Literal(Literal::Int {
                     value,
@@ -1429,10 +1537,14 @@ impl Checker {
                             e.span,
                             e.id,
                         );
-                        if matches!(resolved_exp, HirType::Int(_) | HirType::UInt(_)) {
+                        if is_concrete_int {
+                            self.validated_contextual_int_nodes.insert(inner.id);
                             self.node_types.insert(inner.id, resolved_exp);
                         }
                     } else {
+                        if is_concrete_int && Self::is_pure_unsuffixed_int_expr(e) {
+                            self.node_types.insert(e.id, resolved_exp.clone());
+                        }
                         worklist.push((inner, resolved_exp));
                     }
                 }
@@ -1440,9 +1552,15 @@ impl Checker {
                     op: UnaryOp::Not,
                     expr: inner,
                 } => {
+                    if is_concrete_int && Self::is_pure_unsuffixed_int_expr(e) {
+                        self.node_types.insert(e.id, resolved_exp.clone());
+                    }
                     worklist.push((inner, resolved_exp));
                 }
                 ExprKind::Block(blk) | ExprKind::Region { body: blk, .. } => {
+                    if is_concrete_int && Self::is_pure_unsuffixed_int_expr(e) {
+                        self.node_types.insert(e.id, resolved_exp.clone());
+                    }
                     if let Some(TailStmt::Expr(tail_e)) = blk.tail.as_deref() {
                         worklist.push((tail_e, resolved_exp));
                     }
@@ -1450,6 +1568,9 @@ impl Checker {
                 ExprKind::If { .. } => {
                     let mut cur = e;
                     loop {
+                        if is_concrete_int && Self::is_pure_unsuffixed_int_expr(cur) {
+                            self.node_types.insert(cur.id, resolved_exp.clone());
+                        }
                         let ExprKind::If {
                             then_block,
                             else_branch,
@@ -1476,6 +1597,9 @@ impl Checker {
                     }
                 }
                 ExprKind::Match { arms, .. } => {
+                    if is_concrete_int && Self::is_pure_unsuffixed_int_expr(e) {
+                        self.node_types.insert(e.id, resolved_exp.clone());
+                    }
                     for arm in arms {
                         worklist.push((&arm.body, resolved_exp.clone()));
                     }
@@ -1517,9 +1641,15 @@ impl Checker {
                             | BinOp::BitOr
                             | BinOp::BitXor
                     ) {
+                        if is_concrete_int && Self::is_pure_unsuffixed_int_expr(e) {
+                            self.node_types.insert(e.id, resolved_exp.clone());
+                        }
                         worklist.push((rhs, resolved_exp.clone()));
                         worklist.push((lhs, resolved_exp));
                     } else if matches!(op, BinOp::Shl | BinOp::Shr) {
+                        if is_concrete_int && Self::is_pure_unsuffixed_int_expr(lhs) {
+                            self.node_types.insert(e.id, resolved_exp.clone());
+                        }
                         worklist.push((lhs, resolved_exp));
                     }
                 }
@@ -4624,14 +4754,25 @@ impl Checker {
         match &expr.kind {
             ExprKind::Literal(lit) => {
                 let ty = match lit {
-                    Literal::Int { value, suffix, raw } => self.validate_int_literal(
-                        *value,
-                        suffix.as_deref(),
-                        raw,
-                        false,
-                        expr.span,
-                        expr.id,
-                    ),
+                    Literal::Int { value, suffix, raw } => {
+                        if suffix.is_none() {
+                            self.unsuffixed_int_lits.push((
+                                expr.id,
+                                *value,
+                                raw.clone(),
+                                false,
+                                expr.span,
+                            ));
+                        }
+                        self.validate_int_literal(
+                            *value,
+                            suffix.as_deref(),
+                            raw,
+                            false,
+                            expr.span,
+                            expr.id,
+                        )
+                    }
                     Literal::Float { suffix, raw, .. } => {
                         self.validate_float_literal(suffix.as_deref(), raw, expr.span, expr.id)
                     }
@@ -5219,6 +5360,15 @@ impl Checker {
                     UnaryOp::Neg => {
                         if let ExprKind::Literal(Literal::Int { value, suffix, raw }) = &inner.kind
                         {
+                            if suffix.is_none() {
+                                self.unsuffixed_int_lits.push((
+                                    expr.id,
+                                    *value,
+                                    raw.clone(),
+                                    true,
+                                    expr.span,
+                                ));
+                            }
                             let inner_ty = self.validate_int_literal(
                                 *value,
                                 suffix.as_deref(),
@@ -5278,13 +5428,31 @@ impl Checker {
                         | BinOp::Gt
                         | BinOp::Ge
                 ) {
-                    let l_unsuf = Self::is_unsuffixed_int_expr(lhs);
-                    let r_unsuf = Self::is_unsuffixed_int_expr(rhs);
+                    let l_unsuf = Self::is_pure_unsuffixed_int_expr(lhs);
+                    let r_unsuf = Self::is_pure_unsuffixed_int_expr(rhs);
                     if !l_unsuf && r_unsuf {
                         self.check_contextual_int_literals(rhs, &lty);
                     } else if l_unsuf && !r_unsuf {
                         self.check_contextual_int_literals(lhs, &rty);
+                    } else if l_unsuf
+                        && r_unsuf
+                        && matches!(
+                            op,
+                            BinOp::Eq
+                                | BinOp::Neq
+                                | BinOp::Lt
+                                | BinOp::Le
+                                | BinOp::Gt
+                                | BinOp::Ge
+                        )
+                    {
+                        self.check_contextual_int_literals(lhs, &HirType::Int(64));
+                        self.check_contextual_int_literals(rhs, &HirType::Int(64));
                     }
+                } else if matches!(op, BinOp::Shl | BinOp::Shr)
+                    && Self::is_pure_unsuffixed_int_expr(rhs)
+                {
+                    self.check_contextual_int_literals(rhs, &rty);
                 }
                 let mut eff = leff | reff;
                 if *op == BinOp::MatMul {
@@ -5394,6 +5562,8 @@ impl Checker {
                                         start.span,
                                         Some(start.id),
                                     );
+                                } else {
+                                    self.check_contextual_int_literals(start, &re);
                                 }
                                 re.clone()
                             }
@@ -5407,6 +5577,8 @@ impl Checker {
                                         end.span,
                                         Some(end.id),
                                     );
+                                } else {
+                                    self.check_contextual_int_literals(end, &rs);
                                 }
                                 rs.clone()
                             }
@@ -5451,6 +5623,14 @@ impl Checker {
             ExprKind::Cast { expr: inner, ty } => {
                 let (_, eff) = self.check_expr(inner);
                 let target_ty = self.resolve_cast_type(ty);
+                if target_ty == HirType::Int(64) {
+                    self.check_contextual_int_literals(inner, &HirType::Int(64));
+                } else if target_ty == HirType::UInt(64)
+                    && Self::is_pure_unsuffixed_int_expr(inner)
+                    && !Self::is_direct_negated_unsuffixed_int(inner)
+                {
+                    self.check_contextual_int_literals(inner, &HirType::UInt(64));
+                }
                 self.record_node(expr.id, target_ty.clone(), eff);
                 (target_ty, eff)
             }
@@ -14661,6 +14841,17 @@ fn kernel(xs: &mut [f32], n: usize) {
             "fn f() { for _i in 0..9223372036854775808 {} }",
             "fn f() { let _c: fn() -> i64 = || 9223372036854775808 }",
             "fn f() { let _c = || 9223372036854775808 }",
+            "fn f() -> bool { 9223372036854775808 > 0 }",
+            "fn f() -> bool { 1 < 9223372036854775808 }",
+            "fn f(x: i64) -> bool { x == (1 + 9223372036854775808) }",
+            "fn f() -> bool { (1 + 9223372036854775808) > 0 }",
+            "fn f() -> i64 { 1 << 9223372036854775808 }",
+            "fn f() -> f64 { 9223372036854775808 as f64 }",
+            "fn f() -> i64 { 9223372036854775808 as i64 }",
+            "fn f() { 9223372036854775808; }",
+            "fn f() -> i64 { match 9223372036854775808 { _ => 0 } }",
+            "fn f() { assert(9223372036854775808 > 0) }",
+            "fn f() { while 9223372036854775808 < 0 { break } }",
         ] {
             assert!(
                 has_code(check(bad), "E_INT_LITERAL_OVERFLOW"),
@@ -14705,9 +14896,13 @@ fn ok_all(c: bool, mut u_in: u64) -> u64 {
   let _t: (i64, u64) = (9223372036854775807, 18446744073709551615)
   let _arr: [u64; 2] = [0, 18446744073709551615]
   let _wrap: i64 = 18446744073709551615u64 as i64
+  let _cast_u1: u64 = 9223372036854775808 as u64
+  let _cast_u2: u64 = -1 as u64
+  let _u_div: u64 = 18446744073709551615 / 3
+  let _u_shr: u64 = 18446744073709551615 >> 1
   u_in = 18446744073709551615
   let _m = match u_in { 18446744073709551615 => 1u64, _ => 0u64 }
-  let _ = (a, b, a2, u1, u2, u3, u4, u5, p, C_I64_MAX, C_I64_MIN, C_U64_MAX, C_HEX_U64)
+  let _ = (a, b, a2, u1, u2, u3, u4, u5, p, _cast_u1, _cast_u2, _u_div, _u_shr, C_I64_MAX, C_I64_MIN, C_U64_MAX, C_HEX_U64)
   takes_both(9223372036854775807, 18446744073709551615) + ret_u64() + (ret_i64_max() as u64) + (ret_i64_min() as u64)
 }
 "#;

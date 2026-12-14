@@ -844,4 +844,60 @@ pub fn superopt_bits(x: u64, y: u64, s: i64) -> (u64, u64, u64, u64, u64, u64, i
             assert!(!matches!(dag.nodes[dag.root_index].op, PhaseOp::ConstInt { .. }));
         }
     }
+
+    // 5. SSA var versioning across mutations, dynamic/unsafe shift MAY_TRAP, and narrow wrapping divisors
+    {
+        let src = r#"
+pub fn alias_after_for(mut x: i64) -> i64 {
+  let a: i64 = x
+  for _i in 0usize..1usize {
+    x = 100
+  }
+  a + x
+}
+
+pub fn alias_after_if(mut x: i64, c: bool) -> i64 {
+  let a: i64 = x
+  if c {
+    x = 100
+  }
+  a + x
+}
+
+pub fn trap_shift_preserved(x: i64, a: i64, s: i64) -> i64 {
+  x * (((a << s) & 0) + 8)
+}
+
+pub fn trap_narrow_u8_div_preserved(x: u8, y: u8) -> u8 {
+  y * (((x / 256) * 0u8) + 8u8)
+}
+
+pub fn trap_narrow_i8_div_preserved(x: i8, y: i8) -> i8 {
+  y * (((x / 255) * 0i8) + 4i8)
+}
+"#;
+        let tokens = phase_lexer::tokenize(0, src).unwrap();
+        let prog = phase_parser::parse_program(&tokens).unwrap();
+        let mut hir = phase_hir::check_program(&prog).unwrap();
+        let report = optimize_hir(&prog, &mut hir, &model);
+        assert!(report.all_acyclic);
+        for fname in [
+            "alias_after_for",
+            "alias_after_if",
+            "trap_shift_preserved",
+            "trap_narrow_u8_div_preserved",
+            "trap_narrow_i8_div_preserved",
+        ] {
+            let fplan = report
+                .functions
+                .iter()
+                .find(|f| f.name == fname)
+                .unwrap_or_else(|| panic!("missing fn `{fname}`"));
+            assert!(
+                fplan.node_rewrites.is_empty(),
+                "`{fname}` must NOT emit unsound alias or trap-deleting rewrites: {:?}",
+                fplan.node_rewrites
+            );
+        }
+    }
 }

@@ -115,7 +115,7 @@ fn find_float_const(eg: &EGraph, cid: EClassId) -> Option<(f64, u16)> {
 }
 
 #[inline]
-fn wrap_int_width(val: i128, signed: bool, bits: u16) -> i128 {
+pub(crate) fn wrap_int_width(val: i128, signed: bool, bits: u16) -> i128 {
     if bits == 0 || bits > 64 {
         return val;
     }
@@ -253,23 +253,33 @@ impl RewriteRule for IntConstFold {
                         }
                     }
                     (PhaseOp::Shl, &[a, b]) => match (find_int_const(eg, a), find_int_const(eg, b)) {
-                        (Some((lv, _, _)), Some((rv, _, _))) if rv >= 0 && rv < bits as i128 => {
-                            Some((
-                                wrap_int_width(lv << (rv as u32), signed, bits),
-                                "const_fold: c1 << c2",
-                            ))
+                        (Some((lv, _, _)), Some((rv, rs, rb))) => {
+                            let wr = wrap_int_width(rv, rs, rb);
+                            if wr >= 0 && wr < bits as i128 {
+                                Some((
+                                    wrap_int_width(lv << (wr as u32), signed, bits),
+                                    "const_fold: c1 << c2",
+                                ))
+                            } else {
+                                None
+                            }
                         }
                         _ => None,
                     },
                     (PhaseOp::Shr, &[a, b]) => match (find_int_const(eg, a), find_int_const(eg, b)) {
-                        (Some((lv, _, _)), Some((rv, _, _))) if rv >= 0 && rv < bits as i128 => {
-                            let wl = wrap_int_width(lv, signed, bits);
-                            let res = if signed {
-                                wrap_int_width(wl >> (rv as u32), true, bits)
+                        (Some((lv, _, _)), Some((rv, rs, rb))) => {
+                            let wr = wrap_int_width(rv, rs, rb);
+                            if wr >= 0 && wr < bits as i128 {
+                                let wl = wrap_int_width(lv, signed, bits);
+                                let res = if signed {
+                                    wrap_int_width(wl >> (wr as u32), true, bits)
+                                } else {
+                                    ((wl as u128) >> (wr as u32)) as i128
+                                };
+                                Some((res, "const_fold: c1 >> c2"))
                             } else {
-                                ((wl as u128) >> (rv as u32)) as i128
-                            };
-                            Some((res, "const_fold: c1 >> c2"))
+                                None
+                            }
                         }
                         _ => None,
                     },
@@ -1207,7 +1217,8 @@ impl RewriteRule for IntBitTwiddle {
                     }
                     (PhaseOp::Shl | PhaseOp::Shr, &[a, b]) => {
                         // Safe non-trapping shift combine: (x << k1) << k2 -> x << (k1 + k2) if k1 + k2 < bits
-                        if let Some((k2_i, _, _)) = find_int_const(eg, b) {
+                        if let Some((k2_raw, k2s, k2b)) = find_int_const(eg, b) {
+                            let k2_i = wrap_int_width(k2_raw, k2s, k2b);
                             if k2_i > 0 && k2_i < bits as i128 {
                                 let k2 = k2_i as u32;
                                 if let Some(ac) = eg.class(a) {
@@ -1216,9 +1227,10 @@ impl RewriteRule for IntBitTwiddle {
                                             && an.children.len() == 2
                                             && an.effect_mask.is_reorderable_pure()
                                         {
-                                            if let Some((k1_i, _, _)) =
+                                            if let Some((k1_raw, k1s, k1b)) =
                                                 find_int_const(eg, an.children[1])
                                             {
+                                                let k1_i = wrap_int_width(k1_raw, k1s, k1b);
                                                 if k1_i > 0 && k1_i + k2_i < bits as i128 {
                                                     let sum = (k1_i as u32) + k2;
                                                     let sym = if node.op == PhaseOp::Shl {

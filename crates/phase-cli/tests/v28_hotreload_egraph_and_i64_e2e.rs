@@ -105,6 +105,38 @@ fn test_v28_contextually_typed_i64_literal_overflow_and_valid_bounds_e2e() {
             "neg_u64_unsuffixed.ph",
             "pub fn main() -> i32 { let _x: u64 = -1; 0i32 }\n",
         ),
+        (
+            "cmp_both_unsuf.ph",
+            "pub fn main() -> i32 { if 9223372036854775808 > 0 { 0i32 } else { 1i32 } }\n",
+        ),
+        (
+            "cmp_eq_expr.ph",
+            "pub fn main() -> i32 { let x: i64 = 1; let _b = x == (1 + 9223372036854775808); 0i32 }\n",
+        ),
+        (
+            "shl_rhs.ph",
+            "pub fn main() -> i32 { let _x: i64 = 1 << 9223372036854775808; 0i32 }\n",
+        ),
+        (
+            "cast_f64_overflow.ph",
+            "pub fn main() -> i32 { let _f: f64 = 9223372036854775808 as f64; 0i32 }\n",
+        ),
+        (
+            "cast_i64_overflow.ph",
+            "pub fn main() -> i32 { let _x: i64 = 9223372036854775808 as i64; 0i32 }\n",
+        ),
+        (
+            "expr_stmt_overflow.ph",
+            "pub fn main() -> i32 { 9223372036854775808; 0i32 }\n",
+        ),
+        (
+            "match_scrut_overflow.ph",
+            "pub fn main() -> i32 { let _r: i64 = match 9223372036854775808 { _ => 0 }; 0i32 }\n",
+        ),
+        (
+            "assert_cmp_overflow.ph",
+            "pub fn main() -> i32 { assert(9223372036854775808 > 0); 0i32 }\n",
+        ),
     ];
 
     for (name, src) in overflow_cases {
@@ -151,6 +183,16 @@ pub fn main() -> i32 {
   }
   if f != 18446744073709551615usize {
     return 4i32
+  }
+  let g_div: u64 = 18446744073709551615 / 3
+  let g_shr: u64 = 18446744073709551615 >> 1
+  let g_cu1: u64 = 9223372036854775808 as u64
+  let g_cu2: u64 = -1 as u64
+  if g_div != 6148914691236517205u64 || g_shr != 9223372036854775807u64 {
+    return 5i32
+  }
+  if g_cu1 != 9223372036854775808u64 || g_cu2 != 18446744073709551615u64 {
+    return 6i32
   }
   print_str("V28_I64_BOUNDS_OK")
   0i32
@@ -250,8 +292,15 @@ fn test_v28_demo13_live_3d_hotreload_e2e() {
     );
 
     // 3. Build & execute full 600-frame live hot-reload drive in BOTH Release & ASan+UBSan
+    //    Stage transient ~120 KB dylibs on SSD `/tmp` for Release timing (auto-cleaned on drop)
+    //    so spinning USB HDD `TMPDIR` never skews < 1 ms swap latency measurements.
+    let ssd_tmp = tempfile::tempdir_in("/tmp").expect("ssd tempdir in /tmp");
     for (tag, sanitize) in [("rel", false), ("asan", true)] {
-        let work = tmp.path().join(format!("run_{tag}"));
+        let work = if sanitize {
+            tmp.path().join(format!("run_{tag}"))
+        } else {
+            ssd_tmp.path().join(format!("run_{tag}"))
+        };
         fs::create_dir_all(work.join("renders")).expect("mkdir work/renders");
 
         for (src, out_name) in [
@@ -297,7 +346,7 @@ fn test_v28_demo13_live_3d_hotreload_e2e() {
             String::from_utf8_lossy(&hb.stderr)
         );
 
-        // Warm macOS AMFI CDHash cache once on Release before checking < 1 ms swap latency
+        // Warm macOS AMFI CDHash cache once on Release before measuring 3-run median swap latency
         if !sanitize {
             let w = Command::new(&host_exe)
                 .arg("--no-ppm")
@@ -308,44 +357,151 @@ fn test_v28_demo13_live_3d_hotreload_e2e() {
             assert!(w.status.success(), "warmup run failed");
         }
 
-        let mut run = Command::new(&host_exe);
-        run.arg("--no-ppm").current_dir(&work).env("TMPDIR", "/tmp");
-        if sanitize {
-            run.env("ASAN_OPTIONS", "symbolize=0:detect_leaks=0");
+        let trials = if sanitize { 1 } else { 3 };
+        let mut swaps_12 = Vec::with_capacity(trials);
+        let mut swaps_23 = Vec::with_capacity(trials);
+        for trial in 0..trials {
+            let mut run = Command::new(&host_exe);
+            run.arg("--no-ppm").current_dir(&work).env("TMPDIR", "/tmp");
+            if sanitize {
+                run.env("ASAN_OPTIONS", "symbolize=0:detect_leaks=0");
+            }
+            let r = run.output().expect("run Demo 13");
+            let stdout = String::from_utf8_lossy(&r.stdout);
+            assert!(
+                r.status.success(),
+                "Demo 13 {tag} trial {trial} failed (rc={:?}):\nstdout:{stdout}\nstderr:{}",
+                r.status.code(),
+                String::from_utf8_lossy(&r.stderr)
+            );
+
+            let swap_12 = extract_metric_f64(&stdout, "swap_v1_to_v2_us:");
+            let swap_23 = extract_metric_f64(&stdout, "swap_v2_to_v3_us:");
+            let drift_12 = extract_metric_f64(&stdout, "kinematic_drift_v1_to_v2:");
+            let drift_23 = extract_metric_f64(&stdout, "kinematic_drift_v2_to_v3:");
+            let dropped = extract_metric_f64(&stdout, "dropped_frames_over_16_67ms:");
+            let fps = extract_metric_f64(&stdout, "sustained_mean_fps:");
+            let kmh = extract_metric_f64(&stdout, "final_hero_kmh:");
+            let hr_la = extract_metric_f64(&stdout, "hot_reload_live_allocs:");
+            let hr_lb = extract_metric_f64(&stdout, "hot_reload_live_bytes:");
+            let gfx_la = extract_metric_f64(&stdout, "gpu_gfx_live_allocs:");
+
+            assert_eq!(drift_12, 0.0, "{tag} V1->V2 drift must be 0.0");
+            assert_eq!(drift_23, 0.0, "{tag} V2->V3 drift must be 0.0");
+            assert_eq!(hr_la, 0.0, "{tag} hot_reload_live_allocs must be 0");
+            assert_eq!(hr_lb, 0.0, "{tag} hot_reload_live_bytes must be 0");
+            assert_eq!(gfx_la, 0.0, "{tag} gpu_gfx_live_allocs must be 0");
+            assert!(kmh > 220.0, "{tag} expected V3 overdrive > 220 km/h, got {kmh}");
+            assert!(fps > 60.0, "{tag} expected > 60 FPS, got {fps}");
+            if !sanitize {
+                assert_eq!(dropped, 0.0, "Release trial {trial} expected 0 dropped frames, got {dropped}");
+            }
+            swaps_12.push(swap_12);
+            swaps_23.push(swap_23);
         }
-        let r = run.output().expect("run Demo 13");
-        let stdout = String::from_utf8_lossy(&r.stdout);
+        if !sanitize {
+            swaps_12.sort_by(|a, b| a.total_cmp(b));
+            swaps_23.sort_by(|a, b| a.total_cmp(b));
+            let med_12 = swaps_12[swaps_12.len() / 2];
+            let med_23 = swaps_23[swaps_23.len() / 2];
+            assert!(
+                med_12 < 1000.0 && med_23 < 1000.0,
+                "Release expected < 1,000 us median live swaps, got V1->V2={med_12} us ({swaps_12:?}), V2->V3={med_23} us ({swaps_23:?})"
+            );
+        }
+    }
+
+    // 4. Adversarial ABI-mismatched `.dylib` rejection against Demo 13's DriftWorld schema
+    {
+        let abi_dir = tmp.path().join("abi_reject");
+        fs::create_dir_all(&abi_dir).expect("mkdir abi_reject");
+        let bad_plugin_src = r#"
+const PHASE_PLUGIN_VERSION: u32 = 99u32;
+soa table DriftWorld {
+  px: f32,
+  py: f32,
+  pz: f32,
+  yaw: f32,
+  @cold car_id: u64,
+}
+fn phase_plugin_step(w: &mut DriftWorld, _dt: f32, _frame: u64) {
+  for i in 0usize..w.len {
+    w.px[i] = w.px[i] + 999.0f32
+  }
+}
+"#;
+        let abi_host_src = r#"
+soa table DriftWorld {
+  px: f32, py: f32, pz: f32, yaw: f32, vx: f32, vy: f32, yr: f32, steer: f32,
+  drift_score: f32, boost: f32, grip_mu: f32, world_mode: f32,
+  sky_zen_r: f32, sky_zen_g: f32, sky_zen_b: f32,
+  sky_hor_r: f32, sky_hor_g: f32, sky_hor_b: f32,
+  road_gloss: f32, accent_r: f32, accent_g: f32, accent_b: f32,
+  trail_glow: f32, warp_phase: f32,
+  @cold car_id: u64, @cold chassis_hash: u64,
+}
+pub fn main() -> i32 {
+  let mut rc_out: i32 = 0i32
+  region r {
+    let mut w = DriftWorld::new(2usize) in r
+    w.px[0usize] = 42.5f32
+    w.car_id[0usize] = 10001u64
+    let hr: i64 = hot_reload_open("world_v1_sunset.dylib", &w)
+    if hr < 1i64 {
+      rc_out = 1i32
+    } else {
+      let bad_rc: i32 = hot_reload_swap(hr, "world_bad_abi.dylib")
+      if bad_rc >= 0i32 {
+        rc_out = 2i32
+      } else if hot_reload_epoch(hr) != 1u64 || hot_reload_plugin_version(hr) != 1u32 {
+        rc_out = 3i32
+      } else if w.px[0usize] != 42.5f32 || w.car_id[0usize] != 10001u64 {
+        rc_out = 4i32
+      }
+      let _cl: i32 = hot_reload_close(hr)
+    }
+  }
+  if rc_out != 0i32 { return rc_out }
+  if hot_reload_live_allocs() != 0i64 || hot_reload_live_bytes() != 0i64 { return 5i32 }
+  print_str("DEMO13_ABI_REJECT_OK")
+  0i32
+}
+"#;
+        let bad_ph = abi_dir.join("world_bad_abi.ph");
+        let host_ph = abi_dir.join("abi_host.ph");
+        fs::write(&bad_ph, bad_plugin_src).expect("write bad plugin");
+        fs::write(&host_ph, abi_host_src).expect("write abi host");
+
+        for (src, out, is_dylib) in [
+            (v1.as_path(), abi_dir.join("world_v1_sunset.dylib"), true),
+            (bad_ph.as_path(), abi_dir.join("world_bad_abi.dylib"), true),
+            (host_ph.as_path(), abi_dir.join("abi_host"), false),
+        ] {
+            let mut c = Command::new(phasec_bin());
+            c.arg("build");
+            if is_dylib {
+                c.arg("--dylib");
+            }
+            c.args(["--opt-level", "3", src.to_str().unwrap(), "-o", out.to_str().unwrap()]);
+            let b = c.output().expect("build abi test");
+            assert!(
+                b.status.success(),
+                "build {} failed:\n{}",
+                out.display(),
+                String::from_utf8_lossy(&b.stderr)
+            );
+        }
+        let r = Command::new(abi_dir.join("abi_host"))
+            .current_dir(&abi_dir)
+            .env("TMPDIR", "/tmp")
+            .output()
+            .expect("run abi_host");
+        let out_s = String::from_utf8_lossy(&r.stdout);
         assert!(
-            r.status.success(),
-            "Demo 13 {tag} failed (rc={:?}):\nstdout:{stdout}\nstderr:{}",
+            r.status.success() && out_s.contains("DEMO13_ABI_REJECT_OK"),
+            "Demo 13 ABI-mismatch rejection failed (rc={:?}):\nstdout:{out_s}\nstderr:{}",
             r.status.code(),
             String::from_utf8_lossy(&r.stderr)
         );
-
-        let swap_12 = extract_metric_f64(&stdout, "swap_v1_to_v2_us:");
-        let swap_23 = extract_metric_f64(&stdout, "swap_v2_to_v3_us:");
-        let drift_12 = extract_metric_f64(&stdout, "kinematic_drift_v1_to_v2:");
-        let drift_23 = extract_metric_f64(&stdout, "kinematic_drift_v2_to_v3:");
-        let dropped = extract_metric_f64(&stdout, "dropped_frames_over_16_67ms:");
-        let fps = extract_metric_f64(&stdout, "sustained_mean_fps:");
-        let kmh = extract_metric_f64(&stdout, "final_hero_kmh:");
-        let hr_la = extract_metric_f64(&stdout, "hot_reload_live_allocs:");
-        let hr_lb = extract_metric_f64(&stdout, "hot_reload_live_bytes:");
-        let gfx_la = extract_metric_f64(&stdout, "gpu_gfx_live_allocs:");
-
-        assert_eq!(drift_12, 0.0, "{tag} V1->V2 drift must be 0.0");
-        assert_eq!(drift_23, 0.0, "{tag} V2->V3 drift must be 0.0");
-        assert_eq!(hr_la, 0.0, "{tag} hot_reload_live_allocs must be 0");
-        assert_eq!(hr_lb, 0.0, "{tag} hot_reload_live_bytes must be 0");
-        assert_eq!(gfx_la, 0.0, "{tag} gpu_gfx_live_allocs must be 0");
-        assert!(kmh > 220.0, "{tag} expected V3 overdrive > 220 km/h, got {kmh}");
-        assert!(fps > 60.0, "{tag} expected > 60 FPS, got {fps}");
-        if !sanitize {
-            assert_eq!(dropped, 0.0, "Release expected 0 dropped frames, got {dropped}");
-            assert!(
-                swap_12 < 1000.0 && swap_23 < 1000.0,
-                "Release expected < 1,000 us live swaps, got V1->V2={swap_12} us, V2->V3={swap_23} us"
-            );
-        }
     }
 }

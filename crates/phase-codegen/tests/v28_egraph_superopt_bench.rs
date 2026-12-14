@@ -244,3 +244,133 @@ pub fn main() -> i32 {
         "expected measurable E-Graph-only speedup > 1.35x at identical -O3, got {egraph_speedup:.2}x (off={ms_off:.2}ms, on={ms_on:.2}ms)"
     );
 }
+
+#[test]
+fn test_v28_egraph_soundness_traps_ssa_aliases_and_contextual_u64_parity() {
+    // 1. Contextual u64 compound div/shr + SSA alias across loop/if mutations + #fast_math IR flags
+    let parity_src = r#"
+fn bug_for(mut x: i64) -> i64 {
+  let a: i64 = x
+  for _i in 0usize..1usize {
+    x = 100
+  }
+  a + x
+}
+
+fn bug_if(mut x: i64, c: bool) -> i64 {
+  let a: i64 = x
+  if c {
+    x = 100
+  }
+  a + x
+}
+
+#fast_math
+fn fast_div2(x: f64) -> f64 {
+  x / 2.0
+}
+
+pub fn main() -> i32 {
+  let u1: u64 = 18446744073709551615 / 3
+  let u2: u64 = 18446744073709551615 >> 1
+  let z: f64 = 0.0
+  let nan_v: f64 = z / z
+  let r_nan: f64 = fast_div2(nan_v)
+  let nan_ok: i64 = if r_nan == r_nan { 0 } else { 1 }
+  print_str("U1")
+  print_i64(u1 as i64)
+  print_str("U2")
+  print_i64(u2 as i64)
+  print_str("A_FOR")
+  print_i64(bug_for(10))
+  print_str("A_IF")
+  print_i64(bug_if(10, true))
+  print_str("NAN_OK")
+  print_i64(nan_ok)
+  0i32
+}
+"#;
+    let (_, out_o0) = build_and_run_bench(parity_src, "v28_sound_o0", 0, false, false);
+    let (ir_o3, out_o3) = build_and_run_bench(parity_src, "v28_sound_o3", 3, true, false);
+    let (_, out_asan) = build_and_run_bench(parity_src, "v28_sound_asan", 3, true, true);
+
+    assert!(
+        ir_o3.contains("fmul reassoc contract double"),
+        "expected safe `reassoc contract` on #fast_math MulConstFloat (never LLVM `fmul fast`):\n{ir_o3}"
+    );
+    assert!(
+        !ir_o3.contains("fmul fast "),
+        "must never emit `fmul fast` (nnan/ninf poison UB):\n{ir_o3}"
+    );
+    for (k, expected) in [
+        ("U1", 6_148_914_691_236_517_205i64),
+        ("U2", 9_223_372_036_854_775_807i64),
+        ("A_FOR", 110),
+        ("A_IF", 110),
+        ("NAN_OK", 1),
+    ] {
+        assert_eq!(parse_i64_metric(&out_o0, k), expected, "O0 mismatch on {k}");
+        assert_eq!(parse_i64_metric(&out_o3, k), expected, "O3 mismatch on {k}");
+        assert_eq!(parse_i64_metric(&out_asan, k), expected, "ASan mismatch on {k}");
+    }
+
+    // 2. Runtime traps inside discarded/reducible subexpressions MUST be preserved at -O3!
+    let trap_cases = [
+        (
+            "shl_trap_shiftleft",
+            "fn bad(x: i64, a: i64, s: i64) -> i64 { x * (((a << s) & 0) + 8) }\npub fn main() -> i32 { print_i64(bad(5, 1, 99)); 0i32 }\n",
+            "shift count out of bit-width bounds",
+        ),
+        (
+            "shl_trap_bitxor",
+            "fn bad(x: i64, y: i64, a: i64, s: i64) -> i64 { (x | (y | ((a << s) & 0))) - (x & (y | ((a << s) & 0))) }\npub fn main() -> i32 { print_i64(bad(7, 3, 1, 99)); 0i32 }\n",
+            "shift count out of bit-width bounds",
+        ),
+        (
+            "u8_div_256_zero_trap",
+            "fn bad(x: u8, y: u8) -> u8 { y * (((x / 256) * 0u8) + 8u8) }\npub fn main() -> i32 { print_i64(bad(42u8, 3u8) as i64); 0i32 }\n",
+            "division by zero",
+        ),
+        (
+            "i8_min_div_255_ovf_trap",
+            "fn bad(x: i8, y: i8) -> i8 { y * (((x / 255) * 0i8) + 4i8) }\npub fn main() -> i32 { print_i64(bad(-128i8, 3i8) as i64); 0i32 }\n",
+            "signed division overflow",
+        ),
+    ];
+
+    for (tag, src, expected_msg) in trap_cases {
+        let tokens = phase_lexer::tokenize(0, src).expect("lex");
+        let prog = phase_parser::parse_program(&tokens).expect("parse");
+        let hir = phase_hir::check_program(&prog).expect("hir");
+        let ir = emit_llvm_ir_with_egraph_toggle(
+            &prog,
+            &hir,
+            Target::NativeArm64,
+            &format!("{tag}.ph"),
+            false,
+            3,
+            false,
+            true,
+        )
+        .expect("emit ir");
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let exe = tmp.path().join(tag);
+        let opts = CompileOptions {
+            target: Target::NativeArm64,
+            opt_level: 3,
+            sanitize: false,
+            emit_obj: false,
+            runtime_c_path: None,
+            extra_c_sources: vec![],
+        };
+        compile_to_executable(&ir, &opts, &exe).expect("compile");
+        let out = Command::new(&exe).output().expect("run");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains(expected_msg),
+            "{tag} at -O3 MUST trap with `{expected_msg}`, got rc={:?} stdout={} stderr={stderr}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+}
