@@ -6753,6 +6753,85 @@ impl<'a> FnEmitter<'a> {
         }
     }
 
+    fn record_proven_upper_bounds_from_negated_cond(&mut self, cond: &Expr) {
+        match &cond.kind {
+            ExprKind::Binary {
+                op: BinOp::OrOr,
+                lhs,
+                rhs,
+            } => {
+                // De Morgan: !(A || B) => !A && !B
+                self.record_proven_upper_bounds_from_negated_cond(lhs);
+                self.record_proven_upper_bounds_from_negated_cond(rhs);
+            }
+            ExprKind::Binary {
+                op: BinOp::Lt,
+                lhs,
+                rhs,
+            } => {
+                // !(slice.len < bound) => slice.len >= bound
+                if let ExprKind::FieldAccess { target: object, field } = &lhs.kind {
+                    if field == "len" {
+                        if let ExprKind::Path(sp) = &object.kind {
+                            if sp.segments.len() == 1 {
+                                let sname = sp.segments[0].clone();
+                                match &rhs.kind {
+                                    ExprKind::Path(bp) if bp.segments.len() == 1 => {
+                                        self.proven_upper_bounds
+                                            .entry(bp.segments[0].clone())
+                                            .or_default()
+                                            .insert(sname);
+                                    }
+                                    ExprKind::Literal(Literal::Int { value, .. }) if *value > 0 => {
+                                        let v = *value as u64;
+                                        let entry = self.proven_min_slice_lens.entry(sname).or_insert(0);
+                                        if v > *entry {
+                                            *entry = v;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ExprKind::Binary {
+                op: BinOp::Gt,
+                lhs,
+                rhs,
+            } => {
+                // !(bound > slice.len) => slice.len >= bound
+                if let ExprKind::FieldAccess { target: object, field } = &rhs.kind {
+                    if field == "len" {
+                        if let ExprKind::Path(sp) = &object.kind {
+                            if sp.segments.len() == 1 {
+                                let sname = sp.segments[0].clone();
+                                match &lhs.kind {
+                                    ExprKind::Path(bp) if bp.segments.len() == 1 => {
+                                        self.proven_upper_bounds
+                                            .entry(bp.segments[0].clone())
+                                            .or_default()
+                                            .insert(sname);
+                                    }
+                                    ExprKind::Literal(Literal::Int { value, .. }) if *value > 0 => {
+                                        let v = *value as u64;
+                                        let entry = self.proven_min_slice_lens.entry(sname).or_insert(0);
+                                        if v > *entry {
+                                            *entry = v;
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn record_proven_upper_bounds_from_cond(&mut self, cond: &Expr) {
         if let ExprKind::Binary { op: BinOp::AndAnd, lhs, rhs } = &cond.kind {
             // Pattern: (v > 0 && v + 1 < bound) or (v >= 1 && v + 1 < bound)
@@ -8944,6 +9023,37 @@ impl<'a> FnEmitter<'a> {
                                                             .is_some_and(|set| set.contains(sname))
                                                         {
                                                             return true;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if let ExprKind::Path(mp) = &mul_e.kind {
+                                    if mp.segments.len() == 1 {
+                                        if let Some((a, b)) = self.proven_mul_vars.get(&mp.segments[0]) {
+                                            if let Some(w_bound) = axis_bound(add_e) {
+                                                let y_var = if b == w_bound {
+                                                    Some(a)
+                                                } else if a == w_bound {
+                                                    Some(b)
+                                                } else {
+                                                    None
+                                                };
+                                                if let Some(yv) = y_var {
+                                                    if let Some(h_bound) = self.proven_var_lt.get(yv) {
+                                                        for (tot, (f1, f2)) in &self.proven_mul_vars {
+                                                            if (f1 == h_bound && f2 == w_bound)
+                                                                || (f1 == w_bound && f2 == h_bound)
+                                                            {
+                                                                if self
+                                                                    .proven_upper_bounds
+                                                                    .get(tot)
+                                                                    .is_some_and(|set| set.contains(sname))
+                                                                {
+                                                                    return true;
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -22370,6 +22480,7 @@ impl<'a> FnEmitter<'a> {
             self.proven_var_interior = before_vint;
 
             self.start_bb(&else_bb);
+            self.record_proven_upper_bounds_from_negated_cond(cur_cond);
             let else_hint = cur_hint
                 .clone()
                 .or_else(|| then_val.as_ref().map(|v| v.ty.clone()));

@@ -142,7 +142,36 @@ def main():
     print(f"  C     (-O3) : {t_w_c:7.2f} ms ({mb_total / (t_w_c / 1000.0):7.1f} MiB/s) | Phase vs C: {t_w_c / t_w_ph:.2f}x")
     print(f"  Rust  (-O3) : {t_w_rs:7.2f} ms ({mb_total / (t_w_rs / 1000.0):7.1f} MiB/s) | Phase vs Rust: {t_w_rs / t_w_ph:.2f}x")
 
-    if not (sgemm_match and dgemm_match and web_match):
+    # 3. Build & run Fused Transformer RMSNorm + SwiGLU + Residual (seq_len=2048, d_model=1024, 16 layers)
+    tf_ph_bin = "/tmp/phase_web_ai_bench/bench_transformer_fused_ph"
+    tf_c_bin = "/tmp/phase_web_ai_bench/bench_transformer_fused_c"
+    tf_rs_bin = "/tmp/phase_web_ai_bench/bench_transformer_fused_rs"
+
+    compile_cmd([
+        "./target/release/phasec", "build", "--opt-level", "3",
+        "benchmarks/web_ai/bench_transformer_fused.ph", "-o", tf_ph_bin,
+    ])
+    compile_cmd([
+        "clang", *c_flags,
+        "benchmarks/web_ai/bench_transformer_fused.c", "-o", tf_c_bin, "-lm",
+    ])
+    compile_cmd([
+        "rustc", "-C", "opt-level=3", "-C", "target-cpu=native",
+        "benchmarks/web_ai/bench_transformer_fused.rs", "-o", tf_rs_bin,
+    ])
+
+    t_tf_ph, chk_tf_ph = run_wall_5([tf_ph_bin])
+    t_tf_c, chk_tf_c = run_wall_5([tf_c_bin])
+    t_tf_rs, chk_tf_rs = run_wall_5([tf_rs_bin])
+    tf_match = (chk_tf_ph == chk_tf_c == chk_tf_rs)
+
+    print("\n=== AI/ML Fused Transformer RMSNorm + SwiGLU + Residual (5-run median, wall ms) ===")
+    print(f"  Checksums: Phase={chk_tf_ph} C={chk_tf_c} Rust={chk_tf_rs} MATCH={tf_match}")
+    print(f"  Phase (-O3) : {t_tf_ph:7.2f} ms")
+    print(f"  C     (-O3) : {t_tf_c:7.2f} ms | Phase vs C: {t_tf_c / t_tf_ph:.2f}x")
+    print(f"  Rust  (-O3) : {t_tf_rs:7.2f} ms | Phase vs Rust: {t_tf_rs / t_tf_ph:.2f}x")
+
+    if not (sgemm_match and dgemm_match and web_match and tf_match):
         print("ERROR: Checksum mismatch!", file=sys.stderr)
         sys.exit(1)
 
