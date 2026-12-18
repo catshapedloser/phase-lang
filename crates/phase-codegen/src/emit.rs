@@ -4913,7 +4913,10 @@ impl ModuleEmitter {
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
             proven_var_lt: HashMap::new(),
+            proven_var_interior: HashMap::new(),
             proven_mul_vars: HashMap::new(),
+            proven_mul3_vars: HashMap::new(),
+            proven_3d_idx: HashMap::new(),
             tensor_static_dims: HashMap::new(),
             closure_ast_bindings: HashMap::new(),
             ad_region_override: None,
@@ -5168,7 +5171,10 @@ struct FnEmitter<'a> {
     proven_inbounds_slices: HashMap<String, HashSet<String>>,
     proven_plus1_slices: HashMap<String, HashSet<String>>,
     proven_var_lt: HashMap<String, String>,
+    proven_var_interior: HashMap<String, String>,
     proven_mul_vars: HashMap<String, (String, String)>,
+    proven_mul3_vars: HashMap<String, (String, String, String)>,
+    proven_3d_idx: HashMap<String, (String, String, String, String, String, String)>,
     tensor_static_dims: HashMap<String, Vec<Option<usize>>>,
     closure_ast_bindings: HashMap<String, Expr>,
     ad_region_override: Option<String>,
@@ -6359,6 +6365,14 @@ impl<'a> FnEmitter<'a> {
         self.proven_var_lt.retain(|_, upper| upper != name);
         self.proven_mul_vars.remove(name);
         self.proven_mul_vars.retain(|_, (a, b)| a != name && b != name);
+        self.proven_var_interior.remove(name);
+        self.proven_var_interior.retain(|_, upper| upper != name);
+        self.proven_mul3_vars.remove(name);
+        self.proven_mul3_vars.retain(|_, (a, b, c)| a != name && b != name && c != name);
+        self.proven_3d_idx.remove(name);
+        self.proven_3d_idx.retain(|_, (z, y, x, sz, sy, sx)| {
+            z != name && y != name && x != name && sz != name && sy != name && sx != name
+        });
     }
 
     fn intersect_bound_maps(
@@ -6585,6 +6599,54 @@ impl<'a> FnEmitter<'a> {
     }
 
     fn record_proven_upper_bounds_from_cond(&mut self, cond: &Expr) {
+        if let ExprKind::Binary { op: BinOp::AndAnd, lhs, rhs } = &cond.kind {
+            // Pattern: (v > 0 && v + 1 < bound) or (v >= 1 && v + 1 < bound)
+            let check_gt0 = |e: &Expr| -> Option<String> {
+                if let ExprKind::Binary { op, lhs: l, rhs: r } = &e.kind {
+                    if let ExprKind::Path(vp) = &l.kind {
+                        if vp.segments.len() == 1 {
+                            let is_gt0 = (*op == BinOp::Gt && matches!(r.kind, ExprKind::Literal(Literal::Int { value: 0, .. })))
+                                || (*op == BinOp::Ge && matches!(r.kind, ExprKind::Literal(Literal::Int { value: 1, .. })));
+                            if is_gt0 {
+                                return Some(vp.segments[0].clone());
+                            }
+                        }
+                    }
+                }
+                None
+            };
+            let check_plus1_lt = |e: &Expr| -> Option<(String, String)> {
+                if let ExprKind::Binary { op: BinOp::Lt, lhs: l, rhs: r } = &e.kind {
+                    if let (
+                        ExprKind::Binary { op: BinOp::Add, lhs: al, rhs: ar },
+                        ExprKind::Path(bp),
+                    ) = (&l.kind, &r.kind)
+                    {
+                        if bp.segments.len() == 1
+                            && matches!(ar.kind, ExprKind::Literal(Literal::Int { value: 1, .. }))
+                        {
+                            if let ExprKind::Path(vp) = &al.kind {
+                                if vp.segments.len() == 1 {
+                                    return Some((vp.segments[0].clone(), bp.segments[0].clone()));
+                                }
+                            }
+                        }
+                    }
+                }
+                None
+            };
+            if let (Some(v1), Some((v2, b))) = (check_gt0(lhs), check_plus1_lt(rhs)) {
+                if v1 == v2 && self.lookup_var(&v1).is_some_and(|lv| matches!(lv.ty, ValType::UInt(_))) {
+                    self.proven_var_lt.insert(v1.clone(), b.clone());
+                    self.proven_var_interior.insert(v1, b);
+                }
+            } else if let (Some(v1), Some((v2, b))) = (check_gt0(rhs), check_plus1_lt(lhs)) {
+                if v1 == v2 && self.lookup_var(&v1).is_some_and(|lv| matches!(lv.ty, ValType::UInt(_))) {
+                    self.proven_var_lt.insert(v1.clone(), b.clone());
+                    self.proven_var_interior.insert(v1, b);
+                }
+            }
+        }
         match &cond.kind {
             ExprKind::Binary {
                 op: BinOp::AndAnd,
@@ -6950,6 +7012,8 @@ impl<'a> FnEmitter<'a> {
         let after_loop_upper = self.proven_upper_bounds.clone();
         let after_loop_inb = self.proven_inbounds_slices.clone();
         let after_loop_vlt = self.proven_var_lt.clone();
+        let after_loop_vint = self.proven_var_interior.clone();
+        let after_loop_3d = self.proven_3d_idx.clone();
         let after_loop_p1 = self.proven_plus1_slices.clone();
 
         let loop_ir = self.mod_emit.tctx.ir_ty(&loop_ty);
@@ -7016,6 +7080,18 @@ impl<'a> FnEmitter<'a> {
                             if !body_mutated.contains(&sl) {
                                 entry.insert(sl);
                             }
+                        }
+                    }
+                }
+            } else if let ExprKind::Binary { op: BinOp::Sub, lhs, rhs } = &end_expr.kind {
+                let start_is_1 = matches!(start_expr.kind, ExprKind::Literal(Literal::Int { value: 1, .. }));
+                let rhs_is_1 = matches!(rhs.kind, ExprKind::Literal(Literal::Int { value: 1, .. }));
+                if start_is_1 && rhs_is_1 {
+                    if let ExprKind::Path(hp) = &lhs.kind {
+                        if hp.segments.len() == 1 && !body_mutated.contains(&hp.segments[0]) {
+                            let bname = hp.segments[0].clone();
+                            self.proven_var_lt.insert(var.to_string(), bname.clone());
+                            self.proven_var_interior.insert(var.to_string(), bname);
                         }
                     }
                 }
@@ -7182,6 +7258,8 @@ impl<'a> FnEmitter<'a> {
         self.proven_upper_bounds = after_loop_upper;
         self.proven_inbounds_slices = after_loop_inb;
         self.proven_var_lt = after_loop_vlt;
+        self.proven_var_interior = after_loop_vint;
+        self.proven_3d_idx = after_loop_3d;
         self.proven_plus1_slices = after_loop_p1;
         if !qlicm_hoisted.is_empty() {
             for cid in &qlicm_hoisted {
@@ -7821,6 +7899,69 @@ impl<'a> FnEmitter<'a> {
                                         && self.lookup_var(rn).is_some_and(|lv| matches!(lv.ty, ValType::UInt(_)))
                                     {
                                         self.proven_mul_vars.insert(sname.clone(), (ln.clone(), rn.clone()));
+                                    }
+                                }
+                            }
+                        }
+                        // Record 3-factor product: `let total = sx * sy * sz`
+                        if let ExprKind::Binary { op: BinOp::Mul, lhs, rhs } = &init.kind {
+                            if let (
+                                ExprKind::Binary { op: BinOp::Mul, lhs: ll, rhs: lr },
+                                ExprKind::Path(rp),
+                            ) = (&lhs.kind, &rhs.kind)
+                            {
+                                if let (ExprKind::Path(llp), ExprKind::Path(lrp)) = (&ll.kind, &lr.kind) {
+                                    if llp.segments.len() == 1 && lrp.segments.len() == 1 && rp.segments.len() == 1 {
+                                        let (a, b, c) = (&llp.segments[0], &lrp.segments[0], &rp.segments[0]);
+                                        if self.lookup_var(sname).is_some_and(|lv| matches!(lv.ty, ValType::UInt(_)))
+                                            && self.lookup_var(a).is_some_and(|lv| matches!(lv.ty, ValType::UInt(_)))
+                                            && self.lookup_var(b).is_some_and(|lv| matches!(lv.ty, ValType::UInt(_)))
+                                            && self.lookup_var(c).is_some_and(|lv| matches!(lv.ty, ValType::UInt(_)))
+                                        {
+                                            self.proven_mul3_vars.insert(sname.clone(), (a.clone(), b.clone(), c.clone()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // Record 3D linear index: `let idx = (z * sy + y) * sx + x`
+                        if let ExprKind::Binary { op: BinOp::Add, lhs, rhs } = &init.kind {
+                            if let (
+                                ExprKind::Binary { op: BinOp::Mul, lhs: inner_add, rhs: sx_e },
+                                ExprKind::Path(xp),
+                            ) = (&lhs.kind, &rhs.kind)
+                            {
+                                if let (
+                                    ExprKind::Binary { op: BinOp::Add, lhs: z_mul, rhs: yp_e },
+                                    ExprKind::Path(sxp),
+                                ) = (&inner_add.kind, &sx_e.kind)
+                                {
+                                    if let (
+                                        ExprKind::Binary { op: BinOp::Mul, lhs: zp_e, rhs: syp_e },
+                                        ExprKind::Path(yp),
+                                    ) = (&z_mul.kind, &yp_e.kind)
+                                    {
+                                        if let (ExprKind::Path(zp), ExprKind::Path(syp)) = (&zp_e.kind, &syp_e.kind) {
+                                            if xp.segments.len() == 1
+                                                && yp.segments.len() == 1
+                                                && zp.segments.len() == 1
+                                                && sxp.segments.len() == 1
+                                                && syp.segments.len() == 1
+                                            {
+                                                let (xv, yv, zv) = (&xp.segments[0], &yp.segments[0], &zp.segments[0]);
+                                                let (sxv, syv) = (&sxp.segments[0], &syp.segments[0]);
+                                                if self.proven_var_lt.get(xv).is_some_and(|b| b == sxv)
+                                                    && self.proven_var_lt.get(yv).is_some_and(|b| b == syv)
+                                                {
+                                                    if let Some(szv) = self.proven_var_lt.get(zv).cloned() {
+                                                        self.proven_3d_idx.insert(
+                                                            sname.clone(),
+                                                            (zv.clone(), yv.clone(), xv.clone(), szv, syv.clone(), sxv.clone()),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -8545,19 +8686,87 @@ impl<'a> FnEmitter<'a> {
                         } else {
                             false
                         }
+                    } || {
+                        // Rattle-inspired 3D affine + 6-neighbor interior stencil BCE:
+                        // sname[idx], sname[idx +- 1], sname[idx +- sx], sname[idx +- sx * sy]
+                        let has_3d_bound = |szv: &str, syv: &str, sxv: &str| -> bool {
+                            for (tot, (a, b, c)) in &self.proven_mul3_vars {
+                                if self.proven_upper_bounds.get(tot).is_some_and(|set| set.contains(sname)) {
+                                    let mut lhs_s = [a.as_str(), b.as_str(), c.as_str()];
+                                    let mut rhs_s = [szv, syv, sxv];
+                                    lhs_s.sort();
+                                    rhs_s.sort();
+                                    if lhs_s == rhs_s {
+                                        return true;
+                                    }
+                                }
+                            }
+                            false
+                        };
+                        match &indices[0].kind {
+                            ExprKind::Path(ip) if ip.segments.len() == 1 => {
+                                if let Some((_, _, _, szv, syv, sxv)) = self.proven_3d_idx.get(&ip.segments[0]) {
+                                    has_3d_bound(szv, syv, sxv)
+                                } else {
+                                    false
+                                }
+                            }
+                            ExprKind::Binary { op: BinOp::Add | BinOp::Sub, lhs, rhs } => {
+                                if let ExprKind::Path(ip) = &lhs.kind {
+                                    if ip.segments.len() == 1 {
+                                        if let Some((zv, yv, xv, szv, syv, sxv)) = self.proven_3d_idx.get(&ip.segments[0]) {
+                                            if has_3d_bound(szv, syv, sxv) {
+                                                let ok_x = matches!(rhs.kind, ExprKind::Literal(Literal::Int { value: 1, .. }))
+                                                    && self.proven_var_interior.get(xv).is_some_and(|b| b == sxv);
+                                                let ok_y = matches!(&rhs.kind, ExprKind::Path(rp) if rp.segments.len() == 1 && rp.segments[0] == *sxv)
+                                                    && self.proven_var_interior.get(yv).is_some_and(|b| b == syv);
+                                                let ok_z = match &rhs.kind {
+                                                    ExprKind::Binary { op: BinOp::Mul, lhs: ml, rhs: mr } => {
+                                                        match (&ml.kind, &mr.kind) {
+                                                            (ExprKind::Path(p1), ExprKind::Path(p2))
+                                                                if p1.segments.len() == 1 && p2.segments.len() == 1 =>
+                                                            {
+                                                                let (a, b) = (&p1.segments[0], &p2.segments[0]);
+                                                                ((a == sxv && b == syv) || (a == syv && b == sxv))
+                                                                    && self.proven_var_interior.get(zv).is_some_and(|bnd| bnd == szv)
+                                                            }
+                                                            _ => false,
+                                                        }
+                                                    }
+                                                    _ => false,
+                                                };
+                                                ok_x || ok_y || ok_z
+                                            } else {
+                                                false
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    false
+                                }
+                            }
+                            _ => false,
+                        }
                     }
                 } else {
                     false
                 };
-                let idx_reg = if proven_ok && !matches!(idx_v.ty, ValType::Int(_)) {
+                let is_proven_u = proven_ok && !matches!(idx_v.ty, ValType::Int(_));
+                let idx_reg = if is_proven_u {
                     self.coerce(idx_v, &u_type).reg
                 } else {
                     self.emit_bounds_check(idx_v, &len_reg, line)
                 };
                 let e_ir = self.mod_emit.tctx.ir_mem_ty(&elem);
                 let gep = self.next_reg("gep_sl");
+                // LLVM 19 `nuw` on proven-inbounds unsigned slice GEP preserves SCEV no-wrap
+                let gep_flags = if is_proven_u { "inbounds nuw" } else { "inbounds" };
                 self.emit_line(format!(
-                    "{gep} = getelementptr inbounds {e_ir}, ptr {data_ptr}, {uty} {idx_reg}"
+                    "{gep} = getelementptr {gep_flags} {e_ir}, ptr {data_ptr}, {uty} {idx_reg}"
                 ));
                 let elem_al1 = self.mod_emit.tctx.ty_is_packed_layout(&elem);
                 Ok((gep, *elem, None, elem_al1))
@@ -22822,7 +23031,10 @@ impl<'a> FnEmitter<'a> {
                     proven_inbounds_slices: HashMap::new(),
                     proven_plus1_slices: HashMap::new(),
                     proven_var_lt: HashMap::new(),
+                    proven_var_interior: HashMap::new(),
                     proven_mul_vars: HashMap::new(),
+                    proven_mul3_vars: HashMap::new(),
+                    proven_3d_idx: HashMap::new(),
                     tensor_static_dims: HashMap::new(),
                     closure_ast_bindings: HashMap::new(),
                     ad_region_override: None,
@@ -22925,7 +23137,10 @@ impl<'a> FnEmitter<'a> {
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
             proven_var_lt: HashMap::new(),
+            proven_var_interior: HashMap::new(),
             proven_mul_vars: HashMap::new(),
+            proven_mul3_vars: HashMap::new(),
+            proven_3d_idx: HashMap::new(),
             tensor_static_dims: HashMap::new(),
             closure_ast_bindings: HashMap::new(),
             ad_region_override: None,
@@ -25592,7 +25807,10 @@ impl<'a> FnEmitter<'a> {
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
             proven_var_lt: HashMap::new(),
+            proven_var_interior: HashMap::new(),
             proven_mul_vars: HashMap::new(),
+            proven_mul3_vars: HashMap::new(),
+            proven_3d_idx: HashMap::new(),
             tensor_static_dims: HashMap::new(),
             closure_ast_bindings: HashMap::new(),
             ad_region_override: None,
@@ -25809,6 +26027,11 @@ impl<'a> FnEmitter<'a> {
             for (tot, (f1, f2)) in &self.proven_mul_vars {
                 if !par_mut.contains(tot) && !par_mut.contains(f1) && !par_mut.contains(f2) {
                     wfe.proven_mul_vars.insert(tot.clone(), (f1.clone(), f2.clone()));
+                }
+            }
+            for (tot, (f1, f2, f3)) in &self.proven_mul3_vars {
+                if !par_mut.contains(tot) && !par_mut.contains(f1) && !par_mut.contains(f2) && !par_mut.contains(f3) {
+                    wfe.proven_mul3_vars.insert(tot.clone(), (f1.clone(), f2.clone(), f3.clone()));
                 }
             }
             if !par_mut.contains(var) {
@@ -26149,7 +26372,10 @@ impl<'a> FnEmitter<'a> {
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
             proven_var_lt: HashMap::new(),
+            proven_var_interior: HashMap::new(),
             proven_mul_vars: HashMap::new(),
+            proven_mul3_vars: HashMap::new(),
+            proven_3d_idx: HashMap::new(),
             tensor_static_dims: HashMap::new(),
             closure_ast_bindings: HashMap::new(),
             ad_region_override: None,
@@ -26244,7 +26470,10 @@ impl<'a> FnEmitter<'a> {
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
             proven_var_lt: HashMap::new(),
+            proven_var_interior: HashMap::new(),
             proven_mul_vars: HashMap::new(),
+            proven_mul3_vars: HashMap::new(),
+            proven_3d_idx: HashMap::new(),
             tensor_static_dims: HashMap::new(),
             closure_ast_bindings: HashMap::new(),
             ad_region_override: None,
@@ -26420,6 +26649,11 @@ impl<'a> FnEmitter<'a> {
             for (tot, (f1, f2)) in &self.proven_mul_vars {
                 if !par_mut.contains(tot) && !par_mut.contains(f1) && !par_mut.contains(f2) {
                     wfe.proven_mul_vars.insert(tot.clone(), (f1.clone(), f2.clone()));
+                }
+            }
+            for (tot, (f1, f2, f3)) in &self.proven_mul3_vars {
+                if !par_mut.contains(tot) && !par_mut.contains(f1) && !par_mut.contains(f2) && !par_mut.contains(f3) {
+                    wfe.proven_mul3_vars.insert(tot.clone(), (f1.clone(), f2.clone(), f3.clone()));
                 }
             }
             if !par_mut.contains(var) {

@@ -55,10 +55,8 @@ fn main() -> i32 {
         par for z in 0..sz {
             let mut slice_score: i64 = 0;
             if z > 0 && z + 1 < sz {
-                let mut y: usize = 1;
-                while y + 1 < sy {
-                    let mut x: usize = 1;
-                    while x + 1 < sx {
+                for y in 1..(sy - 1) {
+                    for x in 1..(sx - 1) {
                         let idx: usize = (z * sy + y) * sx + x;
                         let b: u8 = blocks[idx];
                         if b != (0 as u8) && b != (5 as u8) {
@@ -73,9 +71,7 @@ fn main() -> i32 {
                                 slice_score = slice_score + vis * ((b as i64) + 1);
                             }
                         }
-                        x = x + 1;
                     }
-                    y = y + 1;
                 }
             }
             faces_out[z] = slice_score;
