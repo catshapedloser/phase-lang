@@ -9,6 +9,7 @@ BENCHES = [
     "bench_ecs_particles_3d",
     "bench_bvh_raytrace",
     "bench_skeletal_skinning_3d",
+    "bench_pbr_deferred_3d",
 ]
 
 def run_5(cmd):

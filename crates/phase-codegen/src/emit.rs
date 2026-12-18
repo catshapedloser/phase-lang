@@ -22405,6 +22405,66 @@ impl<'a> FnEmitter<'a> {
                 then_block,
                 else_branch: Some(eb),
             } => self.is_pure_select_if(cond, then_block, eb, depth + 1),
+            ExprKind::Index { target, indices } if indices.len() == 1 => {
+                // Sound speculative slice load for branchless select when the index is
+                // statically proven in-bounds (0 <= idx < slice.len) and the element is a scalar.
+                // Covers loop-proven variables, const-bounded variables, and bitmask/unsigned-mod LUTs.
+                if let ExprKind::Path(sp) = &target.kind {
+                    if sp.segments.len() == 1 {
+                        let sname = sp.segments[0].as_str();
+                        let elem_is_scalar = self.lookup_var(sname).is_some_and(|lv| {
+                            matches!(
+                                &lv.ty,
+                                ValType::Slice { elem, .. } if Self::is_pure_select_scalar(elem)
+                            )
+                        });
+                        if elem_is_scalar {
+                            match &indices[0].kind {
+                                ExprKind::Path(ip) if ip.segments.len() == 1 => {
+                                    let iname = ip.segments[0].as_str();
+                                    let idx_is_uint = self
+                                        .lookup_var(iname)
+                                        .is_some_and(|lv| matches!(lv.ty, ValType::UInt(_)));
+                                    if idx_is_uint {
+                                        return self
+                                            .proven_inbounds_slices
+                                            .get(iname)
+                                            .is_some_and(|set| set.contains(sname))
+                                            || self
+                                                .proven_var_const_lt
+                                                .get(iname)
+                                                .zip(self.proven_min_slice_lens.get(sname))
+                                                .is_some_and(|(lt, min_len)| lt <= min_len);
+                                    }
+                                }
+                                ExprKind::Binary { op: BinOp::BitAnd, lhs, rhs } => {
+                                    if let ExprKind::Literal(Literal::Int { value: mask, .. }) = &rhs.kind {
+                                        let max_idx = (*mask as u64).saturating_add(1);
+                                        if self.proven_min_slice_lens.get(sname).is_some_and(|&ml| max_idx <= ml) {
+                                            return self.is_pure_select_expr(lhs, depth + 1);
+                                        }
+                                    }
+                                }
+                                ExprKind::Binary { op: BinOp::Rem, lhs, rhs } => {
+                                    if let ExprKind::Literal(Literal::Int { value: m, .. }) = &rhs.kind {
+                                        let lhs_uint = matches!(
+                                            self.resolve_hir_node_ty(lhs.id),
+                                            Some(ValType::UInt(_))
+                                        );
+                                        if lhs_uint && *m > 0 {
+                                            if self.proven_min_slice_lens.get(sname).is_some_and(|&ml| (*m as u64) <= ml) {
+                                                return self.is_pure_select_expr(lhs, depth + 1);
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                false
+            }
             _ => false,
         }
     }
