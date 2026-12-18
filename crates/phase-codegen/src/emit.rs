@@ -748,7 +748,7 @@ impl ModuleEmitter {
             ("phase_region_exit", "declare void @phase_region_exit(ptr)".to_string()),
             (
                 "phase_trap",
-                "declare void @phase_trap(ptr, ptr, i32) noreturn".to_string(),
+                "declare void @phase_trap(ptr, ptr, i32) noreturn cold nounwind".to_string(),
             ),
             ("phase_splitmix64", "declare i64 @phase_splitmix64(ptr)".to_string()),
             ("phase_prng_tls_u64", "declare i64 @phase_prng_tls_u64()".to_string()),
@@ -4884,6 +4884,16 @@ impl ModuleEmitter {
             &mut seen_top,
             &mut fn_reassigned_vars,
         );
+        let mut fn_header_reassigned_vars = HashSet::new();
+        let mut seen_hdr = HashSet::new();
+        for p in &sig.params {
+            seen_hdr.insert(p.name.clone());
+        }
+        FnEmitter::collect_direct_reassigned_or_shadowed_in_block(
+            body,
+            &mut seen_hdr,
+            &mut fn_header_reassigned_vars,
+        );
 
         let mut fe = FnEmitter {
             mod_emit: self,
@@ -4908,8 +4918,11 @@ impl ModuleEmitter {
             in_par_thunk: false,
             hoisted_region_ptrs: HashMap::new(),
             fn_reassigned_vars,
+            fn_header_reassigned_vars,
             proven_upper_bounds: HashMap::new(),
             proven_min_slice_lens: HashMap::new(),
+            proven_const_u64: HashMap::new(),
+            proven_var_const_lt: HashMap::new(),
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
             proven_var_lt: HashMap::new(),
@@ -5166,8 +5179,11 @@ struct FnEmitter<'a> {
     in_par_thunk: bool,
     hoisted_region_ptrs: HashMap<NodeId, String>,
     fn_reassigned_vars: HashSet<String>,
+    fn_header_reassigned_vars: HashSet<String>,
     proven_upper_bounds: HashMap<String, HashSet<String>>,
     proven_min_slice_lens: HashMap<String, u64>,
+    proven_const_u64: HashMap<String, u64>,
+    proven_var_const_lt: HashMap<String, u64>,
     proven_inbounds_slices: HashMap<String, HashSet<String>>,
     proven_plus1_slices: HashMap<String, HashSet<String>>,
     proven_var_lt: HashMap<String, String>,
@@ -6131,6 +6147,142 @@ impl<'a> FnEmitter<'a> {
         }
     }
 
+    fn collect_direct_reassigned_or_shadowed_in_block(
+        block: &Block,
+        seen: &mut HashSet<String>,
+        out: &mut HashSet<String>,
+    ) {
+        for s in &block.stmts {
+            match s {
+                Stmt::Tail(t) => Self::collect_direct_reassigned_or_shadowed_in_tail(t, seen, out),
+                Stmt::ParBlock { body, .. } | Stmt::Unsafe { body, .. } => {
+                    Self::collect_direct_reassigned_or_shadowed_in_block(body, seen, out);
+                }
+                Stmt::For { var, iter, body, .. } | Stmt::ParFor { var, iter, body, .. } => {
+                    out.insert(var.clone());
+                    Self::collect_direct_reassigned_or_shadowed_in_expr(iter, seen, out);
+                    Self::collect_direct_reassigned_or_shadowed_in_block(body, seen, out);
+                }
+                Stmt::While { cond, body, .. } => {
+                    Self::collect_direct_reassigned_or_shadowed_in_expr(cond, seen, out);
+                    Self::collect_direct_reassigned_or_shadowed_in_block(body, seen, out);
+                }
+            }
+        }
+        if let Some(t) = &block.tail {
+            Self::collect_direct_reassigned_or_shadowed_in_tail(t, seen, out);
+        }
+    }
+
+    fn collect_direct_reassigned_or_shadowed_in_tail(
+        ts: &TailStmt,
+        seen: &mut HashSet<String>,
+        out: &mut HashSet<String>,
+    ) {
+        match ts {
+            TailStmt::Let { pattern, init, .. } => {
+                Self::collect_direct_reassigned_or_shadowed_in_expr(init, seen, out);
+                let mut bound = HashSet::new();
+                Self::collect_pattern_idents(pattern, &mut bound);
+                for b in bound {
+                    if !seen.insert(b.clone()) {
+                        out.insert(b);
+                    }
+                }
+            }
+            TailStmt::Assign { lhs, rhs, .. } => {
+                if let ExprKind::Path(p) = &lhs.kind {
+                    if p.segments.len() == 1 {
+                        out.insert(p.segments[0].clone());
+                    }
+                }
+                Self::collect_direct_reassigned_or_shadowed_in_expr(lhs, seen, out);
+                Self::collect_direct_reassigned_or_shadowed_in_expr(rhs, seen, out);
+            }
+            TailStmt::Return { value, .. } | TailStmt::Break { value, .. } => {
+                if let Some(v) = value {
+                    Self::collect_direct_reassigned_or_shadowed_in_expr(v, seen, out);
+                }
+            }
+            TailStmt::Invariant { cond, .. } | TailStmt::Assert { cond, .. } => {
+                Self::collect_direct_reassigned_or_shadowed_in_expr(cond, seen, out);
+            }
+            TailStmt::Expr(e) => Self::collect_direct_reassigned_or_shadowed_in_expr(e, seen, out),
+            TailStmt::Continue { .. } => {}
+        }
+    }
+
+    fn collect_direct_reassigned_or_shadowed_in_expr(
+        expr: &Expr,
+        seen: &mut HashSet<String>,
+        out: &mut HashSet<String>,
+    ) {
+        match &expr.kind {
+            ExprKind::Unary { op: UnaryOp::RefMut, expr: inner } => {
+                if let ExprKind::Path(p) = &inner.kind {
+                    if p.segments.len() == 1 {
+                        out.insert(p.segments[0].clone());
+                    }
+                }
+                Self::collect_direct_reassigned_or_shadowed_in_expr(inner, seen, out);
+            }
+            ExprKind::Unary { expr: inner, .. } | ExprKind::Cast { expr: inner, .. } => {
+                Self::collect_direct_reassigned_or_shadowed_in_expr(inner, seen, out);
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                Self::collect_direct_reassigned_or_shadowed_in_expr(lhs, seen, out);
+                Self::collect_direct_reassigned_or_shadowed_in_expr(rhs, seen, out);
+            }
+            ExprKind::Call { callee, args, .. } => {
+                Self::collect_direct_reassigned_or_shadowed_in_expr(callee, seen, out);
+                for a in args {
+                    Self::collect_direct_reassigned_or_shadowed_in_expr(&a.value, seen, out);
+                }
+            }
+            ExprKind::Index { target, indices } => {
+                Self::collect_direct_reassigned_or_shadowed_in_expr(target, seen, out);
+                for i in indices {
+                    Self::collect_direct_reassigned_or_shadowed_in_expr(i, seen, out);
+                }
+            }
+            ExprKind::FieldAccess { target, .. } => {
+                Self::collect_direct_reassigned_or_shadowed_in_expr(target, seen, out);
+            }
+            ExprKind::Block(b) | ExprKind::Region { body: b, .. } => {
+                Self::collect_direct_reassigned_or_shadowed_in_block(b, seen, out);
+            }
+            ExprKind::If { cond, then_block, else_branch } => {
+                Self::collect_direct_reassigned_or_shadowed_in_expr(cond, seen, out);
+                Self::collect_direct_reassigned_or_shadowed_in_block(then_block, seen, out);
+                if let Some(eb) = else_branch {
+                    match eb {
+                        ElseBranch::Block(b) => Self::collect_direct_reassigned_or_shadowed_in_block(b, seen, out),
+                        ElseBranch::If(e) => Self::collect_direct_reassigned_or_shadowed_in_expr(e, seen, out),
+                    }
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                Self::collect_direct_reassigned_or_shadowed_in_expr(scrutinee, seen, out);
+                for arm in arms {
+                    Self::collect_direct_reassigned_or_shadowed_in_expr(&arm.body, seen, out);
+                }
+            }
+            ExprKind::Range { start, end, .. } => {
+                Self::collect_direct_reassigned_or_shadowed_in_expr(start, seen, out);
+                Self::collect_direct_reassigned_or_shadowed_in_expr(end, seen, out);
+            }
+            ExprKind::Alloc { size, .. } => {
+                Self::collect_direct_reassigned_or_shadowed_in_expr(size, seen, out);
+            }
+            ExprKind::Tuple(es) | ExprKind::Array(es) => {
+                for e in es {
+                    Self::collect_direct_reassigned_or_shadowed_in_expr(e, seen, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn collect_reassigned_or_shadowed_in_block(
         block: &Block,
         seen: &mut HashSet<String>,
@@ -6361,6 +6513,9 @@ impl<'a> FnEmitter<'a> {
         for set in self.proven_plus1_slices.values_mut() {
             set.remove(name);
         }
+        self.proven_min_slice_lens.remove(name);
+        self.proven_const_u64.remove(name);
+        self.proven_var_const_lt.remove(name);
         self.proven_var_lt.remove(name);
         self.proven_var_lt.retain(|_, upper| upper != name);
         self.proven_mul_vars.remove(name);
@@ -6655,6 +6810,42 @@ impl<'a> FnEmitter<'a> {
             } => {
                 self.record_proven_upper_bounds_from_cond(lhs);
                 self.record_proven_upper_bounds_from_cond(rhs);
+            }
+            ExprKind::Binary {
+                op: BinOp::Lt,
+                lhs,
+                rhs,
+            } => {
+                if let ExprKind::Path(ip) = &lhs.kind {
+                    if ip.segments.len() == 1
+                        && self.lookup_var(&ip.segments[0]).is_some_and(|lv| matches!(lv.ty, ValType::UInt(_)))
+                    {
+                        let iv = &ip.segments[0];
+                        match &rhs.kind {
+                            ExprKind::Path(np) if np.segments.len() == 1 => {
+                                let nv = &np.segments[0];
+                                self.proven_var_lt.insert(iv.clone(), nv.clone());
+                                if let Some(slices) = self.proven_upper_bounds.get(nv).cloned() {
+                                    let entry = self.proven_inbounds_slices.entry(iv.clone()).or_default();
+                                    for sl in slices {
+                                        entry.insert(sl);
+                                    }
+                                }
+                            }
+                            ExprKind::FieldAccess { target: sl_e, field } if field == "len" => {
+                                if let ExprKind::Path(sp) = &sl_e.kind {
+                                    if sp.segments.len() == 1 {
+                                        self.proven_inbounds_slices
+                                            .entry(iv.clone())
+                                            .or_default()
+                                            .insert(sp.segments[0].clone());
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             }
             ExprKind::Binary {
                 op: op @ (BinOp::Le | BinOp::Eq | BinOp::Ge),
@@ -7779,14 +7970,17 @@ impl<'a> FnEmitter<'a> {
 
     fn emit_while_loop(&mut self, cond_expr: &Expr, body: &Block) -> Result<(), CodegenError> {
         let mut loop_mutated = HashSet::new();
-        Self::collect_mutated_or_refmut_vars_in_expr(cond_expr, &mut loop_mutated);
-        Self::collect_mutated_or_refmut_vars_in_block(body, &mut loop_mutated);
+        let mut seen_w = HashSet::new();
+        Self::collect_direct_reassigned_or_shadowed_in_expr(cond_expr, &mut seen_w, &mut loop_mutated);
+        Self::collect_direct_reassigned_or_shadowed_in_block(body, &mut seen_w, &mut loop_mutated);
         for mv in &loop_mutated {
             self.invalidate_proven_bounds_for_var(mv);
         }
         let after_loop_upper = self.proven_upper_bounds.clone();
         let after_loop_inb = self.proven_inbounds_slices.clone();
         let after_loop_p1 = self.proven_plus1_slices.clone();
+        let after_loop_vlt = self.proven_var_lt.clone();
+        let after_loop_vint = self.proven_var_interior.clone();
 
         let cond_bb = self.next_bb("while_cond");
         let body_bb = self.next_bb("while_body");
@@ -7824,6 +8018,7 @@ impl<'a> FnEmitter<'a> {
         self.emit_line(format!("br i1 {}, label %{body_bb}, label %{after_bb}", cv.reg));
 
         self.start_bb(&body_bb);
+        self.record_proven_upper_bounds_from_cond(cond_expr);
         self.scopes.push(CodegenScope::Loop {
             continue_bb: cond_bb.clone(),
             break_bb: after_bb.clone(),
@@ -7841,6 +8036,8 @@ impl<'a> FnEmitter<'a> {
         self.proven_upper_bounds = after_loop_upper;
         self.proven_inbounds_slices = after_loop_inb;
         self.proven_plus1_slices = after_loop_p1;
+        self.proven_var_lt = after_loop_vlt;
+        self.proven_var_interior = after_loop_vint;
         Ok(())
     }
 
@@ -7966,8 +8163,47 @@ impl<'a> FnEmitter<'a> {
                                 }
                             }
                         }
+                        if let ExprKind::Literal(Literal::Int { value, .. }) = &init.kind {
+                            if self
+                                    .lookup_var(sname)
+                                    .is_some_and(|lv| matches!(lv.ty, ValType::UInt(_)))
+                            {
+                                self.proven_const_u64.insert(sname.clone(), *value as u64);
+                            }
+                        } else if let ExprKind::Binary { op: BinOp::BitAnd, lhs, rhs } = &init.kind {
+                            if self
+                                .lookup_var(sname)
+                                .is_some_and(|lv| matches!(lv.ty, ValType::UInt(_)))
+                            {
+                                let mask = match (&lhs.kind, &rhs.kind) {
+                                    (_, ExprKind::Literal(Literal::Int { value, .. })) => Some(*value as u64),
+                                    (ExprKind::Literal(Literal::Int { value, .. }), _) => Some(*value as u64),
+                                    _ => None,
+                                };
+                                if let Some(m) = mask {
+                                    if m < u64::MAX {
+                                        self.proven_var_const_lt.insert(sname.clone(), m + 1);
+                                    }
+                                }
+                            }
+                        } else if let ExprKind::Binary { op: BinOp::Rem, rhs, .. } = &init.kind {
+                            if self
+                                .lookup_var(sname)
+                                .is_some_and(|lv| matches!(lv.ty, ValType::UInt(_)))
+                            {
+                                if let ExprKind::Literal(Literal::Int { value, .. }) = &rhs.kind {
+                                    if *value > 0 {
+                                        self.proven_var_const_lt.insert(sname.clone(), *value as u64);
+                                    }
+                                }
+                            }
+                        }
                         if let ExprKind::Alloc { size, .. } = &init.kind {
-                            if let ExprKind::Path(mp) = &size.kind {
+                            if let ExprKind::Literal(Literal::Int { value, .. }) = &size.kind {
+                                if *value > 0 {
+                                    self.proven_min_slice_lens.insert(sname.clone(), *value as u64);
+                                }
+                            } else if let ExprKind::Path(mp) = &size.kind {
                                 if mp.segments.len() == 1 {
                                     let mn = &mp.segments[0];
                                     if self
@@ -7978,6 +8214,11 @@ impl<'a> FnEmitter<'a> {
                                             .entry(mn.clone())
                                             .or_default()
                                             .insert(sname.clone());
+                                    }
+                                    if let Some(&c) = self.proven_const_u64.get(mn) {
+                                        if c > 0 {
+                                            self.proven_min_slice_lens.insert(sname.clone(), c);
+                                        }
                                     }
                                 }
                             }
@@ -8002,6 +8243,19 @@ impl<'a> FnEmitter<'a> {
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        } else if let ExprKind::FieldAccess { target: sl_e, field } = &init.kind {
+                            if field == "len" {
+                                if let ExprKind::Path(sp) = &sl_e.kind {
+                                    if sp.segments.len() == 1
+                                        && self.lookup_var(sname).is_some_and(|lv| matches!(lv.ty, ValType::UInt(_)))
+                                    {
+                                        self.proven_upper_bounds
+                                            .entry(sname.clone())
+                                            .or_default()
+                                            .insert(sp.segments[0].clone());
                                     }
                                 }
                             }
@@ -8095,8 +8349,10 @@ impl<'a> FnEmitter<'a> {
                 if !Self::type_may_borrow_temp(&lty) && !self.bb_terminated {
                     self.drain_statement_temps(temp_mark);
                 }
-                if let Some(root) = Self::extract_root_ident_expr(lhs) {
-                    self.invalidate_proven_bounds_for_var(&root);
+                if !matches!(lhs.kind, ExprKind::Index { .. }) {
+                    if let Some(root) = Self::extract_root_ident_expr(lhs) {
+                        self.invalidate_proven_bounds_for_var(&root);
+                    }
                 }
 
                 Ok(Some(IrVal {
@@ -8637,42 +8893,57 @@ impl<'a> FnEmitter<'a> {
                         }
                         _ => false,
                     }) || {
-                        // Rattle-inspired 2D affine product BCE: sname[y * w + c] or sname[c + y * w]
-                        // Sound when unsigned 0 <= y < h, 0 <= c < w, and total = h * w <= sname.len
+                        // Rattle-inspired 2D affine product + 5/9-point interior stencil BCE:
+                        // sname[y * w + x], sname[(y +- 1) * w + (x +- 1)]
+                        // Sound when unsigned 0 <= y_eff < h, 0 <= x_eff < w, and total = h * w <= sname.len
                         if let ExprKind::Binary { op: BinOp::Add, lhs, rhs } = &indices[0].kind {
+                            let axis_bound = |e: &Expr| -> Option<&String> {
+                                match &e.kind {
+                                    ExprKind::Path(p) if p.segments.len() == 1 => {
+                                        self.proven_var_lt.get(&p.segments[0])
+                                    }
+                                    ExprKind::Binary { op: BinOp::Add | BinOp::Sub, lhs: al, rhs: ar } => {
+                                        if matches!(ar.kind, ExprKind::Literal(Literal::Int { value: 1, .. })) {
+                                            if let ExprKind::Path(vp) = &al.kind {
+                                                if vp.segments.len() == 1 {
+                                                    return self.proven_var_interior.get(&vp.segments[0]);
+                                                }
+                                            }
+                                        }
+                                        if matches!(al.kind, ExprKind::Literal(Literal::Int { value: 1, .. }))
+                                            && matches!(e.kind, ExprKind::Binary { op: BinOp::Add, .. })
+                                        {
+                                            if let ExprKind::Path(vp) = &ar.kind {
+                                                if vp.segments.len() == 1 {
+                                                    return self.proven_var_interior.get(&vp.segments[0]);
+                                                }
+                                            }
+                                        }
+                                        None
+                                    }
+                                    _ => None,
+                                }
+                            };
                             let extract_mul_add = |mul_e: &Expr, add_e: &Expr| -> bool {
-                                if let (
-                                    ExprKind::Binary { op: BinOp::Mul, lhs: ml, rhs: mr },
-                                    ExprKind::Path(cp),
-                                ) = (&mul_e.kind, &add_e.kind)
-                                {
-                                    if let (ExprKind::Path(mp1), ExprKind::Path(mp2)) = (&ml.kind, &mr.kind) {
-                                        if mp1.segments.len() == 1 && mp2.segments.len() == 1 && cp.segments.len() == 1 {
-                                            let c_var = &cp.segments[0];
-                                            if let Some(w_bound) = self.proven_var_lt.get(c_var) {
-                                                let a = &mp1.segments[0];
-                                                let b = &mp2.segments[0];
-                                                let y_var = if b == w_bound {
-                                                    Some(a)
-                                                } else if a == w_bound {
-                                                    Some(b)
-                                                } else {
-                                                    None
-                                                };
-                                                if let Some(yv) = y_var {
-                                                    if let Some(h_bound) = self.proven_var_lt.get(yv) {
-                                                        for (tot, (f1, f2)) in &self.proven_mul_vars {
-                                                            if (f1 == h_bound && f2 == w_bound)
-                                                                || (f1 == w_bound && f2 == h_bound)
-                                                            {
-                                                                if self
-                                                                    .proven_upper_bounds
-                                                                    .get(tot)
-                                                                    .is_some_and(|set| set.contains(sname))
-                                                                {
-                                                                    return true;
-                                                                }
-                                                            }
+                                if let ExprKind::Binary { op: BinOp::Mul, lhs: ml, rhs: mr } = &mul_e.kind {
+                                    if let Some(w_bound) = axis_bound(add_e) {
+                                        let y_expr = match (&ml.kind, &mr.kind) {
+                                            (_, ExprKind::Path(p)) if p.segments.len() == 1 && &p.segments[0] == w_bound => Some(ml.as_ref()),
+                                            (ExprKind::Path(p), _) if p.segments.len() == 1 && &p.segments[0] == w_bound => Some(mr.as_ref()),
+                                            _ => None,
+                                        };
+                                        if let Some(ye) = y_expr {
+                                            if let Some(h_bound) = axis_bound(ye) {
+                                                for (tot, (f1, f2)) in &self.proven_mul_vars {
+                                                    if (f1 == h_bound && f2 == w_bound)
+                                                        || (f1 == w_bound && f2 == h_bound)
+                                                    {
+                                                        if self
+                                                            .proven_upper_bounds
+                                                            .get(tot)
+                                                            .is_some_and(|set| set.contains(sname))
+                                                        {
+                                                            return true;
                                                         }
                                                     }
                                                 }
@@ -8750,6 +9021,36 @@ impl<'a> FnEmitter<'a> {
                                 }
                             }
                             _ => false,
+                        }
+                    } || {
+                        // Constant-length + bitmask/modulo BCE:
+                        // sname[k] where k < ub <= min_len(sname), or sname[x & MASK] where MASK < min_len,
+                        // or sname[x % MOD] where MOD <= min_len, or sname[CONST] where CONST < min_len.
+                        if let Some(&min_len) = self.proven_min_slice_lens.get(sname) {
+                            match &indices[0].kind {
+                                ExprKind::Path(ip) if ip.segments.len() == 1 => {
+                                    self.proven_var_const_lt
+                                        .get(&ip.segments[0])
+                                        .is_some_and(|&ub| ub <= min_len)
+                                }
+                                ExprKind::Literal(Literal::Int { value, .. }) => {
+                                    (*value as u64) < min_len
+                                }
+                                ExprKind::Binary { op: BinOp::BitAnd, lhs, rhs } => {
+                                    let mask = match (&lhs.kind, &rhs.kind) {
+                                        (_, ExprKind::Literal(Literal::Int { value, .. })) => Some(*value as u64),
+                                        (ExprKind::Literal(Literal::Int { value, .. }), _) => Some(*value as u64),
+                                        _ => None,
+                                    };
+                                    mask.is_some_and(|m| m < min_len)
+                                }
+                                ExprKind::Binary { op: BinOp::Rem, rhs, .. } => {
+                                    matches!(rhs.kind, ExprKind::Literal(Literal::Int { value, .. }) if value > 0 && (value as u64) <= min_len)
+                                }
+                                _ => false,
+                            }
+                        } else {
+                            false
                         }
                     }
                 } else {
@@ -11011,6 +11312,38 @@ impl<'a> FnEmitter<'a> {
         }
     }
 
+    fn expr_is_branchless_pure_bool(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Literal(_) => true,
+            ExprKind::Path(p) => p.segments.len() == 1,
+            ExprKind::Unary {
+                op: UnaryOp::Not | UnaryOp::Neg,
+                expr: inner,
+            } => Self::expr_is_branchless_pure_bool(inner),
+            ExprKind::Binary { op, lhs, rhs } => {
+                matches!(
+                    op,
+                    BinOp::Eq
+                        | BinOp::Neq
+                        | BinOp::Lt
+                        | BinOp::Le
+                        | BinOp::Gt
+                        | BinOp::Ge
+                        | BinOp::AndAnd
+                        | BinOp::OrOr
+                        | BinOp::BitAnd
+                        | BinOp::BitOr
+                        | BinOp::BitXor
+                        | BinOp::Add
+                        | BinOp::Sub
+                        | BinOp::Mul
+                ) && Self::expr_is_branchless_pure_bool(lhs)
+                    && Self::expr_is_branchless_pure_bool(rhs)
+            }
+            _ => false,
+        }
+    }
+
     fn emit_binary_expr(
         &mut self,
         op: BinOp,
@@ -11020,6 +11353,23 @@ impl<'a> FnEmitter<'a> {
         line: u32,
     ) -> Result<Option<IrVal>, CodegenError> {
         if op == BinOp::AndAnd || op == BinOp::OrOr {
+            if Self::expr_is_branchless_pure_bool(rhs) {
+                let Some(lv) = self.emit_expr(lhs, Some(&ValType::Bool))? else {
+                    return Ok(None);
+                };
+                let lv = self.coerce(lv, &ValType::Bool);
+                let Some(rv) = self.emit_expr(rhs, Some(&ValType::Bool))? else {
+                    return Ok(None);
+                };
+                let rv = self.coerce(rv, &ValType::Bool);
+                let dst = self.next_reg(if op == BinOp::AndAnd { "band" } else { "bor" });
+                let instr = if op == BinOp::AndAnd { "and" } else { "or" };
+                self.emit_line(format!("{dst} = {instr} i1 {}, {}", lv.reg, rv.reg));
+                return Ok(Some(IrVal {
+                    reg: dst,
+                    ty: ValType::Bool,
+                }));
+            }
             let Some(lv) = self.emit_expr(lhs, Some(&ValType::Bool))? else {
                 return Ok(None);
             };
@@ -11109,6 +11459,11 @@ impl<'a> FnEmitter<'a> {
                 ValType::Int(w) | ValType::UInt(w) => u64::from(w),
                 _ => 64,
             };
+            let const_shift_in_range = match &rhs.kind {
+                ExprKind::Literal(Literal::Int { value, .. }) => *value < bits,
+                _ => false,
+            };
+            if !const_shift_in_range {
             match rv.ty {
                 ValType::Int(rw) => {
                     let r64 = if rw < 64 {
@@ -11145,6 +11500,7 @@ impl<'a> FnEmitter<'a> {
                     self.start_bb(&ok_bb);
                 }
                 _ => {}
+            }
             }
             let rv_coerced = self.coerce(rv, &lv.ty);
             let ir = self.mod_emit.tctx.ir_ty(&lv.ty);
@@ -21991,8 +22347,11 @@ impl<'a> FnEmitter<'a> {
             let before_upper = self.proven_upper_bounds.clone();
             let before_inb = self.proven_inbounds_slices.clone();
             let before_p1 = self.proven_plus1_slices.clone();
+            let before_vlt = self.proven_var_lt.clone();
+            let before_vint = self.proven_var_interior.clone();
 
             self.start_bb(&then_bb);
+            self.record_proven_upper_bounds_from_cond(cur_cond);
             let then_val = self.emit_block(cur_then, cur_hint.as_ref())?;
             let then_end_bb = self.cur_bb.clone();
             let then_live = !self.bb_terminated;
@@ -22007,6 +22366,8 @@ impl<'a> FnEmitter<'a> {
             self.proven_upper_bounds = before_upper;
             self.proven_inbounds_slices = before_inb;
             self.proven_plus1_slices = before_p1;
+            self.proven_var_lt = before_vlt;
+            self.proven_var_interior = before_vint;
 
             self.start_bb(&else_bb);
             let else_hint = cur_hint
@@ -23026,8 +23387,11 @@ impl<'a> FnEmitter<'a> {
                     in_par_thunk: false,
                     hoisted_region_ptrs: HashMap::new(),
                     fn_reassigned_vars: HashSet::new(),
+                    fn_header_reassigned_vars: HashSet::new(),
                     proven_upper_bounds: HashMap::new(),
                     proven_min_slice_lens: HashMap::new(),
+            proven_const_u64: HashMap::new(),
+            proven_var_const_lt: HashMap::new(),
                     proven_inbounds_slices: HashMap::new(),
                     proven_plus1_slices: HashMap::new(),
                     proven_var_lt: HashMap::new(),
@@ -23132,8 +23496,11 @@ impl<'a> FnEmitter<'a> {
             in_par_thunk: false,
             hoisted_region_ptrs: HashMap::new(),
             fn_reassigned_vars: self.fn_reassigned_vars.clone(),
+            fn_header_reassigned_vars: self.fn_header_reassigned_vars.clone(),
             proven_upper_bounds: HashMap::new(),
             proven_min_slice_lens: HashMap::new(),
+            proven_const_u64: HashMap::new(),
+            proven_var_const_lt: HashMap::new(),
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
             proven_var_lt: HashMap::new(),
@@ -25750,7 +26117,7 @@ impl<'a> FnEmitter<'a> {
                 if *is_mut_sl {
                     w_params.push(format!("ptr noalias %cap_{i}_ptr, {uty} %cap_{i}_len"));
                 } else {
-                    w_params.push(format!("ptr %cap_{i}_ptr, {uty} %cap_{i}_len"));
+                    w_params.push(format!("ptr readonly %cap_{i}_ptr, {uty} %cap_{i}_len"));
                 }
             } else if let Some(tname) = match &lv.ty {
                 ValType::SoaTable(n) => Some(n.as_str()),
@@ -25802,8 +26169,11 @@ impl<'a> FnEmitter<'a> {
             in_par_thunk: true,
             hoisted_region_ptrs: HashMap::new(),
             fn_reassigned_vars: self.fn_reassigned_vars.clone(),
+            fn_header_reassigned_vars: self.fn_header_reassigned_vars.clone(),
             proven_upper_bounds: HashMap::new(),
             proven_min_slice_lens: HashMap::new(),
+            proven_const_u64: HashMap::new(),
+            proven_var_const_lt: HashMap::new(),
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
             proven_var_lt: HashMap::new(),
@@ -25908,7 +26278,7 @@ impl<'a> FnEmitter<'a> {
             .proven_min_slice_lens
             .iter()
             .filter(|(sl, _)| {
-                !self.fn_reassigned_vars.contains(*sl)
+                !self.fn_header_reassigned_vars.contains(*sl)
                     && self.vars.get(*sl).map(|v| v.len()) == Some(1)
             })
             .map(|(sl, &c)| (sl, c))
@@ -26018,7 +26388,7 @@ impl<'a> FnEmitter<'a> {
                 if !par_mut.contains(bvar) {
                     let entry = wfe.proven_upper_bounds.entry(bvar.clone()).or_default();
                     for sl in slices {
-                        if !self.fn_reassigned_vars.contains(sl) {
+                        if !self.fn_header_reassigned_vars.contains(sl) {
                             entry.insert(sl.clone());
                         }
                     }
@@ -26192,7 +26562,7 @@ impl<'a> FnEmitter<'a> {
 
         // Runtime crossover check: GCD above threshold, direct call below threshold
         self.mod_emit.ensure_par_decls();
-        let thresh = par_plan.gcd_threshold;
+        let thresh = if Self::block_has_nested_loop(body) { par_plan.gcd_threshold.min(64) } else { par_plan.gcd_threshold };
         let use_gcd = self.next_reg("use_gcd");
         self.emit_line(format!("{use_gcd} = icmp uge {uty} {total}, {thresh}"));
         let gcd_bb = self.next_bb("pf_gcd");
@@ -26207,7 +26577,7 @@ impl<'a> FnEmitter<'a> {
             self.emit_line(format!("{many_chunks} = icmp uge {uty} {total}, 65536"));
             let nc = self.next_reg("pf_nch");
             self.emit_line(format!(
-                "{nc} = select i1 {many_chunks}, {uty} 64, {uty} 0"
+                "{nc} = select i1 {many_chunks}, {uty} 64, {uty} 16"
             ));
             nc
         } else {
@@ -26367,8 +26737,11 @@ impl<'a> FnEmitter<'a> {
             in_par_thunk: true,
             hoisted_region_ptrs: HashMap::new(),
             fn_reassigned_vars: self.fn_reassigned_vars.clone(),
+            fn_header_reassigned_vars: self.fn_header_reassigned_vars.clone(),
             proven_upper_bounds: HashMap::new(),
             proven_min_slice_lens: HashMap::new(),
+            proven_const_u64: HashMap::new(),
+            proven_var_const_lt: HashMap::new(),
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
             proven_var_lt: HashMap::new(),
@@ -26414,7 +26787,7 @@ impl<'a> FnEmitter<'a> {
                 if *is_mut_sl {
                     w_params.push(format!("ptr noalias %cap_{i}_ptr, {uty} %cap_{i}_len"));
                 } else {
-                    w_params.push(format!("ptr %cap_{i}_ptr, {uty} %cap_{i}_len"));
+                    w_params.push(format!("ptr readonly %cap_{i}_ptr, {uty} %cap_{i}_len"));
                 }
             } else if let Some(tname) = match &lv.ty {
                 ValType::SoaTable(n) => Some(n.as_str()),
@@ -26465,8 +26838,11 @@ impl<'a> FnEmitter<'a> {
             in_par_thunk: true,
             hoisted_region_ptrs: HashMap::new(),
             fn_reassigned_vars: self.fn_reassigned_vars.clone(),
+            fn_header_reassigned_vars: self.fn_header_reassigned_vars.clone(),
             proven_upper_bounds: HashMap::new(),
             proven_min_slice_lens: HashMap::new(),
+            proven_const_u64: HashMap::new(),
+            proven_var_const_lt: HashMap::new(),
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
             proven_var_lt: HashMap::new(),
@@ -26640,7 +27016,7 @@ impl<'a> FnEmitter<'a> {
                 if !par_mut.contains(bvar) {
                     let entry = wfe.proven_upper_bounds.entry(bvar.clone()).or_default();
                     for sl in slices {
-                        if !self.fn_reassigned_vars.contains(sl) {
+                        if !self.fn_header_reassigned_vars.contains(sl) {
                             entry.insert(sl.clone());
                         }
                     }
@@ -26830,7 +27206,7 @@ impl<'a> FnEmitter<'a> {
         self.mod_emit.fn_defs.push(t_str);
 
         self.mod_emit.ensure_par_decls();
-        let thresh = par_plan.gcd_threshold;
+        let thresh = if Self::block_has_nested_loop(body) { par_plan.gcd_threshold.min(64) } else { par_plan.gcd_threshold };
         let use_gcd = self.next_reg("pr_use_gcd");
         self.emit_line(format!("{use_gcd} = icmp uge {uty} {total}, {thresh}"));
         let gcd_bb = self.next_bb("pr_gcd");
@@ -26845,7 +27221,7 @@ impl<'a> FnEmitter<'a> {
             self.emit_line(format!("{many_chunks} = icmp uge {uty} {total}, 65536"));
             let nc = self.next_reg("pr_nch");
             self.emit_line(format!(
-                "{nc} = select i1 {many_chunks}, {uty} 64, {uty} 0"
+                "{nc} = select i1 {many_chunks}, {uty} 64, {uty} 16"
             ));
             nc
         } else {

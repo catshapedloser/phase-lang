@@ -11292,7 +11292,7 @@ impl Checker {
                             inclusive: false,
                             start,
                             end,
-                        } if matches!(start.kind, ExprKind::Literal(Literal::Int { value: 0, .. })) => {
+                        } if matches!(start.kind, ExprKind::Literal(Literal::Int { .. })) => {
                             Some(expand_par_index_expr(end, &block_inner_bounds.defs, 0))
                         }
                         _ => None,
@@ -12292,6 +12292,14 @@ impl Checker {
                             && eval_const_int(b, const_ints, par_var, par_locals).map_or(true, |v| v > 0)
                         {
                             return Some(vec![b.clone()]);
+                        }
+                        if let (Some(sv), Some(bv)) = (
+                            eval_const_int(stride, const_ints, par_var, par_locals),
+                            eval_const_int(b, const_ints, par_var, par_locals),
+                        ) {
+                            if sv > 0 && bv > 0 && bv <= sv {
+                                return Some(vec![stride.clone()]);
+                            }
                         }
                     }
                 }
