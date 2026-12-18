@@ -274,12 +274,18 @@ pub fn cmd_test(path: Option<&Path>, sanitize: bool) -> ExitCode {
                 )
                 .map_err(|e| format!("codegen: {e}"))?;
                 let bin = tmp_dir.path().join(format!("test_{total_tests}_{tfn}"));
+                let runtime_c_path = crate::rt_cache::cached_runtime_object(
+                    Target::NativeArm64,
+                    1,
+                    sanitize,
+                    true,
+                );
                 let opts = CompileOptions {
                     target: Target::NativeArm64,
                     opt_level: 1,
                     sanitize,
                     emit_obj: false,
-                    runtime_c_path: None,
+                    runtime_c_path,
                     extra_c_sources: Vec::new(),
                 };
                 compile_to_executable(&ir, &opts, &bin).map_err(|e| format!("link: {e}"))?;

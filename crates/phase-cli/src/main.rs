@@ -3,6 +3,7 @@ mod bindgen;
 mod evolve_cmd;
 mod lift;
 mod migrate;
+mod rt_cache;
 mod scaffold;
 
 use std::fs;
@@ -692,13 +693,18 @@ fn run_cli() -> Result<i32, String> {
                 dylib,
             )
             .map_err(|e| e.to_string())?;
+            let runtime_c_path = if !dylib && !emit_obj {
+                rt_cache::cached_runtime_object(tgt, opt_level, sanitize, link_c.is_empty())
+            } else {
+                None
+            };
             let opts = CompileOptions {
                 target: tgt,
                 opt_level,
                 sanitize,
                 emit_obj,
                 extra_c_sources: link_c,
-                runtime_c_path: None,
+                runtime_c_path,
             };
             if dylib {
                 compile_to_dylib(&ir, &opts, &out).map_err(|e| e.to_string())?;
@@ -726,13 +732,19 @@ fn run_cli() -> Result<i32, String> {
             .map_err(|e| e.to_string())?;
             let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
             let bin = tmp.path().join("phase_run_bin");
+            let runtime_c_path = rt_cache::cached_runtime_object(
+                Target::NativeArm64,
+                opt_level,
+                sanitize,
+                link_c.is_empty(),
+            );
             let opts = CompileOptions {
                 target: Target::NativeArm64,
                 opt_level,
                 sanitize,
                 emit_obj: false,
                 extra_c_sources: link_c,
-                runtime_c_path: None,
+                runtime_c_path,
             };
             compile_to_executable(&ir, &opts, &bin).map_err(|e| e.to_string())?;
             let status = Command::new(&bin)

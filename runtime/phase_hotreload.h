@@ -19,12 +19,14 @@ extern "C" {
  *     SHA-256) recomputed independently on the host over the plugin's exported
  *     field table BEFORE invoking any plugin function pointer.
  *   - Catches forged hashes, bad offsets, bad sizes, bad alignments, bad step
- *     signatures, missing symbol, and corrupt Mach-O images cleanly while
+ *     signatures, missing symbol, and corrupt Mach-O/ELF images cleanly while
  *     preserving 100% of live `soa table` state in host 128B `region` arenas.
- *   - Concurrency protected by per-handle `pthread_mutex_t` + atomic
- *     refcounted plugin images (lock-free `step` callback invocation outside
- *     all locks so re-entrant self-swap/self-close never deadlocks), with
- *     `dlopen`/`dlclose` serialized via a dedicated internal loader mutex.
+ *   - Lock-free `step()` hot path using Dekker-fenced atomic image acquisition
+ *     + refcounted plugin images (invoked completely outside all locks so
+ *     re-entrant self-swap/self-close never deadlocks), with `dlopen`/`dlclose`
+ *     serialized via a dedicated internal loader mutex.
+ *   - Immutable refcounted host schema with O(1) open-addressing hash-indexed
+ *     field lookup and 64-bit FNV-1a schema-hash zero-allocation migration.
  * ============================================================================ */
 
 #define PHASE_HOTRELOAD_MAGIC          0x50484142u /* "PHAB" */
@@ -97,6 +99,14 @@ uint32_t phase_hotreload_crc32c(uint32_t init_crc, const uint8_t *data, size_t l
 void     phase_hotreload_sha256(const uint8_t *data, size_t len, uint8_t out_digest[32]);
 uint64_t phase_hotreload_fnv1a64(const void *data, size_t len);
 
+/* Fast 64-bit FNV-1a schema hash over manifest layout metadata + field table.
+ * Returns 0 on invalid input. */
+uint64_t phase_hotreload_schema_hash(
+    const PhaseAbiManifest *m,
+    const PhaseAbiFieldDesc *fields,
+    uint32_t field_count
+);
+
 /* Compute and fill `layout_crc32c`, `layout_sha256`, and `field_count` on `m`.
  * Returns PHASE_HR_OK on success, negative error code if fields are malformed. */
 int32_t phase_hotreload_finalize_manifest(
@@ -144,11 +154,31 @@ int32_t phase_hotreload_step(
 
 int32_t phase_hotreload_close(int64_t handle);
 
+/* O(1) hash-indexed field/state-slot lookup & zero-allocation state migration */
+int32_t phase_hotreload_lookup_field(
+    int64_t handle,
+    const char *field_name,
+    size_t field_name_len,
+    PhaseAbiFieldDesc *out_field
+);
+
+int32_t phase_hotreload_migrate_state(
+    int64_t handle,
+    const void *src_buf,
+    size_t src_size,
+    void *dst_buf,
+    size_t dst_size,
+    const PhaseAbiFieldDesc *dst_fields,
+    uint32_t dst_field_count,
+    uint64_t dst_schema_hash
+);
+
 /* Inspection helpers */
 uint64_t phase_hotreload_epoch(int64_t handle);
 double   phase_hotreload_last_swap_us(int64_t handle);
 int32_t  phase_hotreload_last_error(int64_t handle);
 uint32_t phase_hotreload_plugin_version(int64_t handle);
+uint64_t phase_hotreload_handle_schema_hash(int64_t handle);
 
 #ifdef __cplusplus
 }

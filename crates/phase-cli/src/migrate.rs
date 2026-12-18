@@ -2650,12 +2650,18 @@ fn verify_migrated_equivalence(
     let ir = emit_llvm_ir_with_options(&prog, &hir, Target::NativeArm64, "migrated_diff.ph", false, 2)
         .map_err(|e| format!("phase diff codegen: {e}"))?;
     let ph_bin = tmp.path().join("migrated_phase_bin");
+    let runtime_c_path = crate::rt_cache::cached_runtime_object(
+        Target::NativeArm64,
+        2,
+        false,
+        true,
+    );
     let opts = CompileOptions {
         target: Target::NativeArm64,
         opt_level: 2,
         sanitize: false,
         emit_obj: false,
-        runtime_c_path: None,
+        runtime_c_path,
         extra_c_sources: Vec::new(),
     };
     compile_to_executable(&ir, &opts, &ph_bin).map_err(|e| format!("phase diff link: {e}"))?;

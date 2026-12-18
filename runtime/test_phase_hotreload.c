@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 typedef struct {
     size_t count;
@@ -25,6 +26,18 @@ static const PhaseAbiFieldDesc kHostFields[] = {
 static uint64_t host_sig_hash(void) {
     static const char sig[] = "fn(ref_mut(soa:TestSoaWorld),f32,u64)->void";
     return phase_hotreload_fnv1a64(sig, sizeof(sig) - 1u);
+}
+
+static double test_now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1e6 + (double)ts.tv_nsec * 1e-3;
+}
+
+static int cmp_double_asc(const void *a, const void *b) {
+    double da = *(const double *)a;
+    double db = *(const double *)b;
+    return (da > db) - (da < db);
 }
 
 typedef struct {
@@ -120,6 +133,37 @@ int main(int argc, char **argv) {
     assert(phase_hotreload_epoch(h) == 1ULL);
     assert(phase_hotreload_plugin_version(h) == 1u);
 
+    /* 2b. Verify O(1) hash-indexed field lookup & 64-bit FNV-1a schema hash */
+    {
+        uint64_t sh = phase_hotreload_handle_schema_hash(h);
+        assert(sh != 0ULL);
+        PhaseAbiManifest m_check;
+        memset(&m_check, 0, sizeof(m_check));
+        m_check.magic = PHASE_HOTRELOAD_MAGIC;
+        m_check.abi_version = PHASE_HOTRELOAD_ABI_VERSION;
+        m_check.world_size = (uint32_t)sizeof(TestSoaWorld);
+        m_check.world_align = (uint32_t)_Alignof(TestSoaWorld);
+        m_check.region_cacheline_align = PHASE_HOTRELOAD_REGION_ALIGN;
+        m_check.fn_sig_hash = sig;
+        assert(phase_hotreload_schema_hash(&m_check, kHostFields, fc) == sh);
+
+        for (uint32_t i = 0; i < fc; ++i) {
+            PhaseAbiFieldDesc found;
+            memset(&found, 0, sizeof(found));
+            assert(phase_hotreload_lookup_field(
+                h, kHostFields[i].name, strlen(kHostFields[i].name), &found
+            ) == PHASE_HR_OK);
+            assert(found.offset == kHostFields[i].offset);
+            assert(found.size == kHostFields[i].size);
+            assert(found.align == kHostFields[i].align);
+            assert(found.type_tag == kHostFields[i].type_tag);
+        }
+        PhaseAbiFieldDesc missing;
+        assert(phase_hotreload_lookup_field(
+            h, "TestSoaWorld.nonexistent", 24u, &missing
+        ) == PHASE_HR_ERR_FIELD_MISMATCH);
+    }
+
     /* Allocate 128B-aligned live SoA arena */
     void *arena = NULL;
     assert(posix_memalign(&arena, 128u, 4096u) == 0 && arena != NULL);
@@ -141,6 +185,50 @@ int main(int argc, char **argv) {
 
     /* Wrong type sig hash on step MUST fail */
     assert(phase_hotreload_step(h, &world, sig ^ 1ULL, 0.5f, 2ULL) == PHASE_HR_ERR_TYPE_MISMATCH);
+
+    /* 2c. Zero-allocation frame-boundary state migration test (fast path + O(1) remap path) */
+    {
+        int64_t allocs_before = phase_hotreload_live_allocs();
+        uint64_t sh = phase_hotreload_handle_schema_hash(h);
+
+        /* Fast path: identical schema hash -> O(1) check + direct memcpy */
+        TestSoaWorld world_copy;
+        memset(&world_copy, 0, sizeof(world_copy));
+        int32_t m_fast = phase_hotreload_migrate_state(
+            h, &world, sizeof(world), &world_copy, sizeof(world_copy),
+            kHostFields, fc, sh
+        );
+        assert(m_fast == (int32_t)fc);
+        assert(world_copy.count == world.count && world_copy.px == world.px &&
+               world_copy.vx == world.vx && world_copy.mode == world.mode);
+
+        /* Remap path: reordered + extended V2 struct layout */
+        typedef struct {
+            uint32_t mode_val;
+            float    px_val;
+            uint64_t new_v2_field;
+            size_t   count;
+            float    vx_val;
+        } ReorderedWorld;
+        static const PhaseAbiFieldDesc kReorderedFields[] = {
+            { "TestSoaWorld.mode",  (uint32_t)offsetof(ReorderedWorld, mode_val), 4u, 128u, 0x1201u },
+            { "TestSoaWorld.px",    (uint32_t)offsetof(ReorderedWorld, px_val),   4u, 128u, 0x1101u },
+            { "TestSoaWorld.extra", (uint32_t)offsetof(ReorderedWorld, new_v2_field), 8u, 8u, 0x9999u },
+            { "TestSoaWorld.count", (uint32_t)offsetof(ReorderedWorld, count),    8u, 8u,   0x0401u },
+            { "TestSoaWorld.vx",    (uint32_t)offsetof(ReorderedWorld, vx_val),   4u, 128u, 0x1101u },
+        };
+        ReorderedWorld dst_reordered;
+        memset(&dst_reordered, 0, sizeof(dst_reordered));
+        dst_reordered.new_v2_field = 0xCAFEBABEULL;
+        int32_t m_remap = phase_hotreload_migrate_state(
+            h, &world, sizeof(world), &dst_reordered, sizeof(dst_reordered),
+            kReorderedFields, 5u, 0ULL
+        );
+        assert(m_remap == 4);
+        assert(dst_reordered.count == world.count);
+        assert(dst_reordered.new_v2_field == 0xCAFEBABEULL);
+        assert(phase_hotreload_live_allocs() == allocs_before);
+    }
 
     /* 3. Adversarial rejection suite (MUST reject BEFORE calling aborting step_fn & keep V1 active!) */
     assert(phase_hotreload_swap(h, p_forged,  strlen(p_forged))  == PHASE_HR_ERR_FORGED_HASH);
@@ -172,7 +260,7 @@ int main(int argc, char **argv) {
     assert(phase_hotreload_step(h, &world, sig, 0.5f, 3ULL) == PHASE_HR_OK);
     assert(fabsf(px[0] - 31.0f) < 1e-6f);
 
-    /* 5. Concurrent rwlock stress test (3 reader threads stepping + writer swapping V1 <-> V2 + adversarial!) */
+    /* 5. Concurrent lock-free step stress test (3 reader threads stepping + writer swapping V1 <-> V2 + adversarial!) */
     _Atomic int stop = 0;
     pthread_t th[3];
     ReaderArgs rargs[3];
@@ -199,8 +287,36 @@ int main(int argc, char **argv) {
         assert(pthread_join(th[t], NULL) == 0);
         total_steps += rargs[t].steps_done;
     }
-    printf("Concurrent rwlock stress: 12 live swaps + 12 forged rejections + %d concurrent steps (max_swap=%.1f us)\n",
+    printf("Concurrent lock-free stress: 12 live swaps + 12 forged rejections + %d concurrent steps (max_swap=%.1f us)\n",
            total_steps, max_swap_us);
+
+    /* 5b. Zero-allocation frame-boundary state handoff & dispatch benchmark (5-run median) */
+    {
+        double step_runs[5], handoff_runs[5];
+        uint64_t sh = phase_hotreload_handle_schema_hash(h);
+        int64_t allocs_before = phase_hotreload_live_allocs();
+        TestSoaWorld snap;
+        for (int r = 0; r < 5; ++r) {
+            double t0 = test_now_us();
+            for (int k = 0; k < 10000; ++k) {
+                assert(phase_hotreload_step(h, &world, sig, 0.001f, (uint64_t)k) == PHASE_HR_OK);
+            }
+            step_runs[r] = (test_now_us() - t0) / 10000.0;
+
+            double t1 = test_now_us();
+            for (int k = 0; k < 10000; ++k) {
+                assert(phase_hotreload_migrate_state(
+                    h, &world, sizeof(world), &snap, sizeof(snap), kHostFields, fc, sh
+                ) == (int32_t)fc);
+            }
+            handoff_runs[r] = (test_now_us() - t1) / 10000.0;
+        }
+        assert(phase_hotreload_live_allocs() == allocs_before);
+        qsort(step_runs, 5, sizeof(double), cmp_double_asc);
+        qsort(handoff_runs, 5, sizeof(double), cmp_double_asc);
+        printf("Zero-alloc frame-boundary bench (5-run median): step=%.4f us (%.1f ns) | fast_handoff=%.4f us (%.1f ns)\n",
+               step_runs[2], step_runs[2] * 1000.0, handoff_runs[2], handoff_runs[2] * 1000.0);
+    }
 
     /* 6. Close, generational ABA guard, input hardening & deterministic zero leaks */
     assert(phase_hotreload_close(h) == PHASE_HR_OK);
