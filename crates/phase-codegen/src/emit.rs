@@ -4912,6 +4912,8 @@ impl ModuleEmitter {
             proven_min_slice_lens: HashMap::new(),
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
+            proven_var_lt: HashMap::new(),
+            proven_mul_vars: HashMap::new(),
             tensor_static_dims: HashMap::new(),
             closure_ast_bindings: HashMap::new(),
             ad_region_override: None,
@@ -5165,6 +5167,8 @@ struct FnEmitter<'a> {
     proven_min_slice_lens: HashMap<String, u64>,
     proven_inbounds_slices: HashMap<String, HashSet<String>>,
     proven_plus1_slices: HashMap<String, HashSet<String>>,
+    proven_var_lt: HashMap<String, String>,
+    proven_mul_vars: HashMap<String, (String, String)>,
     tensor_static_dims: HashMap<String, Vec<Option<usize>>>,
     closure_ast_bindings: HashMap<String, Expr>,
     ad_region_override: Option<String>,
@@ -6351,6 +6355,10 @@ impl<'a> FnEmitter<'a> {
         for set in self.proven_plus1_slices.values_mut() {
             set.remove(name);
         }
+        self.proven_var_lt.remove(name);
+        self.proven_var_lt.retain(|_, upper| upper != name);
+        self.proven_mul_vars.remove(name);
+        self.proven_mul_vars.retain(|_, (a, b)| a != name && b != name);
     }
 
     fn intersect_bound_maps(
@@ -6941,6 +6949,7 @@ impl<'a> FnEmitter<'a> {
         }
         let after_loop_upper = self.proven_upper_bounds.clone();
         let after_loop_inb = self.proven_inbounds_slices.clone();
+        let after_loop_vlt = self.proven_var_lt.clone();
         let after_loop_p1 = self.proven_plus1_slices.clone();
 
         let loop_ir = self.mod_emit.tctx.ir_ty(&loop_ty);
@@ -6997,6 +7006,7 @@ impl<'a> FnEmitter<'a> {
         if !inclusive && is_unsigned && start_non_negative && !body_mutated.contains(var) {
             if let ExprKind::Path(hp) = &end_expr.kind {
                 if hp.segments.len() == 1 && !body_mutated.contains(&hp.segments[0]) {
+                    self.proven_var_lt.insert(var.to_string(), hp.segments[0].clone());
                     if let Some(slices) = self.proven_upper_bounds.get(&hp.segments[0]).cloned() {
                         let entry = self
                             .proven_inbounds_slices
@@ -7171,6 +7181,7 @@ impl<'a> FnEmitter<'a> {
         self.start_bb(&after_bb);
         self.proven_upper_bounds = after_loop_upper;
         self.proven_inbounds_slices = after_loop_inb;
+        self.proven_var_lt = after_loop_vlt;
         self.proven_plus1_slices = after_loop_p1;
         if !qlicm_hoisted.is_empty() {
             for cid in &qlicm_hoisted {
@@ -7799,6 +7810,20 @@ impl<'a> FnEmitter<'a> {
                             .or_else(|| self.infer_static_tensor_dims_from_expr(init))
                         {
                             self.tensor_static_dims.insert(sname.clone(), sd);
+                        }
+                        if let ExprKind::Binary { op: BinOp::Mul, lhs, rhs } = &init.kind {
+                            if let (ExprKind::Path(lp), ExprKind::Path(rp)) = (&lhs.kind, &rhs.kind) {
+                                if lp.segments.len() == 1 && rp.segments.len() == 1 {
+                                    let ln = &lp.segments[0];
+                                    let rn = &rp.segments[0];
+                                    if self.lookup_var(sname).is_some_and(|lv| matches!(lv.ty, ValType::UInt(_)))
+                                        && self.lookup_var(ln).is_some_and(|lv| matches!(lv.ty, ValType::UInt(_)))
+                                        && self.lookup_var(rn).is_some_and(|lv| matches!(lv.ty, ValType::UInt(_)))
+                                    {
+                                        self.proven_mul_vars.insert(sname.clone(), (ln.clone(), rn.clone()));
+                                    }
+                                }
+                            }
                         }
                         if let ExprKind::Alloc { size, .. } = &init.kind {
                             if let ExprKind::Path(mp) = &size.kind {
@@ -8444,7 +8469,7 @@ impl<'a> FnEmitter<'a> {
                     _ => None,
                 };
                 let proven_ok = if let Some(sname) = target_root_name {
-                    match &indices[0].kind {
+                    (match &indices[0].kind {
                         ExprKind::Path(ip) if ip.segments.len() == 1 => self
                             .proven_inbounds_slices
                             .get(&ip.segments[0])
@@ -8470,6 +8495,56 @@ impl<'a> FnEmitter<'a> {
                             lhs_ok && rhs_is_1
                         }
                         _ => false,
+                    }) || {
+                        // Rattle-inspired 2D affine product BCE: sname[y * w + c] or sname[c + y * w]
+                        // Sound when unsigned 0 <= y < h, 0 <= c < w, and total = h * w <= sname.len
+                        if let ExprKind::Binary { op: BinOp::Add, lhs, rhs } = &indices[0].kind {
+                            let extract_mul_add = |mul_e: &Expr, add_e: &Expr| -> bool {
+                                if let (
+                                    ExprKind::Binary { op: BinOp::Mul, lhs: ml, rhs: mr },
+                                    ExprKind::Path(cp),
+                                ) = (&mul_e.kind, &add_e.kind)
+                                {
+                                    if let (ExprKind::Path(mp1), ExprKind::Path(mp2)) = (&ml.kind, &mr.kind) {
+                                        if mp1.segments.len() == 1 && mp2.segments.len() == 1 && cp.segments.len() == 1 {
+                                            let c_var = &cp.segments[0];
+                                            if let Some(w_bound) = self.proven_var_lt.get(c_var) {
+                                                let a = &mp1.segments[0];
+                                                let b = &mp2.segments[0];
+                                                let y_var = if b == w_bound {
+                                                    Some(a)
+                                                } else if a == w_bound {
+                                                    Some(b)
+                                                } else {
+                                                    None
+                                                };
+                                                if let Some(yv) = y_var {
+                                                    if let Some(h_bound) = self.proven_var_lt.get(yv) {
+                                                        for (tot, (f1, f2)) in &self.proven_mul_vars {
+                                                            if (f1 == h_bound && f2 == w_bound)
+                                                                || (f1 == w_bound && f2 == h_bound)
+                                                            {
+                                                                if self
+                                                                    .proven_upper_bounds
+                                                                    .get(tot)
+                                                                    .is_some_and(|set| set.contains(sname))
+                                                                {
+                                                                    return true;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                false
+                            };
+                            extract_mul_add(lhs, rhs) || extract_mul_add(rhs, lhs)
+                        } else {
+                            false
+                        }
                     }
                 } else {
                     false
@@ -22746,6 +22821,8 @@ impl<'a> FnEmitter<'a> {
                     proven_min_slice_lens: HashMap::new(),
                     proven_inbounds_slices: HashMap::new(),
                     proven_plus1_slices: HashMap::new(),
+                    proven_var_lt: HashMap::new(),
+                    proven_mul_vars: HashMap::new(),
                     tensor_static_dims: HashMap::new(),
                     closure_ast_bindings: HashMap::new(),
                     ad_region_override: None,
@@ -22847,6 +22924,8 @@ impl<'a> FnEmitter<'a> {
             proven_min_slice_lens: HashMap::new(),
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
+            proven_var_lt: HashMap::new(),
+            proven_mul_vars: HashMap::new(),
             tensor_static_dims: HashMap::new(),
             closure_ast_bindings: HashMap::new(),
             ad_region_override: None,
@@ -25512,6 +25591,8 @@ impl<'a> FnEmitter<'a> {
             proven_min_slice_lens: HashMap::new(),
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
+            proven_var_lt: HashMap::new(),
+            proven_mul_vars: HashMap::new(),
             tensor_static_dims: HashMap::new(),
             closure_ast_bindings: HashMap::new(),
             ad_region_override: None,
@@ -25714,7 +25795,30 @@ impl<'a> FnEmitter<'a> {
         if is_zero_start && matches!(loop_ty, ValType::UInt(_)) {
             let mut par_mut = HashSet::new();
             Self::collect_mutated_or_refmut_vars_in_block(body, &mut par_mut);
+            // Propagate immutable proven upper bounds & product bounds into parallel worker
+            for (bvar, slices) in &self.proven_upper_bounds {
+                if !par_mut.contains(bvar) {
+                    let entry = wfe.proven_upper_bounds.entry(bvar.clone()).or_default();
+                    for sl in slices {
+                        if !self.fn_reassigned_vars.contains(sl) {
+                            entry.insert(sl.clone());
+                        }
+                    }
+                }
+            }
+            for (tot, (f1, f2)) in &self.proven_mul_vars {
+                if !par_mut.contains(tot) && !par_mut.contains(f1) && !par_mut.contains(f2) {
+                    wfe.proven_mul_vars.insert(tot.clone(), (f1.clone(), f2.clone()));
+                }
+            }
             if !par_mut.contains(var) {
+                if let ExprKind::Range { end: end_e, inclusive: false, .. } = &iter.kind {
+                    if let ExprKind::Path(ep) = &end_e.kind {
+                        if ep.segments.len() == 1 && !par_mut.contains(&ep.segments[0]) {
+                            wfe.proven_var_lt.insert(var.to_string(), ep.segments[0].clone());
+                        }
+                    }
+                }
                 let entry = wfe.proven_inbounds_slices.entry(var.to_string()).or_default();
                 for sl in &par_plan.proven_len_slices {
                     if !par_mut.contains(sl) {
@@ -26044,6 +26148,8 @@ impl<'a> FnEmitter<'a> {
             proven_min_slice_lens: HashMap::new(),
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
+            proven_var_lt: HashMap::new(),
+            proven_mul_vars: HashMap::new(),
             tensor_static_dims: HashMap::new(),
             closure_ast_bindings: HashMap::new(),
             ad_region_override: None,
@@ -26137,6 +26243,8 @@ impl<'a> FnEmitter<'a> {
             proven_min_slice_lens: HashMap::new(),
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
+            proven_var_lt: HashMap::new(),
+            proven_mul_vars: HashMap::new(),
             tensor_static_dims: HashMap::new(),
             closure_ast_bindings: HashMap::new(),
             ad_region_override: None,
@@ -26298,7 +26406,30 @@ impl<'a> FnEmitter<'a> {
         if is_zero_start && matches!(loop_ty, ValType::UInt(_)) {
             let mut par_mut = HashSet::new();
             Self::collect_mutated_or_refmut_vars_in_block(body, &mut par_mut);
+            // Propagate immutable proven upper bounds & product bounds into parallel worker
+            for (bvar, slices) in &self.proven_upper_bounds {
+                if !par_mut.contains(bvar) {
+                    let entry = wfe.proven_upper_bounds.entry(bvar.clone()).or_default();
+                    for sl in slices {
+                        if !self.fn_reassigned_vars.contains(sl) {
+                            entry.insert(sl.clone());
+                        }
+                    }
+                }
+            }
+            for (tot, (f1, f2)) in &self.proven_mul_vars {
+                if !par_mut.contains(tot) && !par_mut.contains(f1) && !par_mut.contains(f2) {
+                    wfe.proven_mul_vars.insert(tot.clone(), (f1.clone(), f2.clone()));
+                }
+            }
             if !par_mut.contains(var) {
+                if let ExprKind::Range { end: end_e, inclusive: false, .. } = &iter.kind {
+                    if let ExprKind::Path(ep) = &end_e.kind {
+                        if ep.segments.len() == 1 && !par_mut.contains(&ep.segments[0]) {
+                            wfe.proven_var_lt.insert(var.to_string(), ep.segments[0].clone());
+                        }
+                    }
+                }
                 let entry = wfe.proven_inbounds_slices.entry(var.to_string()).or_default();
                 for sl in &par_plan.proven_len_slices {
                     if !par_mut.contains(sl) {

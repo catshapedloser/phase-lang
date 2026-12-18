@@ -148,15 +148,12 @@ fn main() -> i32 {
                 col = col + 1;
             }
 
-            // Stage 2: Row-major 32-bit framebuffer rasterization (SIMD auto-vectorizable)
-            let mut y: usize = 0;
-            while y < height {
+            // Stage 2: Row-major 32-bit framebuffer rasterization (2D affine BCE + SIMD auto-vectorizable)
+            for y in 0..height {
                 let yi: i64 = y as i64;
                 let fv: i64 = 30 + ((yi - 360) / 8);
                 let floor_col: u32 = ((fv * 65536) + ((fv - 4) * 256) + (fv - 8)) as u32;
-                let row_off: usize = y * width;
-                let mut c: usize = 0;
-                while c < width {
+                for c in 0..width {
                     let ds: i64 = draw_starts[c];
                     let de: i64 = draw_ends[c];
                     let px_col: u32 = if yi < ds {
@@ -166,10 +163,8 @@ fn main() -> i32 {
                     } else {
                         floor_col
                     };
-                    fb[row_off + c] = px_col;
-                    c = c + 1;
+                    fb[y * width + c] = px_col;
                 }
-                y = y + 1;
             }
 
             // Sample strided pixel checksum for this frame
