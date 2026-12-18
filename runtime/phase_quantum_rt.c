@@ -1571,9 +1571,21 @@ void phase_clifford_cnot(phase_clifford_t *tab, uint32_t ctrl, uint32_t targ) {
 
 void phase_clifford_cz(phase_clifford_t *tab, uint32_t a, uint32_t b) {
     if (!tab || a >= tab->n || b >= tab->n || a == b) return;
-    phase_clifford_h(tab, b);
-    phase_clifford_cnot(tab, a, b);
-    phase_clifford_h(tab, b);
+    const size_t words = tab->words;
+    const uint64_t * restrict xa = tab->x[a];
+    const uint64_t * restrict xb = tab->x[b];
+    uint64_t * restrict za = tab->z[a];
+    uint64_t * restrict zb = tab->z[b];
+    uint64_t * restrict r = tab->r;
+    for (size_t w = 0; w < words; ++w) {
+        uint64_t xav = xa[w];
+        uint64_t xbv = xb[w];
+        uint64_t zav = za[w];
+        uint64_t zbv = zb[w];
+        r[w] ^= xav & xbv & (zav ^ zbv);
+        za[w] = zav ^ xbv;
+        zb[w] = zbv ^ xav;
+    }
 }
 
 void phase_clifford_swap(phase_clifford_t *tab, uint32_t a, uint32_t b) {
@@ -1636,22 +1648,29 @@ static bool cliff_deterministic_z_outcome_bufs(
         return false;
     }
 
-    memset(sx, 0, n);
-    memset(sz, 0, n);
-
+    (void)sx;
+    (void)sz;
     int phase_mod4 = 0;
+    const uint64_t * restrict r = tab->r;
     for (size_t idx = 0; idx < d_count; ++idx) {
         const size_t s = n + (size_t)destabs[idx];
-        if (cliff_get_bit(tab->r, s)) {
+        if (cliff_get_bit(r, s)) {
             phase_mod4 += 2;
         }
-        for (size_t q = 0; q < n; ++q) {
-            bool x1 = cliff_get_bit(tab->x[q], s);
-            bool z1 = cliff_get_bit(tab->z[q], s);
+    }
+    for (size_t q = 0; q < n; ++q) {
+        const uint64_t * restrict xq = tab->x[q];
+        const uint64_t * restrict zq = tab->z[q];
+        bool acc_x = false;
+        bool acc_z = false;
+        for (size_t idx = 0; idx < d_count; ++idx) {
+            const size_t s = n + (size_t)destabs[idx];
+            bool x1 = cliff_get_bit(xq, s);
+            bool z1 = cliff_get_bit(zq, s);
             if (!x1 && !z1) continue;
-            phase_mod4 += cliff_pauli_g(x1, z1, sx[q] != 0u, sz[q] != 0u);
-            sx[q] ^= (uint8_t)x1;
-            sz[q] ^= (uint8_t)z1;
+            phase_mod4 += cliff_pauli_g(x1, z1, acc_x, acc_z);
+            acc_x ^= x1;
+            acc_z ^= z1;
         }
     }
     int rem = ((phase_mod4 % 4) + 4) % 4;

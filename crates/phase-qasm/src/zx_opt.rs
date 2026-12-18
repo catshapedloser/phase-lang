@@ -487,20 +487,25 @@ fn optimize_segment_algebraic(mut g: Vec<ZxGate>, preserve_clifford_t: bool) -> 
         // Pass 3: ZX Color-Change rules (H Rz H -> Rx, H Rx H -> Rz, H(t) CNOT(c,t) H(t) -> CZ(c,t))
         // In Clifford+T-preserving mode, skip `H; Rz(a); H -> Rx(a)` for non-Pauli angles so `--clifford-t`
         // NEVER emits illegal `rx(...)` gates (while keeping pure Clifford `H Z H -> X`, `H X H -> Z`, `H CNOT H -> CZ`).
-        let mut i = 0usize;
-        while i < g.len() {
+        let n = g.len();
+        let mut dead = vec![false; n];
+        let mut pass3_changed = false;
+        for i in 0..n {
+            if dead[i] {
+                continue;
+            }
             if let ZxGate::H(q) = g[i] {
                 let mut mid_opt = None;
-                for j in (i + 1)..g.len() {
-                    if g[j].touches(q) {
+                for j in (i + 1)..n {
+                    if !dead[j] && g[j].touches(q) {
                         mid_opt = Some(j);
                         break;
                     }
                 }
                 if let Some(mid) = mid_opt {
                     let mut end_opt = None;
-                    for k in (mid + 1)..g.len() {
-                        if g[k].touches(q) {
+                    for k in (mid + 1)..n {
+                        if !dead[k] && g[k].touches(q) {
                             end_opt = Some(k);
                             break;
                         }
@@ -523,16 +528,27 @@ fn optimize_segment_algebraic(mut g: Vec<ZxGate>, preserve_clifford_t: bool) -> 
                             };
                             if let Some(rep) = replacement {
                                 g[mid] = rep;
-                                g.remove(end);
-                                g.remove(i);
+                                dead[i] = true;
+                                dead[end] = true;
+                                pass3_changed = true;
                                 changed = true;
-                                continue;
                             }
                         }
                     }
                 }
             }
-            i += 1;
+        }
+        if pass3_changed {
+            let mut write = 0usize;
+            for read in 0..n {
+                if !dead[read] {
+                    if write != read {
+                        g.swap(write, read);
+                    }
+                    write += 1;
+                }
+            }
+            g.truncate(write);
         }
 
         // Pass 4: ZX Phase-Gadget Fusion
