@@ -7,11 +7,118 @@
 #include <stdint.h>
 #include <string.h>
 
+enum {
+    PORTABLE_SGEMM_MC = 64u,
+    PORTABLE_SGEMM_NC = 128u,
+    PORTABLE_SGEMM_KC = 128u,
+    PORTABLE_DGEMM_MC = 64u,
+    PORTABLE_DGEMM_NC = 128u,
+    PORTABLE_DGEMM_KC = 64u
+};
+
+#if defined(__AVX512F__)
+#define PORTABLE_SGEMM_MR 6u
+#define PORTABLE_SGEMM_NR 32u
+#define PORTABLE_DGEMM_MR 6u
+#define PORTABLE_DGEMM_NR 16u
+#else
+#define PORTABLE_SGEMM_MR 4u
+#define PORTABLE_SGEMM_NR 16u
+#define PORTABLE_DGEMM_MR 4u
+#define PORTABLE_DGEMM_NR 8u
+#endif
+
 int phase_sme2_available(void) { return 0; }
 uint64_t phase_sme2_vl_f32(void) { return 0u; }
 uint64_t phase_sme2_vl_f64(void) { return 0u; }
 size_t phase_sme2_sgemm_scratch_floats(void) { return 0u; }
 size_t phase_sme2_dgemm_scratch_doubles(void) { return 0u; }
+
+static inline void portable_pack_b_f32(
+    const float * restrict B,
+    size_t ldb,
+    float * restrict Bp,
+    size_t k0,
+    size_t kc,
+    size_t j0,
+    size_t nr
+) {
+    if (nr == PORTABLE_SGEMM_NR) {
+        for (size_t k = 0u; k < kc; ++k) {
+            const float * restrict src = B + (k0 + k) * ldb + j0;
+            float * restrict dst = Bp + k * PORTABLE_SGEMM_NR;
+            for (size_t j = 0u; j < PORTABLE_SGEMM_NR; ++j) {
+                dst[j] = src[j];
+            }
+        }
+    } else {
+        for (size_t k = 0u; k < kc; ++k) {
+            const float * restrict src = B + (k0 + k) * ldb + j0;
+            float * restrict dst = Bp + k * PORTABLE_SGEMM_NR;
+            for (size_t j = 0u; j < nr; ++j) {
+                dst[j] = src[j];
+            }
+            for (size_t j = nr; j < PORTABLE_SGEMM_NR; ++j) {
+                dst[j] = 0.0f;
+            }
+        }
+    }
+}
+
+static inline void portable_sgemm_micro_full(
+    size_t kc,
+    const float * restrict A,
+    size_t lda,
+    const float * restrict Bp,
+    float * restrict C,
+    size_t ldc
+) {
+    float c[PORTABLE_SGEMM_MR][PORTABLE_SGEMM_NR];
+    for (size_t r = 0u; r < PORTABLE_SGEMM_MR; ++r) {
+        const float * restrict crow = C + r * ldc;
+        for (size_t j = 0u; j < PORTABLE_SGEMM_NR; ++j) {
+            c[r][j] = crow[j];
+        }
+    }
+    for (size_t k = 0u; k < kc; ++k) {
+        const float * restrict bp = Bp + k * PORTABLE_SGEMM_NR;
+        for (size_t r = 0u; r < PORTABLE_SGEMM_MR; ++r) {
+            const float a = A[r * lda + k];
+            for (size_t j = 0u; j < PORTABLE_SGEMM_NR; ++j) {
+                c[r][j] += a * bp[j];
+            }
+        }
+    }
+    for (size_t r = 0u; r < PORTABLE_SGEMM_MR; ++r) {
+        float * restrict crow = C + r * ldc;
+        for (size_t j = 0u; j < PORTABLE_SGEMM_NR; ++j) {
+            crow[j] = c[r][j];
+        }
+    }
+}
+
+static inline void portable_sgemm_micro_edge(
+    size_t mr,
+    size_t nr,
+    size_t kc,
+    const float * restrict A,
+    size_t lda,
+    const float * restrict Bp,
+    float * restrict C,
+    size_t ldc
+) {
+    for (size_t r = 0u; r < mr; ++r) {
+        float * restrict crow = C + r * ldc;
+        const float * restrict arow = A + r * lda;
+        for (size_t k = 0u; k < kc; ++k) {
+            const float a = arow[k];
+            const float * restrict bp = Bp + k * PORTABLE_SGEMM_NR;
+            for (size_t j = 0u; j < nr; ++j) {
+                crow[j] += a * bp[j];
+            }
+        }
+    }
+}
 
 void phase_sme2_sgemm_range(
     const float *A,
@@ -28,22 +135,61 @@ void phase_sme2_sgemm_range(
 ) {
     (void)scratch;
     if (m_start >= m_end || m_end > M || N == 0u) return;
+
     for (size_t i = m_start; i < m_end; ++i) {
-        float *ci = C + i * N;
+        float * restrict ci = C + i * N;
         if (bias != NULL) {
             memcpy(ci, bias, N * sizeof(float));
         } else {
             memset(ci, 0, N * sizeof(float));
         }
-        const float *ai = A + i * K;
-        for (size_t p = 0u; p < K; ++p) {
-            float aip = ai[p];
-            const float *bp = B + p * N;
-            for (size_t j = 0u; j < N; ++j) {
-                ci[j] += aip * bp[j];
+    }
+
+    if (K > 0u) {
+        _Alignas(64) float bp_panel[PORTABLE_SGEMM_KC * PORTABLE_SGEMM_NR];
+        for (size_t k0 = 0u; k0 < K; k0 += PORTABLE_SGEMM_KC) {
+            size_t kc = (k0 + PORTABLE_SGEMM_KC <= K) ? PORTABLE_SGEMM_KC : (K - k0);
+            for (size_t j0 = 0u; j0 < N; j0 += PORTABLE_SGEMM_NC) {
+                size_t nc = (j0 + PORTABLE_SGEMM_NC <= N) ? PORTABLE_SGEMM_NC : (N - j0);
+                for (size_t jr = 0u; jr < nc; jr += PORTABLE_SGEMM_NR) {
+                    size_t nr = (jr + PORTABLE_SGEMM_NR <= nc) ? PORTABLE_SGEMM_NR : (nc - jr);
+                    portable_pack_b_f32(B, N, bp_panel, k0, kc, j0 + jr, nr);
+                    for (size_t i0 = m_start; i0 < m_end; i0 += PORTABLE_SGEMM_MC) {
+                        size_t mc = (i0 + PORTABLE_SGEMM_MC <= m_end) ? PORTABLE_SGEMM_MC : (m_end - i0);
+                        size_t ir = 0u;
+                        if (nr == PORTABLE_SGEMM_NR) {
+                            for (; ir + PORTABLE_SGEMM_MR <= mc; ir += PORTABLE_SGEMM_MR) {
+                                portable_sgemm_micro_full(
+                                    kc,
+                                    A + (i0 + ir) * K + k0,
+                                    K,
+                                    bp_panel,
+                                    C + (i0 + ir) * N + (j0 + jr),
+                                    N
+                                );
+                            }
+                        }
+                        if (ir < mc) {
+                            portable_sgemm_micro_edge(
+                                mc - ir,
+                                nr,
+                                kc,
+                                A + (i0 + ir) * K + k0,
+                                K,
+                                bp_panel,
+                                C + (i0 + ir) * N + (j0 + jr),
+                                N
+                            );
+                        }
+                    }
+                }
             }
         }
-        if (apply_relu) {
+    }
+
+    if (apply_relu) {
+        for (size_t i = m_start; i < m_end; ++i) {
+            float * restrict ci = C + i * N;
             for (size_t j = 0u; j < N; ++j) {
                 if (ci[j] < 0.0f) ci[j] = 0.0f;
             }
@@ -76,11 +222,14 @@ void phase_sme2_sgemm_bias_relu(
 ) {
     if (M == 0u || N == 0u) return;
     portable_sgemm_par_t ctx = {A, B, bias, C, apply_relu, M, N, K};
-    if (M * N * K >= 65536u && M >= 16u) {
-        phase_par_for_ranges(M, 0u, &ctx, portable_sgemm_par_worker);
-    } else {
-        phase_sme2_sgemm_range(A, B, C, bias, apply_relu, M, N, K, 0u, M, NULL);
+    if (M * N * K >= 1048576u && M >= 32u) {
+        size_t chunks = phase_par_default_chunks(M, 32u);
+        if (chunks > 1u) {
+            phase_par_for_ranges(M, chunks, &ctx, portable_sgemm_par_worker);
+            return;
+        }
     }
+    phase_sme2_sgemm_range(A, B, C, bias, apply_relu, M, N, K, 0u, M, NULL);
 }
 
 void phase_sme2_sgemm(
@@ -92,6 +241,92 @@ void phase_sme2_sgemm(
     size_t K
 ) {
     phase_sme2_sgemm_bias_relu(A, B, C, NULL, 0, M, N, K);
+}
+
+static inline void portable_pack_b_f64(
+    const double * restrict B,
+    size_t ldb,
+    double * restrict Bp,
+    size_t k0,
+    size_t kc,
+    size_t j0,
+    size_t nr
+) {
+    if (nr == PORTABLE_DGEMM_NR) {
+        for (size_t k = 0u; k < kc; ++k) {
+            const double * restrict src = B + (k0 + k) * ldb + j0;
+            double * restrict dst = Bp + k * PORTABLE_DGEMM_NR;
+            for (size_t j = 0u; j < PORTABLE_DGEMM_NR; ++j) {
+                dst[j] = src[j];
+            }
+        }
+    } else {
+        for (size_t k = 0u; k < kc; ++k) {
+            const double * restrict src = B + (k0 + k) * ldb + j0;
+            double * restrict dst = Bp + k * PORTABLE_DGEMM_NR;
+            for (size_t j = 0u; j < nr; ++j) {
+                dst[j] = src[j];
+            }
+            for (size_t j = nr; j < PORTABLE_DGEMM_NR; ++j) {
+                dst[j] = 0.0;
+            }
+        }
+    }
+}
+
+static inline void portable_dgemm_micro_full(
+    size_t kc,
+    const double * restrict A,
+    size_t lda,
+    const double * restrict Bp,
+    double * restrict C,
+    size_t ldc
+) {
+    double c[PORTABLE_DGEMM_MR][PORTABLE_DGEMM_NR];
+    for (size_t r = 0u; r < PORTABLE_DGEMM_MR; ++r) {
+        const double * restrict crow = C + r * ldc;
+        for (size_t j = 0u; j < PORTABLE_DGEMM_NR; ++j) {
+            c[r][j] = crow[j];
+        }
+    }
+    for (size_t k = 0u; k < kc; ++k) {
+        const double * restrict bp = Bp + k * PORTABLE_DGEMM_NR;
+        for (size_t r = 0u; r < PORTABLE_DGEMM_MR; ++r) {
+            const double a = A[r * lda + k];
+            for (size_t j = 0u; j < PORTABLE_DGEMM_NR; ++j) {
+                c[r][j] += a * bp[j];
+            }
+        }
+    }
+    for (size_t r = 0u; r < PORTABLE_DGEMM_MR; ++r) {
+        double * restrict crow = C + r * ldc;
+        for (size_t j = 0u; j < PORTABLE_DGEMM_NR; ++j) {
+            crow[j] = c[r][j];
+        }
+    }
+}
+
+static inline void portable_dgemm_micro_edge(
+    size_t mr,
+    size_t nr,
+    size_t kc,
+    const double * restrict A,
+    size_t lda,
+    const double * restrict Bp,
+    double * restrict C,
+    size_t ldc
+) {
+    for (size_t r = 0u; r < mr; ++r) {
+        double * restrict crow = C + r * ldc;
+        const double * restrict arow = A + r * lda;
+        for (size_t k = 0u; k < kc; ++k) {
+            const double a = arow[k];
+            const double * restrict bp = Bp + k * PORTABLE_DGEMM_NR;
+            for (size_t j = 0u; j < nr; ++j) {
+                crow[j] += a * bp[j];
+            }
+        }
+    }
 }
 
 void phase_sme2_dgemm_range(
@@ -107,15 +342,49 @@ void phase_sme2_dgemm_range(
 ) {
     (void)scratch;
     if (m_start >= m_end || m_end > M || N == 0u) return;
+
     for (size_t i = m_start; i < m_end; ++i) {
-        double *ci = C + i * N;
-        memset(ci, 0, N * sizeof(double));
-        const double *ai = A + i * K;
-        for (size_t p = 0u; p < K; ++p) {
-            double aip = ai[p];
-            const double *bp = B + p * N;
-            for (size_t j = 0u; j < N; ++j) {
-                ci[j] += aip * bp[j];
+        memset(C + i * N, 0, N * sizeof(double));
+    }
+
+    if (K == 0u) return;
+
+    _Alignas(64) double bp_panel[PORTABLE_DGEMM_KC * PORTABLE_DGEMM_NR];
+    for (size_t k0 = 0u; k0 < K; k0 += PORTABLE_DGEMM_KC) {
+        size_t kc = (k0 + PORTABLE_DGEMM_KC <= K) ? PORTABLE_DGEMM_KC : (K - k0);
+        for (size_t j0 = 0u; j0 < N; j0 += PORTABLE_DGEMM_NC) {
+            size_t nc = (j0 + PORTABLE_DGEMM_NC <= N) ? PORTABLE_DGEMM_NC : (N - j0);
+            for (size_t jr = 0u; jr < nc; jr += PORTABLE_DGEMM_NR) {
+                size_t nr = (jr + PORTABLE_DGEMM_NR <= nc) ? PORTABLE_DGEMM_NR : (nc - jr);
+                portable_pack_b_f64(B, N, bp_panel, k0, kc, j0 + jr, nr);
+                for (size_t i0 = m_start; i0 < m_end; i0 += PORTABLE_DGEMM_MC) {
+                    size_t mc = (i0 + PORTABLE_DGEMM_MC <= m_end) ? PORTABLE_DGEMM_MC : (m_end - i0);
+                    size_t ir = 0u;
+                    if (nr == PORTABLE_DGEMM_NR) {
+                        for (; ir + PORTABLE_DGEMM_MR <= mc; ir += PORTABLE_DGEMM_MR) {
+                            portable_dgemm_micro_full(
+                                kc,
+                                A + (i0 + ir) * K + k0,
+                                K,
+                                bp_panel,
+                                C + (i0 + ir) * N + (j0 + jr),
+                                N
+                            );
+                        }
+                    }
+                    if (ir < mc) {
+                        portable_dgemm_micro_edge(
+                            mc - ir,
+                            nr,
+                            kc,
+                            A + (i0 + ir) * K + k0,
+                            K,
+                            bp_panel,
+                            C + (i0 + ir) * N + (j0 + jr),
+                            N
+                        );
+                    }
+                }
             }
         }
     }
@@ -143,11 +412,14 @@ void phase_sme2_dgemm(
 ) {
     if (M == 0u || N == 0u) return;
     portable_dgemm_par_t ctx = {A, B, C, M, N, K};
-    if (M * N * K >= 65536u && M >= 16u) {
-        phase_par_for_ranges(M, 0u, &ctx, portable_dgemm_par_worker);
-    } else {
-        phase_sme2_dgemm_range(A, B, C, M, N, K, 0u, M, NULL);
+    if (M * N * K >= 1048576u && M >= 32u) {
+        size_t chunks = phase_par_default_chunks(M, 32u);
+        if (chunks > 1u) {
+            phase_par_for_ranges(M, chunks, &ctx, portable_dgemm_par_worker);
+            return;
+        }
     }
+    phase_sme2_dgemm_range(A, B, C, M, N, K, 0u, M, NULL);
 }
 #else
 #define _DARWIN_C_SOURCE

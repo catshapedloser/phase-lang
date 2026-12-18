@@ -31,6 +31,8 @@ fn main() {
             .arg("-Wall")
             .arg("-Wextra")
             .arg("-Werror")
+            .arg("-Wno-unknown-warning-option")
+            .arg("-Wno-invalid-feature-combination")
             .arg("-I")
             .arg(&runtime_dir)
             .arg("-c")

@@ -11002,6 +11002,8 @@ impl<'a> FnEmitter<'a> {
                 if is_float {
                     let ff = if self.in_par_reduce || self.in_fast_math {
                         "reassoc contract "
+                    } else if self.mod_emit.opt_level >= 2 && !self.in_contract {
+                        "contract "
                     } else {
                         ""
                     };
@@ -11018,6 +11020,8 @@ impl<'a> FnEmitter<'a> {
                 if is_float {
                     let ff = if self.in_par_reduce || self.in_fast_math {
                         "reassoc contract "
+                    } else if self.mod_emit.opt_level >= 2 && !self.in_contract {
+                        "contract "
                     } else {
                         ""
                     };
@@ -11034,7 +11038,7 @@ impl<'a> FnEmitter<'a> {
                 if is_float {
                     let ff = if self.in_fast_math {
                         "reassoc contract "
-                    } else if self.in_par_reduce {
+                    } else if self.in_par_reduce || (self.mod_emit.opt_level >= 2 && !self.in_contract) {
                         "contract "
                     } else {
                         ""
@@ -11122,29 +11126,45 @@ impl<'a> FnEmitter<'a> {
 
     fn emit_int_div_guard(&mut self, ty: &ValType, lhs_reg: &str, rhs_reg: &str, line: u32) {
         let ir = self.mod_emit.tctx.ir_ty(ty);
-        let nonzero = self.next_reg("div_nz");
-        self.emit_line(format!("{nonzero} = icmp ne {ir} {rhs_reg}, 0"));
-        let ok0 = self.next_bb("div_nz_ok");
-        let fail0 = self.next_bb("div_zero");
-        self.emit_line(format!("br i1 {nonzero}, label %{ok0}, label %{fail0}"));
-        self.start_bb(&fail0);
-        self.emit_trap("integer division by zero (division/remainder by zero)", line);
-        self.start_bb(&ok0);
+        let width_mask: Option<u128> = match ty {
+            ValType::Int(w) | ValType::UInt(w) if *w > 0 && *w <= 128 => {
+                Some(if *w == 128 { u128::MAX } else { (1u128 << *w) - 1 })
+            }
+            _ => None,
+        };
+        let rhs_const = width_mask.and_then(|mask| {
+            rhs_reg.parse::<i128>().ok().map(|k| (k as u128) & mask)
+        });
+        let known_nonzero = rhs_const.is_some_and(|k| k != 0);
+        if !known_nonzero {
+            let nonzero = self.next_reg("div_nz");
+            self.emit_line(format!("{nonzero} = icmp ne {ir} {rhs_reg}, 0"));
+            let ok0 = self.next_bb("div_nz_ok");
+            let fail0 = self.next_bb("div_zero");
+            self.emit_line(format!("br i1 {nonzero}, label %{ok0}, label %{fail0}"));
+            self.start_bb(&fail0);
+            self.emit_trap("integer division by zero (division/remainder by zero)", line);
+            self.start_bb(&ok0);
+        }
 
         if let ValType::Int(w) = ty {
-            let min_val: i128 = -(1i128 << (w - 1));
-            let is_min = self.next_reg("is_min");
-            let is_m1 = self.next_reg("is_m1");
-            let both = self.next_reg("div_ovf");
-            self.emit_line(format!("{is_min} = icmp eq {ir} {lhs_reg}, {min_val}"));
-            self.emit_line(format!("{is_m1} = icmp eq {ir} {rhs_reg}, -1"));
-            self.emit_line(format!("{both} = and i1 {is_min}, {is_m1}"));
-            let ok1 = self.next_bb("div_ok");
-            let fail1 = self.next_bb("div_ovf_trap");
-            self.emit_line(format!("br i1 {both}, label %{fail1}, label %{ok1}"));
-            self.start_bb(&fail1);
-            self.emit_trap("signed division overflow (INT_MIN / -1)", line);
-            self.start_bb(&ok1);
+            let all_ones = width_mask.unwrap_or(u128::MAX);
+            let known_not_m1 = rhs_const.is_some_and(|k| k != all_ones);
+            if !known_not_m1 {
+                let min_val: i128 = -(1i128 << (w - 1));
+                let is_min = self.next_reg("is_min");
+                let is_m1 = self.next_reg("is_m1");
+                let both = self.next_reg("div_ovf");
+                self.emit_line(format!("{is_min} = icmp eq {ir} {lhs_reg}, {min_val}"));
+                self.emit_line(format!("{is_m1} = icmp eq {ir} {rhs_reg}, -1"));
+                self.emit_line(format!("{both} = and i1 {is_min}, {is_m1}"));
+                let ok1 = self.next_bb("div_ok");
+                let fail1 = self.next_bb("div_ovf_trap");
+                self.emit_line(format!("br i1 {both}, label %{fail1}, label %{ok1}"));
+                self.start_bb(&fail1);
+                self.emit_trap("signed division overflow (INT_MIN / -1)", line);
+                self.start_bb(&ok1);
+            }
         }
     }
 
@@ -21447,6 +21467,199 @@ impl<'a> FnEmitter<'a> {
         coerced
     }
 
+    fn is_pure_select_scalar(ty: &ValType) -> bool {
+        matches!(
+            ty,
+            ValType::Int(_) | ValType::UInt(_) | ValType::Float(_) | ValType::Bool | ValType::Char
+        )
+    }
+
+    fn pure_select_block_tail<'b>(&self, block: &'b Block) -> Option<&'b Expr> {
+        if !block.stmts.is_empty() {
+            return None;
+        }
+        match block.tail.as_deref() {
+            Some(TailStmt::Expr(e)) => Some(e),
+            _ => None,
+        }
+    }
+
+    fn is_pure_select_expr(&mut self, expr: &Expr, depth: usize) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        match &expr.kind {
+            ExprKind::Literal(
+                Literal::Int { .. }
+                | Literal::Float { .. }
+                | Literal::Bool(_)
+                | Literal::Char(_),
+            ) => true,
+            ExprKind::Path(p) if p.segments.len() == 1 => self
+                .lookup_var(&p.segments[0])
+                .is_some_and(|lv| Self::is_pure_select_scalar(&lv.ty)),
+            ExprKind::Unary {
+                op: UnaryOp::Neg | UnaryOp::Not,
+                expr: inner,
+            } => self.is_pure_select_expr(inner, depth + 1),
+            ExprKind::Binary { op, lhs, rhs } => match op {
+                BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::BitXor
+                | BinOp::Eq
+                | BinOp::Neq
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge => {
+                    self.is_pure_select_expr(lhs, depth + 1)
+                        && self.is_pure_select_expr(rhs, depth + 1)
+                }
+                BinOp::Div | BinOp::Rem => {
+                    let safe_const_rhs = match (&rhs.kind, self.resolve_hir_node_ty(lhs.id)) {
+                        (ExprKind::Literal(Literal::Int { value, .. }), Some(ValType::UInt(w)))
+                            if w > 0 && w <= 128 =>
+                        {
+                            let mask = if w == 128 { u128::MAX } else { (1u128 << w) - 1 };
+                            ((*value as u128) & mask) != 0
+                        }
+                        (ExprKind::Literal(Literal::Int { value, .. }), Some(ValType::Int(w)))
+                            if w > 0 && w <= 128 =>
+                        {
+                            let mask = if w == 128 { u128::MAX } else { (1u128 << w) - 1 };
+                            let masked = (*value as u128) & mask;
+                            masked != 0 && masked != mask
+                        }
+                        _ => false,
+                    };
+                    safe_const_rhs && self.is_pure_select_expr(lhs, depth + 1)
+                }
+                _ => false,
+            },
+            ExprKind::Cast { expr: inner, .. } => {
+                // Only speculate casts from integer/bool/char (never float-to-int which can be UB on NaN/overflow).
+                let src_is_int_like = matches!(
+                    self.resolve_hir_node_ty(inner.id),
+                    Some(ValType::Int(_) | ValType::UInt(_) | ValType::Bool | ValType::Char)
+                );
+                src_is_int_like && self.is_pure_select_expr(inner, depth + 1)
+            }
+            ExprKind::Block(b) => self
+                .pure_select_block_tail(b)
+                .is_some_and(|tail| self.is_pure_select_expr(tail, depth + 1)),
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch: Some(eb),
+            } => self.is_pure_select_if(cond, then_block, eb, depth + 1),
+            _ => false,
+        }
+    }
+
+    fn is_pure_select_if(
+        &mut self,
+        cond: &Expr,
+        then_block: &Block,
+        else_branch: &ElseBranch,
+        depth: usize,
+    ) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        if !self.is_pure_select_expr(cond, depth + 1) {
+            return false;
+        }
+        let Some(then_tail) = self.pure_select_block_tail(then_block) else {
+            return false;
+        };
+        if !self.is_pure_select_expr(then_tail, depth + 1) {
+            return false;
+        }
+        match else_branch {
+            ElseBranch::Block(b) => self
+                .pure_select_block_tail(b)
+                .is_some_and(|tail| self.is_pure_select_expr(tail, depth + 1)),
+            ElseBranch::If(e) => match &e.kind {
+                ExprKind::If {
+                    cond: c2,
+                    then_block: tb2,
+                    else_branch: Some(eb2),
+                } => self.is_pure_select_if(c2, tb2, eb2, depth + 1),
+                _ => false,
+            },
+        }
+    }
+
+    fn emit_if_select(
+        &mut self,
+        cond: &Expr,
+        then_block: &Block,
+        else_branch: &ElseBranch,
+        hint: Option<&ValType>,
+    ) -> Result<Option<IrVal>, CodegenError> {
+        let Some(cv) = self.emit_expr(cond, Some(&ValType::Bool))? else {
+            return Ok(None);
+        };
+        let cv = self.coerce(cv, &ValType::Bool);
+        let then_tail = self
+            .pure_select_block_tail(then_block)
+            .expect("verified pure select then block");
+        let Some(tv) = self.emit_expr(then_tail, hint)? else {
+            return Ok(None);
+        };
+        let else_hint = hint.cloned().or_else(|| Some(tv.ty.clone()));
+        let ev = match else_branch {
+            ElseBranch::Block(b) => {
+                let else_tail = self
+                    .pure_select_block_tail(b)
+                    .expect("verified pure select else block");
+                let Some(v) = self.emit_expr(else_tail, else_hint.as_ref())? else {
+                    return Ok(None);
+                };
+                v
+            }
+            ElseBranch::If(e) => {
+                if let ExprKind::If {
+                    cond: c2,
+                    then_block: tb2,
+                    else_branch: Some(eb2),
+                } = &e.kind
+                {
+                    let Some(v) = self.emit_if_select(c2, tb2, eb2, else_hint.as_ref())? else {
+                        return Ok(None);
+                    };
+                    v
+                } else {
+                    unreachable!("verified pure select else-if")
+                }
+            }
+        };
+        let res_ty = hint
+            .filter(|h| **h != ValType::Void)
+            .cloned()
+            .unwrap_or_else(|| {
+                if tv.ty == ev.ty {
+                    tv.ty.clone()
+                } else if matches!(tv.ty, ValType::Int(64)) && !matches!(ev.ty, ValType::Int(64)) {
+                    ev.ty.clone()
+                } else {
+                    tv.ty.clone()
+                }
+            });
+        let tv_c = self.coerce(tv, &res_ty);
+        let ev_c = self.coerce(ev, &res_ty);
+        let ir = self.mod_emit.tctx.ir_ty(&res_ty);
+        let r = self.next_reg("sel");
+        self.emit_line(format!(
+            "{r} = select i1 {}, {ir} {}, {ir} {}",
+            cv.reg, tv_c.reg, ev_c.reg
+        ));
+        Ok(Some(IrVal { reg: r, ty: res_ty }))
+    }
+
     fn emit_if(
         &mut self,
         root_cond: &Expr,
@@ -21454,6 +21667,13 @@ impl<'a> FnEmitter<'a> {
         root_else: Option<&ElseBranch>,
         root_hint: Option<&ValType>,
     ) -> Result<Option<IrVal>, CodegenError> {
+        if self.mod_emit.opt_level >= 2 && !self.in_contract {
+            if let Some(eb) = root_else {
+                if self.is_pure_select_if(root_cond, root_then, eb, 0) {
+                    return self.emit_if_select(root_cond, root_then, eb, root_hint);
+                }
+            }
+        }
         struct IfFrame<'a> {
             merge_bb: String,
             hint: Option<ValType>,

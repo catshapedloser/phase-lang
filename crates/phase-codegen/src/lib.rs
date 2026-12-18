@@ -654,4 +654,83 @@ pub fn bump(x: &mut i64) {
         let nv_ir = compile_src(src, Target::Nvptx64);
         verify_nvptx64_ir(&nv_ir).expect("nvptx64 IR valid");
     }
+
+    #[test]
+    fn test_scalar_codegen_optimizations_and_safety() {
+        let src = r#"
+pub fn fma_step(a: f64, b: f64, c: f64) -> f64 {
+  a * b + c
+}
+
+pub fn select_fill(i: usize) -> u8 {
+  let m = i % 16
+  if m == 0 { 10 } else if m == 5 { 58 } else { (65 + (i % 26)) as u8 }
+}
+
+pub fn dynamic_div(a: i64, b: i64) -> i64 {
+  a / b
+}
+
+pub fn guarded_if(a: i64, b: i64) -> i64 {
+  if b != 0 { a / b } else { 0 }
+}
+"#;
+        let ir = compile_src(src, Target::NativeArm64);
+
+        // 1. Standard FP contraction at O2+
+        let fma_fn = ir
+            .split("define double @fma_step(")
+            .nth(1)
+            .and_then(|s| s.split("
+}
+").next())
+            .expect("fma_step fn");
+        assert!(fma_fn.contains("fmul contract double"), "expected fmul contract:
+{fma_fn}");
+        assert!(fma_fn.contains("fadd contract double"), "expected fadd contract:
+{fma_fn}");
+        assert!(!fma_fn.contains("reassoc"), "scalar float must not emit reassoc:
+{fma_fn}");
+
+        // 2. Pure scalar if-else lowers to select, and constant non-zero div elides trap guard
+        let sel_fn = ir
+            .split("define i8 @select_fill(")
+            .nth(1)
+            .and_then(|s| s.split("
+}
+").next())
+            .expect("select_fill fn");
+        assert!(sel_fn.contains(" = select i1 "), "expected branchless select:
+{sel_fn}");
+        assert!(!sel_fn.contains("div_zero"), "const non-zero urem must elide div_zero guard:
+{sel_fn}");
+        assert!(!sel_fn.contains("bb.then_"), "pure if-else should not emit branch diamond:
+{sel_fn}");
+
+        // 3. Dynamic division MUST still emit zero + INT_MIN/-1 trap guards
+        let dyn_fn = ir
+            .split("define i64 @dynamic_div(")
+            .nth(1)
+            .and_then(|s| s.split("
+}
+").next())
+            .expect("dynamic_div fn");
+        assert!(dyn_fn.contains("div_zero"), "dynamic div must keep div_zero trap:
+{dyn_fn}");
+        assert!(dyn_fn.contains("div_ovf_trap"), "dynamic signed div must keep INT_MIN/-1 trap:
+{dyn_fn}");
+
+        // 4. Potentially trapping if-else MUST NOT speculate into select
+        let guard_fn = ir
+            .split("define i64 @guarded_if(")
+            .nth(1)
+            .and_then(|s| s.split("
+}
+").next())
+            .expect("guarded_if fn");
+        assert!(!guard_fn.contains(" = select i1 "), "trapping branch must not be speculated:
+{guard_fn}");
+        assert!(guard_fn.contains("bb.then_"), "trapping branch must keep control flow:
+{guard_fn}");
+    }
 }

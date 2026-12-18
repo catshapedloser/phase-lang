@@ -888,7 +888,8 @@ size_t phase_par_default_chunks(size_t total, size_t min_items_per_chunk) {
 
 #ifdef __APPLE__
 static inline void phase_dispatch_apply(size_t count, void *ctx, void (*fn)(void *, size_t)) {
-    phase_dispatch_apply(count, ctx, fn);
+    dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    dispatch_apply_f(count, q, ctx, fn);
 }
 #else
 typedef struct {

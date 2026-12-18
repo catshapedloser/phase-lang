@@ -1,8 +1,34 @@
 #define _POSIX_C_SOURCE 200809L
 #include "phase_quantum_rt.h"
+#include "phase_rt.h"
 
+#if defined(__aarch64__) || defined(__ARM_NEON)
 #include <arm_neon.h>
+#elif defined(__x86_64__) && defined(__SSE2__)
+#include <immintrin.h>
+typedef __m128d float64x2_t;
+static inline float64x2_t vld1q_f64(const double *p) { return _mm_loadu_pd(p); }
+static inline void vst1q_f64(double *p, float64x2_t v) { _mm_storeu_pd(p, v); }
+static inline float64x2_t vdupq_n_f64(double x) { return _mm_set1_pd(x); }
+static inline float64x2_t vnegq_f64(float64x2_t v) { return _mm_xor_pd(v, _mm_set1_pd(-0.0)); }
+#else
+typedef struct { double v[2]; } float64x2_t;
+static inline float64x2_t vld1q_f64(const double *p) { float64x2_t r = {{ p[0], p[1] }}; return r; }
+static inline void vst1q_f64(double *p, float64x2_t x) { p[0] = x.v[0]; p[1] = x.v[1]; }
+static inline float64x2_t vdupq_n_f64(double x) { float64x2_t r = {{ x, x }}; return r; }
+static inline float64x2_t vnegq_f64(float64x2_t x) { float64x2_t r = {{ -x.v[0], -x.v[1] }}; return r; }
+#endif
+
+#if defined(__APPLE__)
 #include <dispatch/dispatch.h>
+static inline void phase_quantum_dispatch_apply(size_t count, void *ctx, void (*fn)(void *, size_t)) {
+    dispatch_apply_f(count, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ctx, fn);
+}
+#else
+static inline void phase_quantum_dispatch_apply(size_t count, void *ctx, void (*fn)(void *, size_t)) {
+    phase_par_for(count, ctx, fn);
+}
+#endif
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -68,7 +94,25 @@ static inline phase_mat2_t mat2_fuse_ry_rz_rx(double ty, double tz, double tx, i
 
 #if defined(__ARM_FEATURE_COMPLEX)
 #define PHASE_FCMA_STEP(acc, u, a) vcmlaq_rot90_f64(vcmlaq_f64((acc), (u), (a)), (u), (a))
-#else
+#elif defined(__x86_64__) && defined(__SSE3__) && defined(__FMA__)
+static inline float64x2_t phase_cmul_add_f64(float64x2_t acc, float64x2_t u, float64x2_t a) {
+    __m128d u_re = _mm_movedup_pd(u);
+    __m128d u_im = _mm_unpackhi_pd(u, u);
+    __m128d a_sw = _mm_shuffle_pd(a, a, 1);
+    __m128d prod = _mm_fmaddsub_pd(u_re, a, _mm_mul_pd(u_im, a_sw));
+    return _mm_add_pd(acc, prod);
+}
+#define PHASE_FCMA_STEP(acc, u, a) phase_cmul_add_f64((acc), (u), (a))
+#elif defined(__x86_64__) && defined(__SSE3__)
+static inline float64x2_t phase_cmul_add_f64(float64x2_t acc, float64x2_t u, float64x2_t a) {
+    __m128d u_re = _mm_movedup_pd(u);
+    __m128d u_im = _mm_unpackhi_pd(u, u);
+    __m128d a_sw = _mm_shuffle_pd(a, a, 1);
+    __m128d prod = _mm_addsub_pd(_mm_mul_pd(u_re, a), _mm_mul_pd(u_im, a_sw));
+    return _mm_add_pd(acc, prod);
+}
+#define PHASE_FCMA_STEP(acc, u, a) phase_cmul_add_f64((acc), (u), (a))
+#elif defined(__aarch64__) || defined(__ARM_NEON)
 static inline float64x2_t phase_cmul_add_f64(float64x2_t acc, float64x2_t u, float64x2_t a) {
     double ur = vgetq_lane_f64(u, 0);
     double ui = vgetq_lane_f64(u, 1);
@@ -77,6 +121,14 @@ static inline float64x2_t phase_cmul_add_f64(float64x2_t acc, float64x2_t u, flo
     double cr = vgetq_lane_f64(acc, 0) + (ur * ar - ui * ai);
     double ci = vgetq_lane_f64(acc, 1) + (ur * ai + ui * ar);
     float64x2_t res = { cr, ci };
+    return res;
+}
+#define PHASE_FCMA_STEP(acc, u, a) phase_cmul_add_f64((acc), (u), (a))
+#else
+static inline float64x2_t phase_cmul_add_f64(float64x2_t acc, float64x2_t u, float64x2_t a) {
+    double cr = acc.v[0] + (u.v[0] * a.v[0] - u.v[1] * a.v[1]);
+    double ci = acc.v[1] + (u.v[0] * a.v[1] + u.v[1] * a.v[0]);
+    float64x2_t res = {{ cr, ci }};
     return res;
 }
 #define PHASE_FCMA_STEP(acc, u, a) phase_cmul_add_f64((acc), (u), (a))
@@ -614,7 +666,7 @@ static void run_fused_stage_and_transpose(
     if (chunks == 1u) {
         fused_stage_worker(&ctx, 0u);
     } else {
-        dispatch_apply_f(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), &ctx, fused_stage_worker);
+        phase_quantum_dispatch_apply(chunks, &ctx, fused_stage_worker);
     }
 }
 
@@ -817,7 +869,7 @@ void phase_sv_apply_u2(double *restrict psi, uint32_t n_qubits, uint32_t q, cons
         return;
     }
     sv_u2_ctx_t ctx = { psi, n_amps, q, m, 16u };
-    dispatch_apply_f(ctx.chunks, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), &ctx, sv_u2_worker);
+    phase_quantum_dispatch_apply(ctx.chunks, &ctx, sv_u2_worker);
 }
 
 void phase_sv_apply_h(double *restrict psi, uint32_t n_qubits, uint32_t q, int use_gcd) {
@@ -927,7 +979,7 @@ static void sv_run_2q(double *restrict psi, uint32_t n_qubits, uint32_t a, uint3
     if (chunks == 1u) {
         sv_2q_worker(&ctx, 0u);
     } else {
-        dispatch_apply_f(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), &ctx, sv_2q_worker);
+        phase_quantum_dispatch_apply(chunks, &ctx, sv_2q_worker);
     }
 }
 
@@ -1164,12 +1216,7 @@ phase_wv_sampler_t *phase_wv_sampler_build_from_psi(
         memset(ctx.block_sums, 0, sizeof(ctx.block_sums));
 
         if (use_gcd) {
-            dispatch_apply_f(
-                PHASE_WV_BLOCKS,
-                dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0),
-                &ctx,
-                wv_hier_block_worker
-            );
+            phase_quantum_dispatch_apply(PHASE_WV_BLOCKS, &ctx, wv_hier_block_worker);
         } else {
             for (size_t b = 0; b < PHASE_WV_BLOCKS; ++b) {
                 wv_hier_block_worker(&ctx, b);
