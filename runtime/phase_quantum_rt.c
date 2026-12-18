@@ -24,9 +24,154 @@ static inline float64x2_t vnegq_f64(float64x2_t x) { float64x2_t r = {{ -x.v[0],
 static inline void phase_quantum_dispatch_apply(size_t count, void *ctx, void (*fn)(void *, size_t)) {
     dispatch_apply_f(count, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ctx, fn);
 }
+static inline size_t phase_quantum_default_chunks(size_t num_strips) {
+    return (num_strips < 64u) ? num_strips : 64u;
+}
+static inline size_t phase_quantum_default_slots(void) {
+    return 16u;
+}
 #else
+#include <pthread.h>
+#include <stdatomic.h>
+#include <unistd.h>
+
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv_work;
+    pthread_cond_t cv_done;
+    size_t n_workers; /* excluding main thread */
+    int initialized;
+    uint64_t epoch;
+    _Atomic uint64_t epoch_atomic;
+    size_t count;
+    _Atomic size_t next_idx;
+    _Atomic size_t done_workers;
+    void *ctx;
+    void (*fn)(void *, size_t);
+    _Atomic int busy;
+} phase_qpool_rt_t;
+
+static phase_qpool_rt_t g_qpool_rt = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .cv_work = PTHREAD_COND_INITIALIZER,
+    .cv_done = PTHREAD_COND_INITIALIZER,
+    .n_workers = 0u,
+    .initialized = 0,
+    .epoch = 0u
+};
+
+static void *phase_qpool_worker_main(void *arg) {
+    (void)arg;
+    uint64_t my_epoch = 0u;
+    for (;;) {
+        for (int spin = 0; spin < 4000; ++spin) {
+            if (atomic_load_explicit(&g_qpool_rt.epoch_atomic, memory_order_acquire) != my_epoch) break;
+#if defined(__x86_64__)
+            _mm_pause();
+#endif
+        }
+        pthread_mutex_lock(&g_qpool_rt.mu);
+        while (g_qpool_rt.epoch == my_epoch) {
+            pthread_cond_wait(&g_qpool_rt.cv_work, &g_qpool_rt.mu);
+        }
+        my_epoch = g_qpool_rt.epoch;
+        size_t count = g_qpool_rt.count;
+        void *ctx = g_qpool_rt.ctx;
+        void (*fn)(void *, size_t) = g_qpool_rt.fn;
+        pthread_mutex_unlock(&g_qpool_rt.mu);
+
+        for (;;) {
+            size_t i = atomic_fetch_add_explicit(&g_qpool_rt.next_idx, 1u, memory_order_relaxed);
+            if (i >= count) break;
+            fn(ctx, i);
+        }
+
+        if (atomic_fetch_add_explicit(&g_qpool_rt.done_workers, 1u, memory_order_acq_rel) + 1u == g_qpool_rt.n_workers) {
+            pthread_mutex_lock(&g_qpool_rt.mu);
+            pthread_cond_signal(&g_qpool_rt.cv_done);
+            pthread_mutex_unlock(&g_qpool_rt.mu);
+        }
+    }
+    return NULL;
+}
+
+static size_t phase_qpool_ensure_init(void) {
+    if (!g_qpool_rt.initialized) {
+        pthread_mutex_lock(&g_qpool_rt.mu);
+        if (!g_qpool_rt.initialized) {
+            long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+            size_t nt = (ncpu > 1) ? (size_t)ncpu : 1u;
+            if (nt > 64u) nt = 64u;
+            size_t nw = (nt > 1u) ? (nt - 1u) : 0u;
+            size_t spawned = 0u;
+            for (size_t t = 0u; t < nw; ++t) {
+                pthread_t tid;
+                if (pthread_create(&tid, NULL, phase_qpool_worker_main, NULL) == 0) {
+                    pthread_detach(tid);
+                    ++spawned;
+                }
+            }
+            g_qpool_rt.n_workers = spawned;
+            g_qpool_rt.initialized = 1;
+        }
+        pthread_mutex_unlock(&g_qpool_rt.mu);
+    }
+    return g_qpool_rt.n_workers + 1u;
+}
+
+static inline size_t phase_quantum_default_chunks(size_t num_strips) {
+    size_t nt = phase_qpool_ensure_init();
+    size_t target = nt * 2u;
+    if (target < 2u) target = 2u;
+    if (target > 64u) target = 64u;
+    return (num_strips < target) ? num_strips : target;
+}
+
+static inline size_t phase_quantum_default_slots(void) {
+    size_t nt = phase_qpool_ensure_init();
+    return (nt < 1u) ? 1u : nt;
+}
+
 static inline void phase_quantum_dispatch_apply(size_t count, void *ctx, void (*fn)(void *, size_t)) {
-    phase_par_for(count, ctx, fn);
+    if (count == 0u) return;
+    if (count == 1u) { fn(ctx, 0u); return; }
+    size_t nt = phase_qpool_ensure_init();
+    if (nt <= 1u) {
+        for (size_t i = 0u; i < count; ++i) fn(ctx, i);
+        return;
+    }
+    int expected = 0;
+    if (!atomic_compare_exchange_strong_explicit(&g_qpool_rt.busy, &expected, 1, memory_order_acquire, memory_order_relaxed)) {
+        phase_par_for(count, ctx, fn);
+        return;
+    }
+
+    pthread_mutex_lock(&g_qpool_rt.mu);
+    g_qpool_rt.count = count;
+    g_qpool_rt.ctx = ctx;
+    g_qpool_rt.fn = fn;
+    atomic_store_explicit(&g_qpool_rt.next_idx, 0u, memory_order_relaxed);
+    atomic_store_explicit(&g_qpool_rt.done_workers, 0u, memory_order_relaxed);
+    g_qpool_rt.epoch++;
+    atomic_store_explicit(&g_qpool_rt.epoch_atomic, g_qpool_rt.epoch, memory_order_release);
+    pthread_cond_broadcast(&g_qpool_rt.cv_work);
+    pthread_mutex_unlock(&g_qpool_rt.mu);
+
+    for (;;) {
+        size_t i = atomic_fetch_add_explicit(&g_qpool_rt.next_idx, 1u, memory_order_relaxed);
+        if (i >= count) break;
+        fn(ctx, i);
+    }
+
+    if (atomic_load_explicit(&g_qpool_rt.done_workers, memory_order_acquire) < g_qpool_rt.n_workers) {
+        pthread_mutex_lock(&g_qpool_rt.mu);
+        while (atomic_load_explicit(&g_qpool_rt.done_workers, memory_order_acquire) < g_qpool_rt.n_workers) {
+            pthread_cond_wait(&g_qpool_rt.cv_done, &g_qpool_rt.mu);
+        }
+        pthread_mutex_unlock(&g_qpool_rt.mu);
+    }
+
+    atomic_store_explicit(&g_qpool_rt.busy, 0, memory_order_release);
 }
 #endif
 #include <math.h>
@@ -415,6 +560,384 @@ static inline void fcma_apply_u2_block_u2(double *restrict blk, size_t len, uint
     }
 }
 
+
+#if defined(__x86_64__) && defined(__AVX512F__) && defined(__FMA__)
+typedef struct {
+    __m512d u00_re, u00_im_pm;
+    __m512d u01_re, u01_im_pm;
+    __m512d u10_re, u10_im_pm;
+    __m512d u11_re, u11_im_pm;
+} phase_mat2_avx512_t;
+
+static inline __m512d avx512_set_im_pm(double im) {
+    return _mm512_set_pd(im, -im, im, -im, im, -im, im, -im);
+}
+
+static inline phase_mat2_avx512_t avx512_prep_mat2(phase_mat2_t m) {
+    phase_mat2_avx512_t g;
+    g.u00_re    = _mm512_set1_pd(m.u[0]);
+    g.u00_im_pm = avx512_set_im_pm(m.u[1]);
+    g.u01_re    = _mm512_set1_pd(m.u[2]);
+    g.u01_im_pm = avx512_set_im_pm(m.u[3]);
+    g.u10_re    = _mm512_set1_pd(m.u[4]);
+    g.u10_im_pm = avx512_set_im_pm(m.u[5]);
+    g.u11_re    = _mm512_set1_pd(m.u[6]);
+    g.u11_im_pm = avx512_set_im_pm(m.u[7]);
+    return g;
+}
+
+static inline void avx512_butterfly(
+    __m512d a0,
+    __m512d a1,
+    const phase_mat2_avx512_t *g,
+    __m512d *out0,
+    __m512d *out1
+) {
+    __m512d a0_sw = _mm512_permute_pd(a0, 0x55);
+    __m512d a1_sw = _mm512_permute_pd(a1, 0x55);
+
+    __m512d o0 = _mm512_mul_pd(g->u00_re, a0);
+    __m512d o1 = _mm512_mul_pd(g->u10_re, a0);
+    o0 = _mm512_fmadd_pd(g->u00_im_pm, a0_sw, o0);
+    o1 = _mm512_fmadd_pd(g->u10_im_pm, a0_sw, o1);
+    o0 = _mm512_fmadd_pd(g->u01_re, a1, o0);
+    o1 = _mm512_fmadd_pd(g->u11_re, a1, o1);
+    o0 = _mm512_fmadd_pd(g->u01_im_pm, a1_sw, o0);
+    o1 = _mm512_fmadd_pd(g->u11_im_pm, a1_sw, o1);
+
+    *out0 = o0;
+    *out1 = o1;
+}
+
+/* Streaming load from src_row + fused q=2, q=1, q=0 butterflies in ZMM registers + store to dst_row */
+static inline void avx512_load_apply_q012(
+    const double *restrict src_row,
+    double *restrict dst_row,
+    size_t len,
+    const phase_mat2_avx512_t *g0,
+    const phase_mat2_avx512_t *g1,
+    const phase_mat2_avx512_t *g2
+) {
+    const __m512i idx0 = _mm512_set_epi64(13, 12, 5, 4, 9, 8, 1, 0);
+    const __m512i idx1 = _mm512_set_epi64(15, 14, 7, 6, 11, 10, 3, 2);
+
+    size_t base = 0u;
+    for (; base + 16u <= len; base += 16u) {
+        const double *restrict sp = src_row + 2u * base;
+        double *restrict dp = dst_row + 2u * base;
+        __m512d v0 = _mm512_loadu_pd(sp + 0);
+        __m512d v1 = _mm512_loadu_pd(sp + 8);
+        __m512d w0 = _mm512_loadu_pd(sp + 16);
+        __m512d w1 = _mm512_loadu_pd(sp + 24);
+
+        avx512_butterfly(v0, v1, g2, &v0, &v1);
+        avx512_butterfly(w0, w1, g2, &w0, &w1);
+
+        __m512d a0 = _mm512_shuffle_f64x2(v0, v1, _MM_SHUFFLE(1, 0, 1, 0));
+        __m512d a1 = _mm512_shuffle_f64x2(v0, v1, _MM_SHUFFLE(3, 2, 3, 2));
+        __m512d c0 = _mm512_shuffle_f64x2(w0, w1, _MM_SHUFFLE(1, 0, 1, 0));
+        __m512d c1 = _mm512_shuffle_f64x2(w0, w1, _MM_SHUFFLE(3, 2, 3, 2));
+        __m512d b0, b1, d0, d1;
+        avx512_butterfly(a0, a1, g1, &b0, &b1);
+        avx512_butterfly(c0, c1, g1, &d0, &d1);
+
+        __m512d p0 = _mm512_shuffle_f64x2(b0, b1, _MM_SHUFFLE(2, 0, 2, 0));
+        __m512d p1 = _mm512_shuffle_f64x2(b0, b1, _MM_SHUFFLE(3, 1, 3, 1));
+        __m512d q0 = _mm512_shuffle_f64x2(d0, d1, _MM_SHUFFLE(2, 0, 2, 0));
+        __m512d q1 = _mm512_shuffle_f64x2(d0, d1, _MM_SHUFFLE(3, 1, 3, 1));
+        __m512d r0, r1, s0, s1;
+        avx512_butterfly(p0, p1, g0, &r0, &r1);
+        avx512_butterfly(q0, q1, g0, &s0, &s1);
+
+        _mm512_storeu_pd(dp + 0,  _mm512_permutex2var_pd(r0, idx0, r1));
+        _mm512_storeu_pd(dp + 8,  _mm512_permutex2var_pd(r0, idx1, r1));
+        _mm512_storeu_pd(dp + 16, _mm512_permutex2var_pd(s0, idx0, s1));
+        _mm512_storeu_pd(dp + 24, _mm512_permutex2var_pd(s0, idx1, s1));
+    }
+    for (; base < len; base += 8u) {
+        const double *restrict sp = src_row + 2u * base;
+        double *restrict dp = dst_row + 2u * base;
+        __m512d v0 = _mm512_loadu_pd(sp + 0);
+        __m512d v1 = _mm512_loadu_pd(sp + 8);
+
+        avx512_butterfly(v0, v1, g2, &v0, &v1);
+
+        __m512d a0 = _mm512_shuffle_f64x2(v0, v1, _MM_SHUFFLE(1, 0, 1, 0));
+        __m512d a1 = _mm512_shuffle_f64x2(v0, v1, _MM_SHUFFLE(3, 2, 3, 2));
+        __m512d b0, b1;
+        avx512_butterfly(a0, a1, g1, &b0, &b1);
+
+        __m512d p0 = _mm512_shuffle_f64x2(b0, b1, _MM_SHUFFLE(2, 0, 2, 0));
+        __m512d p1 = _mm512_shuffle_f64x2(b0, b1, _MM_SHUFFLE(3, 1, 3, 1));
+        __m512d r0, r1;
+        avx512_butterfly(p0, p1, g0, &r0, &r1);
+
+        _mm512_storeu_pd(dp + 0, _mm512_permutex2var_pd(r0, idx0, r1));
+        _mm512_storeu_pd(dp + 8, _mm512_permutex2var_pd(r0, idx1, r1));
+    }
+}
+
+static inline void avx512_apply_single_u2(
+    double *restrict blk,
+    size_t len,
+    uint32_t q,
+    const phase_mat2_avx512_t *g
+) {
+    const size_t step = (size_t)1u << q;
+    const size_t stride = step << 1u;
+    for (size_t base = 0; base < len; base += stride) {
+        double *restrict p0 = blk + 2u * base;
+        double *restrict p1 = blk + 2u * (base + step);
+        size_t off = 0u;
+        for (; off + 8u <= step; off += 8u) {
+            __m512d a0 = _mm512_loadu_pd(p0 + 2u * off);
+            __m512d a1 = _mm512_loadu_pd(p1 + 2u * off);
+            __m512d b0 = _mm512_loadu_pd(p0 + 2u * (off + 4u));
+            __m512d b1 = _mm512_loadu_pd(p1 + 2u * (off + 4u));
+            __m512d o0, o1, r0, r1;
+            avx512_butterfly(a0, a1, g, &o0, &o1);
+            avx512_butterfly(b0, b1, g, &r0, &r1);
+            _mm512_storeu_pd(p0 + 2u * off, o0);
+            _mm512_storeu_pd(p1 + 2u * off, o1);
+            _mm512_storeu_pd(p0 + 2u * (off + 4u), r0);
+            _mm512_storeu_pd(p1 + 2u * (off + 4u), r1);
+        }
+        for (; off < step; off += 4u) {
+            __m512d a0 = _mm512_loadu_pd(p0 + 2u * off);
+            __m512d a1 = _mm512_loadu_pd(p1 + 2u * off);
+            __m512d o0, o1;
+            avx512_butterfly(a0, a1, g, &o0, &o1);
+            _mm512_storeu_pd(p0 + 2u * off, o0);
+            _mm512_storeu_pd(p1 + 2u * off, o1);
+        }
+    }
+}
+
+static inline void avx512_apply_pair_u2(
+    double *restrict blk,
+    size_t len,
+    uint32_t q,
+    const phase_mat2_avx512_t *g0,
+    const phase_mat2_avx512_t *g1
+) {
+    const size_t step = (size_t)1u << q;
+    const size_t step2 = step << 1u;
+    const size_t step3 = step + step2;
+    const size_t stride4 = step << 2u;
+    for (size_t base = 0; base < len; base += stride4) {
+        double *restrict p00 = blk + 2u * base;
+        double *restrict p01 = blk + 2u * (base + step);
+        double *restrict p10 = blk + 2u * (base + step2);
+        double *restrict p11 = blk + 2u * (base + step3);
+        for (size_t off = 0; off < step; off += 4u) {
+            __m512d v00 = _mm512_loadu_pd(p00 + 2u * off);
+            __m512d v01 = _mm512_loadu_pd(p01 + 2u * off);
+            __m512d v10 = _mm512_loadu_pd(p10 + 2u * off);
+            __m512d v11 = _mm512_loadu_pd(p11 + 2u * off);
+
+            avx512_butterfly(v00, v01, g0, &v00, &v01);
+            avx512_butterfly(v10, v11, g0, &v10, &v11);
+
+            avx512_butterfly(v00, v10, g1, &v00, &v10);
+            avx512_butterfly(v01, v11, g1, &v01, &v11);
+
+            _mm512_storeu_pd(p00 + 2u * off, v00);
+            _mm512_storeu_pd(p01 + 2u * off, v01);
+            _mm512_storeu_pd(p10 + 2u * off, v10);
+            _mm512_storeu_pd(p11 + 2u * off, v11);
+        }
+    }
+}
+
+static inline void avx512_apply_triple_u2(
+    double *restrict blk,
+    size_t len,
+    uint32_t q,
+    const phase_mat2_avx512_t *g0,
+    const phase_mat2_avx512_t *g1,
+    const phase_mat2_avx512_t *g2
+) {
+    const size_t step = (size_t)1u << q;
+    const size_t stride8 = step << 3u;
+    for (size_t base = 0; base < len; base += stride8) {
+        double *restrict p0 = blk + 2u * (base + 0u * step);
+        double *restrict p1 = blk + 2u * (base + 1u * step);
+        double *restrict p2 = blk + 2u * (base + 2u * step);
+        double *restrict p3 = blk + 2u * (base + 3u * step);
+        double *restrict p4 = blk + 2u * (base + 4u * step);
+        double *restrict p5 = blk + 2u * (base + 5u * step);
+        double *restrict p6 = blk + 2u * (base + 6u * step);
+        double *restrict p7 = blk + 2u * (base + 7u * step);
+        for (size_t off = 0; off < step; off += 4u) {
+            __m512d v0 = _mm512_loadu_pd(p0 + 2u * off);
+            __m512d v1 = _mm512_loadu_pd(p1 + 2u * off);
+            __m512d v2 = _mm512_loadu_pd(p2 + 2u * off);
+            __m512d v3 = _mm512_loadu_pd(p3 + 2u * off);
+            __m512d v4 = _mm512_loadu_pd(p4 + 2u * off);
+            __m512d v5 = _mm512_loadu_pd(p5 + 2u * off);
+            __m512d v6 = _mm512_loadu_pd(p6 + 2u * off);
+            __m512d v7 = _mm512_loadu_pd(p7 + 2u * off);
+
+            avx512_butterfly(v0, v1, g0, &v0, &v1);
+            avx512_butterfly(v2, v3, g0, &v2, &v3);
+            avx512_butterfly(v4, v5, g0, &v4, &v5);
+            avx512_butterfly(v6, v7, g0, &v6, &v7);
+
+            avx512_butterfly(v0, v2, g1, &v0, &v2);
+            avx512_butterfly(v1, v3, g1, &v1, &v3);
+            avx512_butterfly(v4, v6, g1, &v4, &v6);
+            avx512_butterfly(v5, v7, g1, &v5, &v7);
+
+            avx512_butterfly(v0, v4, g2, &v0, &v4);
+            avx512_butterfly(v1, v5, g2, &v1, &v5);
+            avx512_butterfly(v2, v6, g2, &v2, &v6);
+            avx512_butterfly(v3, v7, g2, &v3, &v7);
+
+            _mm512_storeu_pd(p0 + 2u * off, v0);
+            _mm512_storeu_pd(p1 + 2u * off, v1);
+            _mm512_storeu_pd(p2 + 2u * off, v2);
+            _mm512_storeu_pd(p3 + 2u * off, v3);
+            _mm512_storeu_pd(p4 + 2u * off, v4);
+            _mm512_storeu_pd(p5 + 2u * off, v5);
+            _mm512_storeu_pd(p6 + 2u * off, v6);
+            _mm512_storeu_pd(p7 + 2u * off, v7);
+        }
+    }
+}
+
+static inline void avx512_store_8c64(
+    double *restrict dst,
+    const double *restrict r0p,
+    const double *restrict r1p,
+    const double *restrict r2p,
+    const double *restrict r3p,
+    const double *restrict r4p,
+    const double *restrict r5p,
+    const double *restrict r6p,
+    const double *restrict r7p,
+    size_t idx2,
+    int use_nt
+) {
+    __m256d lo01 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_loadu_pd(r0p + idx2)), _mm_loadu_pd(r1p + idx2), 1);
+    __m256d lo23 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_loadu_pd(r2p + idx2)), _mm_loadu_pd(r3p + idx2), 1);
+    __m512d v03  = _mm512_insertf64x4(_mm512_castpd256_pd512(lo01), lo23, 1);
+    __m256d hi45 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_loadu_pd(r4p + idx2)), _mm_loadu_pd(r5p + idx2), 1);
+    __m256d hi67 = _mm256_insertf128_pd(_mm256_castpd128_pd256(_mm_loadu_pd(r6p + idx2)), _mm_loadu_pd(r7p + idx2), 1);
+    __m512d v47  = _mm512_insertf64x4(_mm512_castpd256_pd512(hi45), hi67, 1);
+    if (use_nt) {
+        _mm512_stream_pd(dst + 0, v03);
+        _mm512_stream_pd(dst + 8, v47);
+    } else {
+        _mm512_storeu_pd(dst + 0, v03);
+        _mm512_storeu_pd(dst + 8, v47);
+    }
+}
+#elif defined(__x86_64__) && defined(__AVX2__) && defined(__FMA__)
+typedef struct {
+    __m256d u00_re, u00_im_pm;
+    __m256d u01_re, u01_im_pm;
+    __m256d u10_re, u10_im_pm;
+    __m256d u11_re, u11_im_pm;
+} phase_mat2_avx2_t;
+
+static inline __m256d avx2_set_im_pm(double im) {
+    return _mm256_set_pd(im, -im, im, -im);
+}
+
+static inline phase_mat2_avx2_t avx2_prep_mat2(phase_mat2_t m) {
+    phase_mat2_avx2_t g;
+    g.u00_re    = _mm256_set1_pd(m.u[0]);
+    g.u00_im_pm = avx2_set_im_pm(m.u[1]);
+    g.u01_re    = _mm256_set1_pd(m.u[2]);
+    g.u01_im_pm = avx2_set_im_pm(m.u[3]);
+    g.u10_re    = _mm256_set1_pd(m.u[4]);
+    g.u10_im_pm = avx2_set_im_pm(m.u[5]);
+    g.u11_re    = _mm256_set1_pd(m.u[6]);
+    g.u11_im_pm = avx2_set_im_pm(m.u[7]);
+    return g;
+}
+
+static inline void avx2_butterfly(
+    __m256d a0,
+    __m256d a1,
+    const phase_mat2_avx2_t *g,
+    __m256d *out0,
+    __m256d *out1
+) {
+    __m256d a0_sw = _mm256_permute_pd(a0, 0x5);
+    __m256d a1_sw = _mm256_permute_pd(a1, 0x5);
+
+    __m256d o0 = _mm256_mul_pd(g->u00_re, a0);
+    __m256d o1 = _mm256_mul_pd(g->u10_re, a0);
+    o0 = _mm256_fmadd_pd(g->u00_im_pm, a0_sw, o0);
+    o1 = _mm256_fmadd_pd(g->u10_im_pm, a0_sw, o1);
+    o0 = _mm256_fmadd_pd(g->u01_re, a1, o0);
+    o1 = _mm256_fmadd_pd(g->u11_re, a1, o1);
+    o0 = _mm256_fmadd_pd(g->u01_im_pm, a1_sw, o0);
+    o1 = _mm256_fmadd_pd(g->u11_im_pm, a1_sw, o1);
+
+    *out0 = o0;
+    *out1 = o1;
+}
+
+static inline void avx2_apply_pair_u2(
+    double *restrict blk,
+    size_t len,
+    uint32_t q,
+    const phase_mat2_avx2_t *g0,
+    const phase_mat2_avx2_t *g1
+) {
+    const size_t step = (size_t)1u << q;
+    const size_t step2 = step << 1u;
+    const size_t step3 = step + step2;
+    const size_t stride4 = step << 2u;
+    for (size_t base = 0; base < len; base += stride4) {
+        double *restrict p00 = blk + 2u * base;
+        double *restrict p01 = blk + 2u * (base + step);
+        double *restrict p10 = blk + 2u * (base + step2);
+        double *restrict p11 = blk + 2u * (base + step3);
+        for (size_t off = 0; off < step; off += 2u) {
+            __m256d v00 = _mm256_loadu_pd(p00 + 2u * off);
+            __m256d v01 = _mm256_loadu_pd(p01 + 2u * off);
+            __m256d v10 = _mm256_loadu_pd(p10 + 2u * off);
+            __m256d v11 = _mm256_loadu_pd(p11 + 2u * off);
+
+            avx2_butterfly(v00, v01, g0, &v00, &v01);
+            avx2_butterfly(v10, v11, g0, &v10, &v11);
+            avx2_butterfly(v00, v10, g1, &v00, &v10);
+            avx2_butterfly(v01, v11, g1, &v01, &v11);
+
+            _mm256_storeu_pd(p00 + 2u * off, v00);
+            _mm256_storeu_pd(p01 + 2u * off, v01);
+            _mm256_storeu_pd(p10 + 2u * off, v10);
+            _mm256_storeu_pd(p11 + 2u * off, v11);
+        }
+    }
+}
+
+static inline void avx2_apply_single_u2(
+    double *restrict blk,
+    size_t len,
+    uint32_t q,
+    const phase_mat2_avx2_t *g
+) {
+    const size_t step = (size_t)1u << q;
+    const size_t stride = step << 1u;
+    for (size_t base = 0; base < len; base += stride) {
+        double *restrict p0 = blk + 2u * base;
+        double *restrict p1 = blk + 2u * (base + step);
+        for (size_t off = 0; off < step; off += 2u) {
+            __m256d a0 = _mm256_loadu_pd(p0 + 2u * off);
+            __m256d a1 = _mm256_loadu_pd(p1 + 2u * off);
+            __m256d o0, o1;
+            avx2_butterfly(a0, a1, g, &o0, &o1);
+            _mm256_storeu_pd(p0 + 2u * off, o0);
+            _mm256_storeu_pd(p1 + 2u * off, o1);
+        }
+    }
+}
+#endif
+
 struct phase_qreg_pool {
     double *buf;
     size_t num_slots;
@@ -545,6 +1068,18 @@ static void fused_stage_worker(void *raw, size_t idx) {
         }
     }
 
+#if defined(__x86_64__) && defined(__AVX512F__) && defined(__FMA__)
+    phase_mat2_avx512_t g_avx[PHASE_QUANTUM_MAX_QUBITS];
+    for (uint32_t q = 0; q < nq; ++q) {
+        g_avx[q] = avx512_prep_mat2(u_base[q]);
+    }
+#elif defined(__x86_64__) && defined(__AVX2__) && defined(__FMA__)
+    phase_mat2_avx2_t g_avx[PHASE_QUANTUM_MAX_QUBITS];
+    for (uint32_t q = 0; q < nq; ++q) {
+        g_avx[q] = avx2_prep_mat2(u_base[q]);
+    }
+#endif
+
     for (size_t strip = s0; strip < s1; ++strip) {
         const size_t r0 = strip * T;
         const size_t r_cnt = (r0 + T <= rows) ? T : (rows - r0);
@@ -553,6 +1088,46 @@ static void fused_stage_worker(void *raw, size_t idx) {
             const double *restrict srow = ctx->src + 2u * ((r0 + r) * cols);
             double *restrict lrow = tbuf + 2u * (r * row_stride);
 
+#if defined(__x86_64__) && defined(__AVX512F__) && defined(__FMA__)
+            if (nq >= 3u && cols >= 8u) {
+                avx512_load_apply_q012(srow, lrow, cols, &g_avx[0], &g_avx[1], &g_avx[2]);
+                uint32_t q = 3u;
+                while (q + 3u <= nq) {
+                    avx512_apply_triple_u2(lrow, cols, q, &g_avx[q], &g_avx[q + 1u], &g_avx[q + 2u]);
+                    q += 3u;
+                }
+                while (q + 2u <= nq) {
+                    avx512_apply_pair_u2(lrow, cols, q, &g_avx[q], &g_avx[q + 1u]);
+                    q += 2u;
+                }
+                while (q < nq) {
+                    avx512_apply_single_u2(lrow, cols, q, &g_avx[q]);
+                    q += 1u;
+                }
+            } else {
+                fcma_load_and_apply_q0_u2(srow, lrow, cols, u_base[0]);
+                if (nq > 1u) {
+                    fcma_apply_q1_step2(lrow, cols, u_base[1]);
+                    for (uint32_t q = 2u; q < nq; ++q) {
+                        fcma_apply_u2_block_u2(lrow, cols, q, u_base[q]);
+                    }
+                }
+            }
+#elif defined(__x86_64__) && defined(__AVX2__) && defined(__FMA__)
+            fcma_load_and_apply_q0_u2(srow, lrow, cols, u_base[0]);
+            if (nq > 1u) {
+                fcma_apply_q1_step2(lrow, cols, u_base[1]);
+                uint32_t q = 2u;
+                while (q + 2u <= nq) {
+                    avx2_apply_pair_u2(lrow, cols, q, &g_avx[q], &g_avx[q + 1u]);
+                    q += 2u;
+                }
+                while (q < nq) {
+                    avx2_apply_single_u2(lrow, cols, q, &g_avx[q]);
+                    q += 1u;
+                }
+            }
+#else
             fcma_load_and_apply_q0_u2(srow, lrow, cols, u_base[0]);
             if (nq > 1u) {
                 fcma_apply_q1_step2(lrow, cols, u_base[1]);
@@ -560,10 +1135,41 @@ static void fused_stage_worker(void *raw, size_t idx) {
                     fcma_apply_u2_block_u2(lrow, cols, q, u_base[q]);
                 }
             }
+#endif
         }
 
         if (do_cnots) {
             const int uniform_cross = (!do_cross_x0) || (((size_t)1u << cross_bit) >= T);
+#if defined(__x86_64__) && defined(__AVX512F__) && defined(__FMA__)
+            const int use_nt = (ctx->chunks > 1u && (rows * cols) >= 65536u &&
+                                (((uintptr_t)ctx->dst & 63u) == 0u) &&
+                                (((rows * 16u) & 63u) == 0u) &&
+                                (((r0 * 16u) & 63u) == 0u));
+            if (uniform_cross && (r_cnt == 16u || r_cnt == 32u)) {
+                const size_t cross_flip = do_cross_x0 ? (((r0 >> cross_bit) & 1u) ? 1u : 0u) : 0u;
+                for (size_t c = 0; c < cols; ++c) {
+                    const size_t src_c = (c ^ ((c << 1u) & col_mask)) ^ cross_flip;
+                    const size_t idx2 = 2u * src_c;
+                    double *restrict drow = ctx->dst + 2u * (c * rows + r0);
+                    for (size_t rg = 0; rg < r_cnt; rg += 8u) {
+                        const double *restrict base_r = tbuf + 2u * (rg * row_stride);
+                        avx512_store_8c64(
+                            drow + 2u * rg,
+                            base_r + 2u * (0u * row_stride),
+                            base_r + 2u * (1u * row_stride),
+                            base_r + 2u * (2u * row_stride),
+                            base_r + 2u * (3u * row_stride),
+                            base_r + 2u * (4u * row_stride),
+                            base_r + 2u * (5u * row_stride),
+                            base_r + 2u * (6u * row_stride),
+                            base_r + 2u * (7u * row_stride),
+                            idx2,
+                            use_nt
+                        );
+                    }
+                }
+            } else
+#endif
             if (uniform_cross && r_cnt == 8u) {
                 const size_t cross_flip = do_cross_x0 ? (((r0 >> cross_bit) & 1u) ? 1u : 0u) : 0u;
                 const double *restrict r0p = tbuf + 2u * (0u * row_stride);
@@ -577,6 +1183,9 @@ static void fused_stage_worker(void *raw, size_t idx) {
                 for (size_t c = 0; c < cols; ++c) {
                     const size_t src_c = (c ^ ((c << 1u) & col_mask)) ^ cross_flip;
                     double *restrict drow = ctx->dst + 2u * (c * rows + r0);
+#if defined(__x86_64__) && defined(__AVX512F__) && defined(__FMA__)
+                    avx512_store_8c64(drow, r0p, r1p, r2p, r3p, r4p, r5p, r6p, r7p, 2u * src_c, use_nt);
+#else
                     vst1q_f64(drow + 0,  vld1q_f64(r0p + 2u * src_c));
                     vst1q_f64(drow + 2,  vld1q_f64(r1p + 2u * src_c));
                     vst1q_f64(drow + 4,  vld1q_f64(r2p + 2u * src_c));
@@ -585,6 +1194,7 @@ static void fused_stage_worker(void *raw, size_t idx) {
                     vst1q_f64(drow + 10, vld1q_f64(r5p + 2u * src_c));
                     vst1q_f64(drow + 12, vld1q_f64(r6p + 2u * src_c));
                     vst1q_f64(drow + 14, vld1q_f64(r7p + 2u * src_c));
+#endif
                 }
             } else if (uniform_cross) {
                 const size_t cross_flip = do_cross_x0 ? (((r0 >> cross_bit) & 1u) ? 1u : 0u) : 0u;
@@ -615,6 +1225,12 @@ static void fused_stage_worker(void *raw, size_t idx) {
         }
     }
 
+#if defined(__x86_64__) && defined(__AVX512F__) && defined(__FMA__)
+    if (ctx->chunks > 1u && (rows * cols) >= 65536u) {
+        _mm_sfence();
+    }
+#endif
+
     if (ctx->chunks > 1u) {
         if (slot >= 0) {
             atomic_fetch_or_explicit(&ctx->free_mask, 1ULL << slot, memory_order_release);
@@ -641,7 +1257,7 @@ static void run_fused_stage_and_transpose(
     int use_gcd
 ) {
     const size_t num_strips = (rows + tile_rows - 1u) / tile_rows;
-    size_t chunks = use_gcd ? ((num_strips < 64u) ? num_strips : 64u) : 1u;
+    size_t chunks = use_gcd ? phase_quantum_default_chunks(num_strips) : 1u;
     if (chunks == 0u) chunks = 1u;
 
     uint64_t init_mask = (pool->num_slots >= 64u) ? ~0ULL : ((1ULL << pool->num_slots) - 1ULL);
@@ -704,8 +1320,12 @@ void phase_qreg_v4_fused_perm_pooled(
             const size_t n_hi = (size_t)1u << hi;
             const size_t max_cols = (n_hi > n_lo) ? n_hi : n_lo;
             const size_t row_stride = max_cols + 8u;
+#if defined(__x86_64__) && defined(__AVX512F__) && defined(__FMA__)
+            const size_t tile_rows = (n_lo >= 16u && n_hi >= 16u && max_cols <= 2048u) ? 16u : 8u;
+#else
             const size_t tile_rows = 8u;
-            const size_t need_slots = use_gcd ? 16u : 1u;
+#endif
+            const size_t need_slots = use_gcd ? phase_quantum_default_slots() : 1u;
 
             phase_qreg_pool_t local_pool = { NULL, 0u, 0u };
             phase_qreg_pool_t *pool = external_pool ? external_pool : &local_pool;
@@ -753,8 +1373,12 @@ void phase_qreg_v4_fused_perm_pooled(
         const size_t n_hi = (size_t)1u << hi;
         const size_t max_cols = (n_hi > n_lo) ? n_hi : n_lo;
         const size_t row_stride = max_cols + 8u;
+#if defined(__x86_64__) && defined(__AVX512F__) && defined(__FMA__)
+        const size_t tile_rows = (n_lo >= 16u && n_hi >= 16u && max_cols <= 2048u) ? 16u : 8u;
+#else
         const size_t tile_rows = 8u;
-        const size_t need_slots = use_gcd ? 16u : 1u;
+#endif
+        const size_t need_slots = use_gcd ? phase_quantum_default_slots() : 1u;
 
         phase_qreg_pool_t local_pool = { NULL, 0u, 0u };
         phase_qreg_pool_t *pool = external_pool ? external_pool : &local_pool;
@@ -1482,7 +2106,40 @@ void phase_clifford_h(phase_clifford_t *tab, uint32_t q) {
     uint64_t *restrict za = tab->z[q];
     uint64_t *restrict r = tab->r;
     const size_t words = tab->words;
-    for (size_t w = 0; w < words; ++w) {
+    size_t w = 0u;
+#if defined(__x86_64__) && defined(__AVX512F__)
+    for (; w + 8u <= words; w += 8u) {
+        __m512i xv = _mm512_loadu_si512((const void *)(xa + w));
+        __m512i zv = _mm512_loadu_si512((const void *)(za + w));
+        __m512i rv = _mm512_loadu_si512((const void *)(r + w));
+        rv = _mm512_ternarylogic_epi64(rv, xv, zv, 0x78);
+        _mm512_storeu_si512((void *)(r + w), rv);
+        _mm512_storeu_si512((void *)(xa + w), zv);
+        _mm512_storeu_si512((void *)(za + w), xv);
+    }
+    if (w < words) {
+        __mmask8 k = (__mmask8)((1u << (words - w)) - 1u);
+        __m512i xv = _mm512_maskz_loadu_epi64(k, (const void *)(xa + w));
+        __m512i zv = _mm512_maskz_loadu_epi64(k, (const void *)(za + w));
+        __m512i rv = _mm512_maskz_loadu_epi64(k, (const void *)(r + w));
+        rv = _mm512_ternarylogic_epi64(rv, xv, zv, 0x78);
+        _mm512_mask_storeu_epi64((void *)(r + w), k, rv);
+        _mm512_mask_storeu_epi64((void *)(xa + w), k, zv);
+        _mm512_mask_storeu_epi64((void *)(za + w), k, xv);
+        return;
+    }
+#elif defined(__x86_64__) && defined(__AVX2__)
+    for (; w + 4u <= words; w += 4u) {
+        __m256i xv = _mm256_loadu_si256((const __m256i *)(xa + w));
+        __m256i zv = _mm256_loadu_si256((const __m256i *)(za + w));
+        __m256i rv = _mm256_loadu_si256((const __m256i *)(r + w));
+        rv = _mm256_xor_si256(rv, _mm256_and_si256(xv, zv));
+        _mm256_storeu_si256((__m256i *)(r + w), rv);
+        _mm256_storeu_si256((__m256i *)(xa + w), zv);
+        _mm256_storeu_si256((__m256i *)(za + w), xv);
+    }
+#endif
+    for (; w < words; ++w) {
         uint64_t xv = xa[w];
         uint64_t zv = za[w];
         r[w] ^= xv & zv;
@@ -1497,7 +2154,28 @@ void phase_clifford_s(phase_clifford_t *tab, uint32_t q) {
     uint64_t *restrict za = tab->z[q];
     uint64_t *restrict r = tab->r;
     const size_t words = tab->words;
-    for (size_t w = 0; w < words; ++w) {
+    size_t w = 0u;
+#if defined(__x86_64__) && defined(__AVX512F__)
+    for (; w + 8u <= words; w += 8u) {
+        __m512i xv = _mm512_loadu_si512((const void *)(xa + w));
+        __m512i zv = _mm512_loadu_si512((const void *)(za + w));
+        __m512i rv = _mm512_loadu_si512((const void *)(r + w));
+        rv = _mm512_ternarylogic_epi64(rv, xv, zv, 0x78);
+        _mm512_storeu_si512((void *)(r + w), rv);
+        _mm512_storeu_si512((void *)(za + w), _mm512_xor_si512(zv, xv));
+    }
+    if (w < words) {
+        __mmask8 k = (__mmask8)((1u << (words - w)) - 1u);
+        __m512i xv = _mm512_maskz_loadu_epi64(k, (const void *)(xa + w));
+        __m512i zv = _mm512_maskz_loadu_epi64(k, (const void *)(za + w));
+        __m512i rv = _mm512_maskz_loadu_epi64(k, (const void *)(r + w));
+        rv = _mm512_ternarylogic_epi64(rv, xv, zv, 0x78);
+        _mm512_mask_storeu_epi64((void *)(r + w), k, rv);
+        _mm512_mask_storeu_epi64((void *)(za + w), k, _mm512_xor_si512(zv, xv));
+        return;
+    }
+#endif
+    for (; w < words; ++w) {
         uint64_t xv = xa[w];
         uint64_t zv = za[w];
         r[w] ^= xv & zv;
@@ -1511,7 +2189,28 @@ void phase_clifford_sdg(phase_clifford_t *tab, uint32_t q) {
     uint64_t *restrict za = tab->z[q];
     uint64_t *restrict r = tab->r;
     const size_t words = tab->words;
-    for (size_t w = 0; w < words; ++w) {
+    size_t w = 0u;
+#if defined(__x86_64__) && defined(__AVX512F__)
+    for (; w + 8u <= words; w += 8u) {
+        __m512i xv = _mm512_loadu_si512((const void *)(xa + w));
+        __m512i zv = _mm512_loadu_si512((const void *)(za + w));
+        __m512i rv = _mm512_loadu_si512((const void *)(r + w));
+        rv = _mm512_ternarylogic_epi64(rv, xv, zv, 0xB4);
+        _mm512_storeu_si512((void *)(r + w), rv);
+        _mm512_storeu_si512((void *)(za + w), _mm512_xor_si512(zv, xv));
+    }
+    if (w < words) {
+        __mmask8 k = (__mmask8)((1u << (words - w)) - 1u);
+        __m512i xv = _mm512_maskz_loadu_epi64(k, (const void *)(xa + w));
+        __m512i zv = _mm512_maskz_loadu_epi64(k, (const void *)(za + w));
+        __m512i rv = _mm512_maskz_loadu_epi64(k, (const void *)(r + w));
+        rv = _mm512_ternarylogic_epi64(rv, xv, zv, 0xB4);
+        _mm512_mask_storeu_epi64((void *)(r + w), k, rv);
+        _mm512_mask_storeu_epi64((void *)(za + w), k, _mm512_xor_si512(zv, xv));
+        return;
+    }
+#endif
+    for (; w < words; ++w) {
         uint64_t xv = xa[w];
         uint64_t zv = za[w];
         r[w] ^= xv & ~zv;
@@ -1524,7 +2223,22 @@ void phase_clifford_x(phase_clifford_t *tab, uint32_t q) {
     const uint64_t *restrict za = tab->z[q];
     uint64_t *restrict r = tab->r;
     const size_t words = tab->words;
-    for (size_t w = 0; w < words; ++w) {
+    size_t w = 0u;
+#if defined(__x86_64__) && defined(__AVX512F__)
+    for (; w + 8u <= words; w += 8u) {
+        __m512i zv = _mm512_loadu_si512((const void *)(za + w));
+        __m512i rv = _mm512_loadu_si512((const void *)(r + w));
+        _mm512_storeu_si512((void *)(r + w), _mm512_xor_si512(rv, zv));
+    }
+    if (w < words) {
+        __mmask8 k = (__mmask8)((1u << (words - w)) - 1u);
+        __m512i zv = _mm512_maskz_loadu_epi64(k, (const void *)(za + w));
+        __m512i rv = _mm512_maskz_loadu_epi64(k, (const void *)(r + w));
+        _mm512_mask_storeu_epi64((void *)(r + w), k, _mm512_xor_si512(rv, zv));
+        return;
+    }
+#endif
+    for (; w < words; ++w) {
         r[w] ^= za[w];
     }
 }
@@ -1534,7 +2248,22 @@ void phase_clifford_z(phase_clifford_t *tab, uint32_t q) {
     const uint64_t *restrict xa = tab->x[q];
     uint64_t *restrict r = tab->r;
     const size_t words = tab->words;
-    for (size_t w = 0; w < words; ++w) {
+    size_t w = 0u;
+#if defined(__x86_64__) && defined(__AVX512F__)
+    for (; w + 8u <= words; w += 8u) {
+        __m512i xv = _mm512_loadu_si512((const void *)(xa + w));
+        __m512i rv = _mm512_loadu_si512((const void *)(r + w));
+        _mm512_storeu_si512((void *)(r + w), _mm512_xor_si512(rv, xv));
+    }
+    if (w < words) {
+        __mmask8 k = (__mmask8)((1u << (words - w)) - 1u);
+        __m512i xv = _mm512_maskz_loadu_epi64(k, (const void *)(xa + w));
+        __m512i rv = _mm512_maskz_loadu_epi64(k, (const void *)(r + w));
+        _mm512_mask_storeu_epi64((void *)(r + w), k, _mm512_xor_si512(rv, xv));
+        return;
+    }
+#endif
+    for (; w < words; ++w) {
         r[w] ^= xa[w];
     }
 }
@@ -1545,7 +2274,24 @@ void phase_clifford_y(phase_clifford_t *tab, uint32_t q) {
     const uint64_t *restrict za = tab->z[q];
     uint64_t *restrict r = tab->r;
     const size_t words = tab->words;
-    for (size_t w = 0; w < words; ++w) {
+    size_t w = 0u;
+#if defined(__x86_64__) && defined(__AVX512F__)
+    for (; w + 8u <= words; w += 8u) {
+        __m512i xv = _mm512_loadu_si512((const void *)(xa + w));
+        __m512i zv = _mm512_loadu_si512((const void *)(za + w));
+        __m512i rv = _mm512_loadu_si512((const void *)(r + w));
+        _mm512_storeu_si512((void *)(r + w), _mm512_ternarylogic_epi64(rv, xv, zv, 0x96));
+    }
+    if (w < words) {
+        __mmask8 k = (__mmask8)((1u << (words - w)) - 1u);
+        __m512i xv = _mm512_maskz_loadu_epi64(k, (const void *)(xa + w));
+        __m512i zv = _mm512_maskz_loadu_epi64(k, (const void *)(za + w));
+        __m512i rv = _mm512_maskz_loadu_epi64(k, (const void *)(r + w));
+        _mm512_mask_storeu_epi64((void *)(r + w), k, _mm512_ternarylogic_epi64(rv, xv, zv, 0x96));
+        return;
+    }
+#endif
+    for (; w < words; ++w) {
         r[w] ^= xa[w] ^ za[w];
     }
 }
@@ -1558,7 +2304,51 @@ void phase_clifford_cnot(phase_clifford_t *tab, uint32_t ctrl, uint32_t targ) {
     const uint64_t *restrict zt = tab->z[targ];
     uint64_t *restrict r = tab->r;
     const size_t words = tab->words;
-    for (size_t w = 0; w < words; ++w) {
+    size_t w = 0u;
+#if defined(__x86_64__) && defined(__AVX512F__)
+    for (; w + 8u <= words; w += 8u) {
+        __m512i xcv = _mm512_loadu_si512((const void *)(xc + w));
+        __m512i zcv = _mm512_loadu_si512((const void *)(zc + w));
+        __m512i xtv = _mm512_loadu_si512((const void *)(xt + w));
+        __m512i ztv = _mm512_loadu_si512((const void *)(zt + w));
+        __m512i rv  = _mm512_loadu_si512((const void *)(r + w));
+        /* tmp = xcv & ~(xtv ^ zcv); rv ^= ztv & tmp */
+        __m512i tmp = _mm512_ternarylogic_epi64(xcv, xtv, zcv, 0x90);
+        rv = _mm512_ternarylogic_epi64(rv, ztv, tmp, 0x78);
+        _mm512_storeu_si512((void *)(r + w), rv);
+        _mm512_storeu_si512((void *)(xt + w), _mm512_xor_si512(xtv, xcv));
+        _mm512_storeu_si512((void *)(zc + w), _mm512_xor_si512(zcv, ztv));
+    }
+    if (w < words) {
+        __mmask8 k = (__mmask8)((1u << (words - w)) - 1u);
+        __m512i xcv = _mm512_maskz_loadu_epi64(k, (const void *)(xc + w));
+        __m512i zcv = _mm512_maskz_loadu_epi64(k, (const void *)(zc + w));
+        __m512i xtv = _mm512_maskz_loadu_epi64(k, (const void *)(xt + w));
+        __m512i ztv = _mm512_maskz_loadu_epi64(k, (const void *)(zt + w));
+        __m512i rv  = _mm512_maskz_loadu_epi64(k, (const void *)(r + w));
+        __m512i tmp = _mm512_ternarylogic_epi64(xcv, xtv, zcv, 0x90);
+        rv = _mm512_ternarylogic_epi64(rv, ztv, tmp, 0x78);
+        _mm512_mask_storeu_epi64((void *)(r + w), k, rv);
+        _mm512_mask_storeu_epi64((void *)(xt + w), k, _mm512_xor_si512(xtv, xcv));
+        _mm512_mask_storeu_epi64((void *)(zc + w), k, _mm512_xor_si512(zcv, ztv));
+        return;
+    }
+#elif defined(__x86_64__) && defined(__AVX2__)
+    const __m256i ones = _mm256_set1_epi64x(-1LL);
+    for (; w + 4u <= words; w += 4u) {
+        __m256i xcv = _mm256_loadu_si256((const __m256i *)(xc + w));
+        __m256i zcv = _mm256_loadu_si256((const __m256i *)(zc + w));
+        __m256i xtv = _mm256_loadu_si256((const __m256i *)(xt + w));
+        __m256i ztv = _mm256_loadu_si256((const __m256i *)(zt + w));
+        __m256i rv  = _mm256_loadu_si256((const __m256i *)(r + w));
+        __m256i xnor = _mm256_xor_si256(_mm256_xor_si256(xtv, zcv), ones);
+        rv = _mm256_xor_si256(rv, _mm256_and_si256(_mm256_and_si256(xcv, ztv), xnor));
+        _mm256_storeu_si256((__m256i *)(r + w), rv);
+        _mm256_storeu_si256((__m256i *)(xt + w), _mm256_xor_si256(xtv, xcv));
+        _mm256_storeu_si256((__m256i *)(zc + w), _mm256_xor_si256(zcv, ztv));
+    }
+#endif
+    for (; w < words; ++w) {
         uint64_t xcv = xc[w];
         uint64_t zcv = zc[w];
         uint64_t xtv = xt[w];
@@ -1577,7 +2367,36 @@ void phase_clifford_cz(phase_clifford_t *tab, uint32_t a, uint32_t b) {
     uint64_t * restrict za = tab->z[a];
     uint64_t * restrict zb = tab->z[b];
     uint64_t * restrict r = tab->r;
-    for (size_t w = 0; w < words; ++w) {
+    size_t w = 0u;
+#if defined(__x86_64__) && defined(__AVX512F__)
+    for (; w + 8u <= words; w += 8u) {
+        __m512i xav = _mm512_loadu_si512((const void *)(xa + w));
+        __m512i xbv = _mm512_loadu_si512((const void *)(xb + w));
+        __m512i zav = _mm512_loadu_si512((const void *)(za + w));
+        __m512i zbv = _mm512_loadu_si512((const void *)(zb + w));
+        __m512i rv  = _mm512_loadu_si512((const void *)(r + w));
+        __m512i tmp = _mm512_ternarylogic_epi64(xav, zav, zbv, 0x60);
+        rv = _mm512_ternarylogic_epi64(rv, xbv, tmp, 0x78);
+        _mm512_storeu_si512((void *)(r + w), rv);
+        _mm512_storeu_si512((void *)(za + w), _mm512_xor_si512(zav, xbv));
+        _mm512_storeu_si512((void *)(zb + w), _mm512_xor_si512(zbv, xav));
+    }
+    if (w < words) {
+        __mmask8 k = (__mmask8)((1u << (words - w)) - 1u);
+        __m512i xav = _mm512_maskz_loadu_epi64(k, (const void *)(xa + w));
+        __m512i xbv = _mm512_maskz_loadu_epi64(k, (const void *)(xb + w));
+        __m512i zav = _mm512_maskz_loadu_epi64(k, (const void *)(za + w));
+        __m512i zbv = _mm512_maskz_loadu_epi64(k, (const void *)(zb + w));
+        __m512i rv  = _mm512_maskz_loadu_epi64(k, (const void *)(r + w));
+        __m512i tmp = _mm512_ternarylogic_epi64(xav, zav, zbv, 0x60);
+        rv = _mm512_ternarylogic_epi64(rv, xbv, tmp, 0x78);
+        _mm512_mask_storeu_epi64((void *)(r + w), k, rv);
+        _mm512_mask_storeu_epi64((void *)(za + w), k, _mm512_xor_si512(zav, xbv));
+        _mm512_mask_storeu_epi64((void *)(zb + w), k, _mm512_xor_si512(zbv, xav));
+        return;
+    }
+#endif
+    for (; w < words; ++w) {
         uint64_t xav = xa[w];
         uint64_t xbv = xb[w];
         uint64_t zav = za[w];
@@ -1650,27 +2469,91 @@ static bool cliff_deterministic_z_outcome_bufs(
 
     (void)sx;
     (void)sz;
-    int phase_mod4 = 0;
     const uint64_t * restrict r = tab->r;
+    if (d_count == 1u) {
+        /* Single stabilizer row: cliff_pauli_g(x1, z1, 0, 0) == 0 identically for all q */
+        return cliff_get_bit(r, n + (size_t)destabs[0]);
+    }
+
+    int phase_mod4 = 0;
     for (size_t idx = 0; idx < d_count; ++idx) {
         const size_t s = n + (size_t)destabs[idx];
         if (cliff_get_bit(r, s)) {
             phase_mod4 += 2;
         }
     }
-    for (size_t q = 0; q < n; ++q) {
-        const uint64_t * restrict xq = tab->x[q];
-        const uint64_t * restrict zq = tab->z[q];
-        bool acc_x = false;
-        bool acc_z = false;
+
+    if (d_count == 2u) {
+        const size_t s0 = n + (size_t)destabs[0];
+        const size_t s1 = n + (size_t)destabs[1];
+        const size_t w0 = s0 >> 6u, b0 = s0 & 63u;
+        const size_t w1 = s1 >> 6u, b1 = s1 & 63u;
+        for (size_t q = 0; q < n; ++q) {
+            const uint64_t * restrict xq = tab->x[q];
+            const uint64_t * restrict zq = tab->z[q];
+            bool x0 = ((xq[w0] >> b0) & 1ULL) != 0ULL;
+            bool z0 = ((zq[w0] >> b0) & 1ULL) != 0ULL;
+            if (!x0 && !z0) continue;
+            bool x1 = ((xq[w1] >> b1) & 1ULL) != 0ULL;
+            bool z1 = ((zq[w1] >> b1) & 1ULL) != 0ULL;
+            if (!x1 && !z1) continue;
+            phase_mod4 += cliff_pauli_g(x1, z1, x0, z0);
+        }
+    } else if (tab->words <= 128u) {
+        /* Sparse active-word bitmask: visits non-identity Paulis in exact increasing s order,
+         * skipping 64 stabilizer rows per word whenever (xq[w] | zq[w]) & stab_mask == 0. */
+        size_t active_w[128];
+        uint64_t active_m[128];
+        size_t n_aw = 0u;
         for (size_t idx = 0; idx < d_count; ++idx) {
             const size_t s = n + (size_t)destabs[idx];
-            bool x1 = cliff_get_bit(xq, s);
-            bool z1 = cliff_get_bit(zq, s);
-            if (!x1 && !z1) continue;
-            phase_mod4 += cliff_pauli_g(x1, z1, acc_x, acc_z);
-            acc_x ^= x1;
-            acc_z ^= z1;
+            const size_t w = s >> 6u;
+            const uint64_t bit = 1ULL << (s & 63u);
+            if (n_aw == 0u || active_w[n_aw - 1u] != w) {
+                active_w[n_aw] = w;
+                active_m[n_aw] = bit;
+                ++n_aw;
+            } else {
+                active_m[n_aw - 1u] |= bit;
+            }
+        }
+        for (size_t q = 0; q < n; ++q) {
+            const uint64_t * restrict xq = tab->x[q];
+            const uint64_t * restrict zq = tab->z[q];
+            bool acc_x = false;
+            bool acc_z = false;
+            for (size_t ai = 0; ai < n_aw; ++ai) {
+                const size_t w = active_w[ai];
+                const uint64_t sm = active_m[ai];
+                const uint64_t xm = xq[w] & sm;
+                const uint64_t zm = zq[w] & sm;
+                uint64_t act = xm | zm;
+                while (act != 0ULL) {
+                    const uint64_t lsb = act & (~act + 1ULL);
+                    const bool x1 = (xm & lsb) != 0ULL;
+                    const bool z1 = (zm & lsb) != 0ULL;
+                    phase_mod4 += cliff_pauli_g(x1, z1, acc_x, acc_z);
+                    acc_x ^= x1;
+                    acc_z ^= z1;
+                    act ^= lsb;
+                }
+            }
+        }
+    } else {
+        for (size_t q = 0; q < n; ++q) {
+            const uint64_t * restrict xq = tab->x[q];
+            const uint64_t * restrict zq = tab->z[q];
+            bool acc_x = false;
+            bool acc_z = false;
+            for (size_t idx = 0; idx < d_count; ++idx) {
+                const size_t s = n + (size_t)destabs[idx];
+                bool x1 = cliff_get_bit(xq, s);
+                bool z1 = cliff_get_bit(zq, s);
+                if (!x1 && !z1) continue;
+                phase_mod4 += cliff_pauli_g(x1, z1, acc_x, acc_z);
+                acc_x ^= x1;
+                acc_z ^= z1;
+            }
         }
     }
     int rem = ((phase_mod4 % 4) + 4) % 4;
