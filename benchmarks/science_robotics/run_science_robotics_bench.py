@@ -5,7 +5,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 DIR = os.path.dirname(os.path.abspath(__file__))
 PHASEC = os.path.join(ROOT, "target", "release", "phasec")
 
-BENCHES = ["bench_ecg_fir", "bench_fk_6dof"]
+BENCHES = ["bench_ecg_fir", "bench_fk_6dof", "bench_heat_pde_2d", "bench_dna_kmer", "bench_robotics_mppi_control"]
 
 def run_5(cmd):
     times = []
