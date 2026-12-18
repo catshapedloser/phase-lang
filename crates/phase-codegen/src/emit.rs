@@ -22510,6 +22510,255 @@ impl<'a> FnEmitter<'a> {
         Ok(Some(IrVal { reg: r, ty: res_ty }))
     }
 
+    fn extract_eq_var_const(cond: &Expr) -> Option<(&str, i128)> {
+        if let ExprKind::Binary { op: BinOp::Eq, lhs, rhs } = &cond.kind {
+            match (&lhs.kind, &rhs.kind) {
+                (ExprKind::Path(p), ExprKind::Literal(Literal::Int { value, .. }))
+                    if p.segments.len() == 1 =>
+                {
+                    Some((p.segments[0].as_str(), *value as i128))
+                }
+                (ExprKind::Literal(Literal::Int { value, .. }), ExprKind::Path(p))
+                    if p.segments.len() == 1 =>
+                {
+                    Some((p.segments[0].as_str(), *value as i128))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        }
+    }
+
+    fn try_emit_if_switch(
+        &mut self,
+        root_cond: &Expr,
+        root_then: &Block,
+        root_else: Option<&ElseBranch>,
+        root_hint: Option<&ValType>,
+    ) -> Result<Option<Option<IrVal>>, CodegenError> {
+        let Some((scr_name, first_val)) = Self::extract_eq_var_const(root_cond) else {
+            return Ok(None);
+        };
+        let Some(lv) = self.lookup_var(scr_name) else {
+            return Ok(None);
+        };
+        let scr_ty = lv.ty.clone();
+        let scr_slot = lv.ptr_reg.clone();
+        let (bits, is_signed) = match scr_ty {
+            ValType::Int(b) => (b, true),
+            ValType::UInt(b) => (b, false),
+            _ => return Ok(None),
+        };
+        let fits = |v: i128| -> bool {
+            if is_signed {
+                let max = (1i128 << (bits - 1)) - 1;
+                let min = -(1i128 << (bits - 1));
+                v >= min && v <= max
+            } else {
+                let max = if bits == 64 { u64::MAX as i128 } else { (1i128 << bits) - 1 };
+                v >= 0 && v <= max
+            }
+        };
+        if !fits(first_val) {
+            return Ok(None);
+        }
+
+        let mut cases: Vec<(i128, &Block)> = vec![(first_val, root_then)];
+        let mut seen: HashSet<i128> = HashSet::new();
+        seen.insert(first_val);
+        let mut cur_else = root_else;
+        let default_blk: Option<&Block>;
+        loop {
+            match cur_else {
+                Some(ElseBranch::If(e)) => {
+                    if let ExprKind::If { cond, then_block, else_branch } = &e.kind {
+                        let Some((vn, cv)) = Self::extract_eq_var_const(cond) else {
+                            return Ok(None);
+                        };
+                        if vn != scr_name || !fits(cv) {
+                            return Ok(None);
+                        }
+                        if seen.insert(cv) {
+                            cases.push((cv, then_block));
+                        }
+                        cur_else = else_branch.as_ref();
+                    } else {
+                        return Ok(None);
+                    }
+                }
+                Some(ElseBranch::Block(b)) => {
+                    default_blk = Some(b);
+                    break;
+                }
+                None => {
+                    default_blk = None;
+                    break;
+                }
+            }
+        }
+        if cases.len() < 4 {
+            return Ok(None);
+        }
+
+        let scr_ir = self.mod_emit.tctx.ir_ty(&scr_ty);
+        let scr_reg = self.next_reg("sw_scr");
+        self.emit_line(format!("{scr_reg} = load {scr_ir}, ptr {scr_slot}"));
+
+        let default_bb = self.next_bb("sw_def");
+        let merge_bb = self.next_bb("sw_merge");
+        let case_bbs: Vec<String> = (0..cases.len()).map(|_| self.next_bb("sw_case")).collect();
+
+        let mut sw_line = format!("switch {scr_ir} {scr_reg}, label %{default_bb} [");
+        for ((cv, _), cbb) in cases.iter().zip(case_bbs.iter()) {
+            sw_line.push_str(&format!(" {scr_ir} {cv}, label %{cbb}"));
+        }
+        sw_line.push_str(" ]");
+        self.emit_line(sw_line);
+
+        let before_upper = self.proven_upper_bounds.clone();
+        let before_inb = self.proven_inbounds_slices.clone();
+        let before_p1 = self.proven_plus1_slices.clone();
+        let before_vlt = self.proven_var_lt.clone();
+        let before_vint = self.proven_var_interior.clone();
+        let before_vwin = self.proven_var_window.clone();
+
+        struct ArmOut {
+            end_bb: String,
+            val: Option<IrVal>,
+            br_idx: usize,
+            upper: HashMap<String, HashSet<String>>,
+            inb: HashMap<String, HashSet<String>>,
+            p1: HashMap<String, HashSet<String>>,
+        }
+        let mut live_arms: Vec<ArmOut> = Vec::new();
+        let mut inferred_hint = root_hint.cloned();
+
+        for ((_, blk), cbb) in cases.into_iter().zip(case_bbs.into_iter()) {
+            self.proven_upper_bounds = before_upper.clone();
+            self.proven_inbounds_slices = before_inb.clone();
+            self.proven_plus1_slices = before_p1.clone();
+            self.proven_var_lt = before_vlt.clone();
+            self.proven_var_interior = before_vint.clone();
+            self.proven_var_window = before_vwin.clone();
+            self.start_bb(&cbb);
+            let v = self.emit_block(blk, inferred_hint.as_ref())?;
+            if inferred_hint.is_none() {
+                if let Some(ref iv) = v {
+                    if iv.ty != ValType::Void {
+                        inferred_hint = Some(iv.ty.clone());
+                    }
+                }
+            }
+            if !self.bb_terminated {
+                let br_idx = self.body_lines.len();
+                self.emit_line(format!("br label %{merge_bb}"));
+                live_arms.push(ArmOut {
+                    end_bb: self.cur_bb.clone(),
+                    val: v,
+                    br_idx,
+                    upper: self.proven_upper_bounds.clone(),
+                    inb: self.proven_inbounds_slices.clone(),
+                    p1: self.proven_plus1_slices.clone(),
+                });
+            }
+        }
+
+        // Default arm
+        self.proven_upper_bounds = before_upper.clone();
+        self.proven_inbounds_slices = before_inb.clone();
+        self.proven_plus1_slices = before_p1.clone();
+        self.proven_var_lt = before_vlt;
+        self.proven_var_interior = before_vint;
+        self.proven_var_window = before_vwin;
+        self.start_bb(&default_bb);
+        let def_val = if let Some(db) = default_blk {
+            self.emit_block(db, inferred_hint.as_ref())?
+        } else {
+            Some(IrVal { reg: "0".to_string(), ty: ValType::Void })
+        };
+        if !self.bb_terminated {
+            let br_idx = self.body_lines.len();
+            self.emit_line(format!("br label %{merge_bb}"));
+            live_arms.push(ArmOut {
+                end_bb: self.cur_bb.clone(),
+                val: def_val,
+                br_idx,
+                upper: self.proven_upper_bounds.clone(),
+                inb: self.proven_inbounds_slices.clone(),
+                p1: self.proven_plus1_slices.clone(),
+            });
+        }
+
+        if live_arms.is_empty() {
+            self.bb_terminated = true;
+            return Ok(Some(None));
+        }
+
+        // Intersect proven bounds across all live arms
+        let mut m_upper = live_arms[0].upper.clone();
+        let mut m_inb = live_arms[0].inb.clone();
+        let mut m_p1 = live_arms[0].p1.clone();
+        for arm in &live_arms[1..] {
+            m_upper = Self::intersect_bound_maps(&m_upper, &arm.upper);
+            m_inb = Self::intersect_bound_maps(&m_inb, &arm.inb);
+            m_p1 = Self::intersect_bound_maps(&m_p1, &arm.p1);
+        }
+        self.proven_upper_bounds = m_upper;
+        self.proven_inbounds_slices = m_inb;
+        self.proven_plus1_slices = m_p1;
+
+        self.start_bb(&merge_bb);
+        let all_non_void = live_arms
+            .iter()
+            .all(|a| a.val.as_ref().is_some_and(|v| v.ty != ValType::Void));
+        if !all_non_void {
+            return Ok(Some(Some(IrVal { reg: "0".to_string(), ty: ValType::Void })));
+        }
+
+        let res_ty = root_hint
+            .filter(|h| **h != ValType::Void)
+            .cloned()
+            .unwrap_or_else(|| {
+                live_arms
+                    .iter()
+                    .filter_map(|a| a.val.as_ref().map(|v| &v.ty))
+                    .find(|t| !matches!(t, ValType::Int(64)))
+                    .cloned()
+                    .unwrap_or_else(|| live_arms[0].val.as_ref().unwrap().ty.clone())
+            });
+
+        // Coerce each arm's value right before its branch to merge_bb (in reverse br_idx order so indices stay valid!)
+        let mut arm_regs: Vec<(String, String)> = vec![(String::new(), String::new()); live_arms.len()];
+        for idx in (0..live_arms.len()).rev() {
+            let v = live_arms[idx].val.clone().unwrap();
+            if v.ty == res_ty {
+                arm_regs[idx] = (v.reg, live_arms[idx].end_bb.clone());
+            } else {
+                let save_len = self.body_lines.len();
+                let cv = self.coerce(v, &res_ty);
+                let inserted: Vec<String> = self.body_lines.drain(save_len..).collect();
+                let pos = live_arms[idx].br_idx;
+                for (k, line) in inserted.into_iter().enumerate() {
+                    self.body_lines.insert(pos + k, line);
+                }
+                arm_regs[idx] = (cv.reg, live_arms[idx].end_bb.clone());
+            }
+        }
+
+        if arm_regs.len() == 1 {
+            return Ok(Some(Some(IrVal { reg: arm_regs[0].0.clone(), ty: res_ty })));
+        }
+        let ir = self.mod_emit.tctx.ir_ty(&res_ty);
+        let phi = self.next_reg("sw_phi");
+        let incoming: Vec<String> = arm_regs
+            .into_iter()
+            .map(|(r, bb)| format!("[ {r}, %{bb} ]"))
+            .collect();
+        self.emit_line(format!("{phi} = phi {ir} {}", incoming.join(", ")));
+        Ok(Some(Some(IrVal { reg: phi, ty: res_ty })))
+    }
+
     fn emit_if(
         &mut self,
         root_cond: &Expr,
@@ -22522,6 +22771,9 @@ impl<'a> FnEmitter<'a> {
                 if self.is_pure_select_if(root_cond, root_then, eb, 0) {
                     return self.emit_if_select(root_cond, root_then, eb, root_hint);
                 }
+            }
+            if let Some(sw_res) = self.try_emit_if_switch(root_cond, root_then, root_else, root_hint)? {
+                return Ok(sw_res);
             }
         }
         struct IfFrame<'a> {
