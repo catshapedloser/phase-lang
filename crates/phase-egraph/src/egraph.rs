@@ -10,6 +10,9 @@ pub struct EClass {
     pub id: EClassId,
     pub nodes: Vec<ENode>,
     pub parents: Vec<(EClassId, usize)>,
+    /// Cached transitive effect mask across this class and all reachable children.
+    #[serde(default)]
+    pub effect_mask: EffectMask,
 }
 
 #[derive(Debug, Clone)]
@@ -71,15 +74,18 @@ impl EGraph {
                 id: EClassId(i as u32),
                 nodes,
                 parents: Vec::new(),
+                effect_mask: EffectMask::PURE_MASK,
             }));
         }
-        Self {
+        let mut eg = Self {
             parent,
             classes,
             memo: HashMap::new(),
             pending: Vec::new(),
             mem_epoch: 1,
-        }
+        };
+        eg.recompute_all_effect_masks();
+        eg
     }
 
     pub fn num_classes(&self) -> usize {
@@ -139,36 +145,75 @@ impl EGraph {
             .collect()
     }
 
-    /// Transitive effect mask across `id` and all reachable child e-classes (cycle-safe).
+    /// Transitive effect mask across `id` and all reachable child e-classes (O(1) cached).
+    #[inline]
     pub fn class_effect_mask(&self, id: EClassId) -> EffectMask {
-        let n_slots = self.classes.len();
         let root = self.find(id);
-        if root.as_usize() >= n_slots || self.classes[root.as_usize()].is_none() {
-            return EffectMask::PURE_MASK;
-        }
-        let mut visited = vec![false; n_slots];
-        let mut stack = vec![root];
-        let mut mask = 0u16;
-        while let Some(cid) = stack.pop() {
-            let rc = self.find(cid);
-            let idx = rc.as_usize();
-            if idx >= n_slots || visited[idx] {
-                continue;
+        self.classes
+            .get(root.as_usize())
+            .and_then(|c| c.as_ref())
+            .map_or(EffectMask::PURE_MASK, |cls| cls.effect_mask)
+    }
+
+    fn recompute_all_effect_masks(&mut self) {
+        let n = self.classes.len();
+        for i in 0..n {
+            if let Some(cls) = &mut self.classes[i] {
+                let mut m = 0u16;
+                for node in &cls.nodes {
+                    m |= node.effect_mask.bits();
+                }
+                cls.effect_mask = EffectMask::from_raw(m);
             }
-            visited[idx] = true;
-            if let Some(cls) = &self.classes[idx] {
-                for n in &cls.nodes {
-                    mask |= n.effect_mask.bits();
-                    for &ch in &n.children {
-                        let rch = self.find(ch);
-                        if rch.as_usize() < n_slots && !visited[rch.as_usize()] {
-                            stack.push(rch);
+        }
+        loop {
+            let mut changed = false;
+            for i in 0..n {
+                let Some(cls) = &self.classes[i] else { continue };
+                let cur = cls.effect_mask.bits();
+                let mut next = cur;
+                for node in &cls.nodes {
+                    for &ch in &node.children {
+                        let rc = self.find(ch).as_usize();
+                        if let Some(Some(ccls)) = self.classes.get(rc) {
+                            next |= ccls.effect_mask.bits();
                         }
                     }
                 }
+                if next != cur {
+                    if let Some(cls_mut) = &mut self.classes[i] {
+                        cls_mut.effect_mask = EffectMask::from_raw(next);
+                    }
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
-        EffectMask::from_raw(mask)
+    }
+
+    fn propagate_effect_mask_up(&mut self, start: EClassId, add_bits: u16) {
+        if add_bits == 0 {
+            return;
+        }
+        let mut stack = vec![start];
+        while let Some(cid) = stack.pop() {
+            let root = self.find(cid);
+            let Some(Some(cls)) = self.classes.get_mut(root.as_usize()) else {
+                continue;
+            };
+            let prev = cls.effect_mask.bits();
+            let next = prev | add_bits;
+            if next == prev {
+                continue;
+            }
+            cls.effect_mask = EffectMask::from_raw(next);
+            let parents: Vec<EClassId> = cls.parents.iter().map(|&(p, _)| p).collect();
+            for p in parents {
+                stack.push(p);
+            }
+        }
     }
 
     pub fn add(&mut self, mut node: ENode) -> EClassId {
@@ -202,10 +247,18 @@ impl EGraph {
             }
         }
 
+        let mut mask_bits = node.effect_mask.bits();
+        for &ch in &node.children {
+            let c_root = self.find(ch);
+            if let Some(Some(ch_cls)) = self.classes.get(c_root.as_usize()) {
+                mask_bits |= ch_cls.effect_mask.bits();
+            }
+        }
         self.classes.push(Some(EClass {
             id,
             nodes: vec![node],
             parents: Vec::new(),
+            effect_mask: EffectMask::from_raw(mask_bits),
         }));
         if !non_cse {
             self.memo.insert(key, id);
@@ -250,9 +303,23 @@ impl EGraph {
         self.parent[drop.as_usize()] = keep.0;
         let dropped = self.classes[drop.as_usize()].take();
         if let Some(dcls) = dropped {
+            let mut added_bits = 0u16;
             if let Some(Some(kcls)) = self.classes.get_mut(keep.as_usize()) {
+                let prev = kcls.effect_mask.bits();
+                let merged_bits = prev | dcls.effect_mask.bits();
+                added_bits = merged_bits & !prev;
+                kcls.effect_mask = EffectMask::from_raw(merged_bits);
                 kcls.nodes.extend(dcls.nodes);
                 kcls.parents.extend(dcls.parents);
+            }
+            if added_bits != 0 {
+                let parents: Vec<EClassId> = self.classes[keep.as_usize()]
+                    .as_ref()
+                    .map(|c| c.parents.iter().map(|&(p, _)| p).collect())
+                    .unwrap_or_default();
+                for p in parents {
+                    self.propagate_effect_mask_up(p, added_bits);
+                }
             }
         }
         self.pending.push(keep);

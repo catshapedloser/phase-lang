@@ -27,7 +27,7 @@ fn main() {
         let status = Command::new("clang")
             .arg("-std=c11")
             .arg("-O3")
-            .arg("-mcpu=native")
+            .arg(if cfg!(target_arch = "aarch64") { "-mcpu=native" } else { "-march=native" })
             .arg("-Wall")
             .arg("-Wextra")
             .arg("-Werror")
@@ -56,6 +56,9 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=phase_tensor_rt");
     println!("cargo:rustc-link-lib=m");
+    if cfg!(target_os = "linux") {
+        println!("cargo:rustc-link-lib=pthread");
+    }
 
     // Link clang runtime for SME2 helper symbols (__arm_tpidr2_save / __arm_sme_state)
     if let Ok(out) = Command::new("clang").arg("--print-resource-dir").output() {

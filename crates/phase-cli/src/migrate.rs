@@ -2799,7 +2799,7 @@ fn verify_migrated_equivalence(
             let st = cmd
                 .args([
                     "-O2",
-                    "-mcpu=native",
+                    if cfg!(target_arch = "aarch64") { "-mcpu=native" } else { "-march=native" },
                     src_file.to_str().unwrap(),
                     "-o",
                     bin_file.to_str().unwrap(),

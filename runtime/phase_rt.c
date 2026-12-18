@@ -1,6 +1,14 @@
+#if !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "phase_rt.h"
 
+#ifdef __APPLE__
 #include <dispatch/dispatch.h>
+#else
+#include <pthread.h>
+#include <stdatomic.h>
+#endif
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -878,6 +886,58 @@ size_t phase_par_default_chunks(size_t total, size_t min_items_per_chunk) {
     return target;
 }
 
+#ifdef __APPLE__
+static inline void phase_dispatch_apply(size_t count, void *ctx, void (*fn)(void *, size_t)) {
+    phase_dispatch_apply(count, ctx, fn);
+}
+#else
+typedef struct {
+    size_t count;
+    _Atomic size_t next_idx;
+    void *ctx;
+    void (*fn)(void *, size_t);
+} phase_pthread_pool_t;
+
+static void *phase_pthread_worker(void *raw) {
+    phase_pthread_pool_t *p = (phase_pthread_pool_t *)raw;
+    for (;;) {
+        size_t i = atomic_fetch_add_explicit(&p->next_idx, 1u, memory_order_relaxed);
+        if (i >= p->count) break;
+        p->fn(p->ctx, i);
+    }
+    return NULL;
+}
+
+static void phase_dispatch_apply(size_t count, void *ctx, void (*fn)(void *, size_t)) {
+    if (count == 0u) return;
+    if (count == 1u) { fn(ctx, 0u); return; }
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    size_t nthreads = (ncpu > 1) ? (size_t)ncpu : 1u;
+    if (nthreads > count) nthreads = count;
+    if (nthreads > 64u) nthreads = 64u;
+    if (nthreads <= 1u) {
+        for (size_t i = 0u; i < count; ++i) fn(ctx, i);
+        return;
+    }
+    phase_pthread_pool_t pool;
+    pool.count = count;
+    atomic_init(&pool.next_idx, 0u);
+    pool.ctx = ctx;
+    pool.fn = fn;
+    pthread_t tids[63];
+    size_t spawned = 0u;
+    for (size_t t = 0u; t + 1u < nthreads; ++t) {
+        if (pthread_create(&tids[spawned], NULL, phase_pthread_worker, &pool) == 0) {
+            spawned++;
+        }
+    }
+    phase_pthread_worker(&pool);
+    for (size_t t = 0u; t < spawned; ++t) {
+        pthread_join(tids[t], NULL);
+    }
+}
+#endif
+
 void phase_par_for(size_t count, void *ctx, void (*fn)(void *ctx, size_t idx)) {
     if (count == 0u) {
         return;
@@ -889,8 +949,7 @@ void phase_par_for(size_t count, void *ctx, void (*fn)(void *ctx, size_t idx)) {
         fn(ctx, 0u);
         return;
     }
-    dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
-    dispatch_apply_f(count, q, ctx, fn);
+    phase_dispatch_apply(count, ctx, fn);
 }
 
 typedef struct {
@@ -934,8 +993,7 @@ void phase_par_for_ranges(
     rc.chunks = chunks;
     rc.user_ctx = ctx;
     rc.user_fn = fn;
-    dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
-    dispatch_apply_f(chunks, q, &rc, phase_par_ranges_trampoline);
+    phase_dispatch_apply(chunks, &rc, phase_par_ranges_trampoline);
 }
 
 #define PHASE_PAR_STACK_CHUNKS 64u
@@ -1017,8 +1075,7 @@ double phase_par_reduce_f64(
     rc.chunk_fn = chunk_fn;
     rc.slots = slots;
 
-    dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
-    dispatch_apply_f(chunks, q, &rc, phase_par_reduce_f64_worker);
+    phase_dispatch_apply(chunks, &rc, phase_par_reduce_f64_worker);
 
     double acc = identity;
     for (size_t c = 0u; c < chunks; ++c) {
@@ -1089,8 +1146,7 @@ float phase_par_reduce_f32(
     rc.chunk_fn = chunk_fn;
     rc.slots = slots;
 
-    dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
-    dispatch_apply_f(chunks, q, &rc, phase_par_reduce_f32_worker);
+    phase_dispatch_apply(chunks, &rc, phase_par_reduce_f32_worker);
 
     float acc = identity;
     for (size_t c = 0u; c < chunks; ++c) {
@@ -1161,8 +1217,7 @@ int64_t phase_par_reduce_i64(
     rc.chunk_fn = chunk_fn;
     rc.slots = slots;
 
-    dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
-    dispatch_apply_f(chunks, q, &rc, phase_par_reduce_i64_worker);
+    phase_dispatch_apply(chunks, &rc, phase_par_reduce_i64_worker);
 
     int64_t acc = identity;
     for (size_t c = 0u; c < chunks; ++c) {

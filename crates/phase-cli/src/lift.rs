@@ -2711,7 +2711,7 @@ fn verify_lifted_bit_exact(
             let st = Command::new("clang")
                 .args([
                     "-O2",
-                    "-mcpu=native",
+                    if cfg!(target_arch = "aarch64") { "-mcpu=native" } else { "-march=native" },
                     "-c",
                     orig_input.to_str().unwrap(),
                     "-o",
@@ -2979,7 +2979,7 @@ r#"static uint64_t sm64(uint64_t *st) {
     // Link `runtime/phase_rt.c` so lifted `.ph` functions that emit `@phase_trap` (e.g. div/rem guards) link cleanly!
     let mut link_args: Vec<String> = vec![
         "-O2".to_string(),
-        "-mcpu=native".to_string(),
+        (if cfg!(target_arch = "aarch64") { if cfg!(target_arch = "aarch64") { "-mcpu=native" } else { "-march=native" } } else { "-march=native" }).to_string(),
         drv_c.to_str().unwrap().to_string(),
         orig_obj.to_str().unwrap().to_string(),
         lifted_obj.to_str().unwrap().to_string(),

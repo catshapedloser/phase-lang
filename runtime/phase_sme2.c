@@ -1,3 +1,155 @@
+#if !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+#if !(defined(__APPLE__) && defined(__aarch64__))
+#include "phase_rt.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+int phase_sme2_available(void) { return 0; }
+uint64_t phase_sme2_vl_f32(void) { return 0u; }
+uint64_t phase_sme2_vl_f64(void) { return 0u; }
+size_t phase_sme2_sgemm_scratch_floats(void) { return 0u; }
+size_t phase_sme2_dgemm_scratch_doubles(void) { return 0u; }
+
+void phase_sme2_sgemm_range(
+    const float *A,
+    const float *B,
+    float *C,
+    const float *bias,
+    int apply_relu,
+    size_t M,
+    size_t N,
+    size_t K,
+    size_t m_start,
+    size_t m_end,
+    float *scratch
+) {
+    (void)scratch;
+    if (m_start >= m_end || m_end > M || N == 0u) return;
+    for (size_t i = m_start; i < m_end; ++i) {
+        float *ci = C + i * N;
+        if (bias != NULL) {
+            memcpy(ci, bias, N * sizeof(float));
+        } else {
+            memset(ci, 0, N * sizeof(float));
+        }
+        const float *ai = A + i * K;
+        for (size_t p = 0u; p < K; ++p) {
+            float aip = ai[p];
+            const float *bp = B + p * N;
+            for (size_t j = 0u; j < N; ++j) {
+                ci[j] += aip * bp[j];
+            }
+        }
+        if (apply_relu) {
+            for (size_t j = 0u; j < N; ++j) {
+                if (ci[j] < 0.0f) ci[j] = 0.0f;
+            }
+        }
+    }
+}
+
+typedef struct {
+    const float *A, *B, *bias;
+    float *C;
+    int apply_relu;
+    size_t M, N, K;
+} portable_sgemm_par_t;
+
+static void portable_sgemm_par_worker(void *raw, size_t chunk_id, size_t start, size_t end) {
+    (void)chunk_id;
+    portable_sgemm_par_t *p = (portable_sgemm_par_t *)raw;
+    phase_sme2_sgemm_range(p->A, p->B, p->C, p->bias, p->apply_relu, p->M, p->N, p->K, start, end, NULL);
+}
+
+void phase_sme2_sgemm_bias_relu(
+    const float *A,
+    const float *B,
+    float *C,
+    const float *bias,
+    int apply_relu,
+    size_t M,
+    size_t N,
+    size_t K
+) {
+    if (M == 0u || N == 0u) return;
+    portable_sgemm_par_t ctx = {A, B, bias, C, apply_relu, M, N, K};
+    if (M * N * K >= 65536u && M >= 16u) {
+        phase_par_for_ranges(M, 0u, &ctx, portable_sgemm_par_worker);
+    } else {
+        phase_sme2_sgemm_range(A, B, C, bias, apply_relu, M, N, K, 0u, M, NULL);
+    }
+}
+
+void phase_sme2_sgemm(
+    const float *A,
+    const float *B,
+    float *C,
+    size_t M,
+    size_t N,
+    size_t K
+) {
+    phase_sme2_sgemm_bias_relu(A, B, C, NULL, 0, M, N, K);
+}
+
+void phase_sme2_dgemm_range(
+    const double *A,
+    const double *B,
+    double *C,
+    size_t M,
+    size_t N,
+    size_t K,
+    size_t m_start,
+    size_t m_end,
+    double *scratch
+) {
+    (void)scratch;
+    if (m_start >= m_end || m_end > M || N == 0u) return;
+    for (size_t i = m_start; i < m_end; ++i) {
+        double *ci = C + i * N;
+        memset(ci, 0, N * sizeof(double));
+        const double *ai = A + i * K;
+        for (size_t p = 0u; p < K; ++p) {
+            double aip = ai[p];
+            const double *bp = B + p * N;
+            for (size_t j = 0u; j < N; ++j) {
+                ci[j] += aip * bp[j];
+            }
+        }
+    }
+}
+
+typedef struct {
+    const double *A, *B;
+    double *C;
+    size_t M, N, K;
+} portable_dgemm_par_t;
+
+static void portable_dgemm_par_worker(void *raw, size_t chunk_id, size_t start, size_t end) {
+    (void)chunk_id;
+    portable_dgemm_par_t *p = (portable_dgemm_par_t *)raw;
+    phase_sme2_dgemm_range(p->A, p->B, p->C, p->M, p->N, p->K, start, end, NULL);
+}
+
+void phase_sme2_dgemm(
+    const double *A,
+    const double *B,
+    double *C,
+    size_t M,
+    size_t N,
+    size_t K
+) {
+    if (M == 0u || N == 0u) return;
+    portable_dgemm_par_t ctx = {A, B, C, M, N, K};
+    if (M * N * K >= 65536u && M >= 16u) {
+        phase_par_for_ranges(M, 0u, &ctx, portable_dgemm_par_worker);
+    } else {
+        phase_sme2_dgemm_range(A, B, C, M, N, K, 0u, M, NULL);
+    }
+}
+#else
 #define _DARWIN_C_SOURCE
 #include "phase_rt.h"
 
@@ -1048,3 +1200,5 @@ void phase_sme2_dgemm(
 
     free(packed);
 }
+
+#endif

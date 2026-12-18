@@ -357,14 +357,23 @@ fn optimize_segment_algebraic(mut g: Vec<ZxGate>, preserve_clifford_t: bool) -> 
             changed = true;
         }
 
-        // Pass 2: Commutation-aware pairwise fusion & self-inverse cancellation
+        // Pass 2: Commutation-aware pairwise fusion & self-inverse cancellation (tombstone O(1) delete)
+        let mut slots: Vec<Option<ZxGate>> = g.into_iter().map(Some).collect();
+        let len = slots.len();
         let mut i = 0usize;
-        while i < g.len() {
+        while i < len {
+            if slots[i].is_none() {
+                i += 1;
+                continue;
+            }
             let mut merged = false;
             let mut j = i + 1;
-            while j < g.len() {
-                let gi = &g[i];
-                let gj = &g[j];
+            while j < len {
+                let Some(ref gj) = slots[j] else {
+                    j += 1;
+                    continue;
+                };
+                let gi = slots[i].as_ref().unwrap();
                 let action: Option<Option<ZxGate>> = match (gi, gj) {
                     (ZxGate::Rz(q1, a1), ZxGate::Rz(q2, a2)) if q1 == q2 => {
                         a1.try_add(a2).map(|sum| {
@@ -411,13 +420,8 @@ fn optimize_segment_algebraic(mut g: Vec<ZxGate>, preserve_clifford_t: bool) -> 
                     _ => None,
                 };
                 if let Some(replacement) = action {
-                    g.remove(j);
-                    match replacement {
-                        Some(new_gate) => g[i] = new_gate,
-                        None => {
-                            g.remove(i);
-                        }
-                    }
+                    slots[j] = None;
+                    slots[i] = replacement;
                     changed = true;
                     merged = true;
                     break;
@@ -427,10 +431,11 @@ fn optimize_segment_algebraic(mut g: Vec<ZxGate>, preserve_clifford_t: bool) -> 
                 }
                 j += 1;
             }
-            if !merged {
+            if !merged || slots[i].is_none() {
                 i += 1;
             }
         }
+        g = slots.into_iter().flatten().collect();
 
         // Pass 2b: Pre-Synthesis Z-Phase-Gadget & Control-Rz Diagonal Merge
         // A Z-phase gadget `CNOT(c, t) Rz(t, a) CNOT(c, t) = exp(-i a/2 Z_c Z_t)` is Z-diagonal,

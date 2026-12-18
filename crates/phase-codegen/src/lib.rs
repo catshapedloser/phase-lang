@@ -308,7 +308,7 @@ pub fn compile_to_object(
         let opt = opt_level.min(3);
         cmd.arg(format!("-O{opt}"));
         if target == Target::NativeArm64 && opt >= 2 {
-            cmd.arg("-mcpu=native");
+            cmd.arg(if cfg!(target_arch = "aarch64") { "-mcpu=native" } else { "-march=native" });
         }
     }
 
@@ -489,13 +489,13 @@ fn compile_native_artifact(
             cmd.arg("-mllvm").arg("-asan-globals=0");
         }
         if !is_dylib && (needs_sme2_rt || uses_quantum_rt) {
-            cmd.arg("-mcpu=native");
+            cmd.arg(if cfg!(target_arch = "aarch64") { "-mcpu=native" } else { "-march=native" });
         }
     } else {
         let opt = opts.opt_level.min(3);
         cmd.arg(format!("-O{opt}"));
         if opt >= 2 || (!is_dylib && (needs_sme2_rt || uses_quantum_rt)) {
-            cmd.arg("-mcpu=native");
+            cmd.arg(if cfg!(target_arch = "aarch64") { "-mcpu=native" } else { "-march=native" });
         }
     }
     cmd.arg("-Wno-override-module");
