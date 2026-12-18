@@ -4923,6 +4923,8 @@ impl ModuleEmitter {
             proven_min_slice_lens: HashMap::new(),
             proven_const_u64: HashMap::new(),
             proven_var_const_lt: HashMap::new(),
+            proven_sub_const: HashMap::new(),
+            proven_var_window: HashMap::new(),
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
             proven_var_lt: HashMap::new(),
@@ -5184,6 +5186,8 @@ struct FnEmitter<'a> {
     proven_min_slice_lens: HashMap<String, u64>,
     proven_const_u64: HashMap<String, u64>,
     proven_var_const_lt: HashMap<String, u64>,
+    proven_sub_const: HashMap<String, (String, u64)>,
+    proven_var_window: HashMap<String, (u64, String, u64)>,
     proven_inbounds_slices: HashMap<String, HashSet<String>>,
     proven_plus1_slices: HashMap<String, HashSet<String>>,
     proven_var_lt: HashMap<String, String>,
@@ -6516,6 +6520,10 @@ impl<'a> FnEmitter<'a> {
         self.proven_min_slice_lens.remove(name);
         self.proven_const_u64.remove(name);
         self.proven_var_const_lt.remove(name);
+        self.proven_sub_const.remove(name);
+        self.proven_sub_const.retain(|_, (b, _)| b != name);
+        self.proven_var_window.remove(name);
+        self.proven_var_window.retain(|_, (_, b, _)| b != name);
         self.proven_var_lt.remove(name);
         self.proven_var_lt.retain(|_, upper| upper != name);
         self.proven_mul_vars.remove(name);
@@ -7283,6 +7291,7 @@ impl<'a> FnEmitter<'a> {
         let after_loop_inb = self.proven_inbounds_slices.clone();
         let after_loop_vlt = self.proven_var_lt.clone();
         let after_loop_vint = self.proven_var_interior.clone();
+        let after_loop_vwin = self.proven_var_window.clone();
         let after_loop_3d = self.proven_3d_idx.clone();
         let after_loop_p1 = self.proven_plus1_slices.clone();
 
@@ -7352,6 +7361,16 @@ impl<'a> FnEmitter<'a> {
                             }
                         }
                     }
+                    if let Some((base_b, margin_hi)) = self.proven_sub_const.get(&hp.segments[0]).cloned() {
+                        if !body_mutated.contains(&base_b) {
+                            let min_lo = match &start_expr.kind {
+                                ExprKind::Literal(Literal::Int { value: sv, .. }) => *sv as u64,
+                                _ => 0,
+                            };
+                            self.proven_var_lt.insert(var.to_string(), base_b.clone());
+                            self.proven_var_window.insert(var.to_string(), (min_lo, base_b, margin_hi));
+                        }
+                    }
                 }
             } else if let ExprKind::Binary { op: BinOp::Sub, lhs, rhs } = &end_expr.kind {
                 let start_is_1 = matches!(start_expr.kind, ExprKind::Literal(Literal::Int { value: 1, .. }));
@@ -7362,6 +7381,22 @@ impl<'a> FnEmitter<'a> {
                             let bname = hp.segments[0].clone();
                             self.proven_var_lt.insert(var.to_string(), bname.clone());
                             self.proven_var_interior.insert(var.to_string(), bname);
+                        }
+                    }
+                }
+                if let (ExprKind::Path(hp), ExprKind::Literal(Literal::Int { value: rv, .. })) = (&lhs.kind, &rhs.kind) {
+                    if hp.segments.len() == 1 && !body_mutated.contains(&hp.segments[0]) && *rv > 0 {
+                        let bname = &hp.segments[0];
+                        let k = *rv as u64;
+                        let non_underflow = self.proven_const_u64.get(bname).is_some_and(|&v| v >= k)
+                            || self.proven_min_slice_lens.get(bname).is_some_and(|&v| v >= k);
+                        if non_underflow {
+                            let min_lo = match &start_expr.kind {
+                                ExprKind::Literal(Literal::Int { value: sv, .. }) => *sv as u64,
+                                _ => 0,
+                            };
+                            self.proven_var_lt.insert(var.to_string(), bname.clone());
+                            self.proven_var_window.insert(var.to_string(), (min_lo, bname.clone(), k));
                         }
                     }
                 }
@@ -7529,6 +7564,7 @@ impl<'a> FnEmitter<'a> {
         self.proven_inbounds_slices = after_loop_inb;
         self.proven_var_lt = after_loop_vlt;
         self.proven_var_interior = after_loop_vint;
+        self.proven_var_window = after_loop_vwin;
         self.proven_3d_idx = after_loop_3d;
         self.proven_plus1_slices = after_loop_p1;
         if !qlicm_hoisted.is_empty() {
@@ -8060,6 +8096,7 @@ impl<'a> FnEmitter<'a> {
         let after_loop_p1 = self.proven_plus1_slices.clone();
         let after_loop_vlt = self.proven_var_lt.clone();
         let after_loop_vint = self.proven_var_interior.clone();
+        let after_loop_vwin = self.proven_var_window.clone();
 
         let cond_bb = self.next_bb("while_cond");
         let body_bb = self.next_bb("while_body");
@@ -8117,6 +8154,7 @@ impl<'a> FnEmitter<'a> {
         self.proven_plus1_slices = after_loop_p1;
         self.proven_var_lt = after_loop_vlt;
         self.proven_var_interior = after_loop_vint;
+        self.proven_var_window = after_loop_vwin;
         Ok(())
     }
 
@@ -8262,6 +8300,25 @@ impl<'a> FnEmitter<'a> {
                                 if let Some(m) = mask {
                                     if m < u64::MAX {
                                         self.proven_var_const_lt.insert(sname.clone(), m + 1);
+                                    }
+                                }
+                            }
+                        } else if let ExprKind::Binary { op: BinOp::Sub, lhs, rhs } = &init.kind {
+                            if self
+                                .lookup_var(sname)
+                                .is_some_and(|lv| matches!(lv.ty, ValType::UInt(_)))
+                            {
+                                if let (ExprKind::Path(lp), ExprKind::Literal(Literal::Int { value, .. })) =
+                                    (&lhs.kind, &rhs.kind)
+                                {
+                                    if lp.segments.len() == 1 && *value > 0 {
+                                        let bname = &lp.segments[0];
+                                        let k = *value as u64;
+                                        let non_underflow = self.proven_const_u64.get(bname).is_some_and(|&v| v >= k)
+                                            || self.proven_min_slice_lens.get(bname).is_some_and(|&v| v >= k);
+                                        if non_underflow {
+                                            self.proven_sub_const.insert(sname.clone(), (bname.clone(), k));
+                                        }
                                     }
                                 }
                             }
@@ -9128,6 +9185,49 @@ impl<'a> FnEmitter<'a> {
                                     }
                                 } else {
                                     false
+                                }
+                            }
+                            _ => false,
+                        }
+                    } || {
+                        // Generalized constant-margin 1D sliding-window / FIR stencil BCE:
+                        // sname[i], sname[i - K] (K <= min_lo), sname[i + K] / sname[K + i] (K <= margin_hi)
+                        // where min_lo <= i < base_bound - margin_hi and base_bound <= sname.len
+                        let check_win = |var_name: &str, lo_need: u64, hi_need: u64| -> bool {
+                            if let Some((min_lo, base_b, margin_hi)) = self.proven_var_window.get(var_name) {
+                                if lo_need <= *min_lo && hi_need <= *margin_hi {
+                                    if self.proven_upper_bounds.get(base_b).is_some_and(|set| set.contains(sname)) {
+                                        return true;
+                                    }
+                                    if let (Some(&bv), Some(&ml)) = (self.proven_const_u64.get(base_b), self.proven_min_slice_lens.get(sname)) {
+                                        if bv <= ml {
+                                            return true;
+                                        }
+                                    }
+                                }
+                            }
+                            false
+                        };
+                        match &indices[0].kind {
+                            ExprKind::Path(ip) if ip.segments.len() == 1 => {
+                                check_win(&ip.segments[0], 0, 0)
+                            }
+                            ExprKind::Binary { op: BinOp::Sub, lhs, rhs } => {
+                                if let (ExprKind::Path(ip), ExprKind::Literal(Literal::Int { value, .. })) = (&lhs.kind, &rhs.kind) {
+                                    ip.segments.len() == 1 && check_win(&ip.segments[0], *value as u64, 0)
+                                } else {
+                                    false
+                                }
+                            }
+                            ExprKind::Binary { op: BinOp::Add, lhs, rhs } => {
+                                match (&lhs.kind, &rhs.kind) {
+                                    (ExprKind::Path(ip), ExprKind::Literal(Literal::Int { value, .. })) if ip.segments.len() == 1 => {
+                                        check_win(&ip.segments[0], 0, *value as u64)
+                                    }
+                                    (ExprKind::Literal(Literal::Int { value, .. }), ExprKind::Path(ip)) if ip.segments.len() == 1 => {
+                                        check_win(&ip.segments[0], 0, *value as u64)
+                                    }
+                                    _ => false,
                                 }
                             }
                             _ => false,
@@ -22459,6 +22559,7 @@ impl<'a> FnEmitter<'a> {
             let before_p1 = self.proven_plus1_slices.clone();
             let before_vlt = self.proven_var_lt.clone();
             let before_vint = self.proven_var_interior.clone();
+            let before_vwin = self.proven_var_window.clone();
 
             self.start_bb(&then_bb);
             self.record_proven_upper_bounds_from_cond(cur_cond);
@@ -22478,6 +22579,7 @@ impl<'a> FnEmitter<'a> {
             self.proven_plus1_slices = before_p1;
             self.proven_var_lt = before_vlt;
             self.proven_var_interior = before_vint;
+            self.proven_var_window = before_vwin;
 
             self.start_bb(&else_bb);
             self.record_proven_upper_bounds_from_negated_cond(cur_cond);
@@ -23503,6 +23605,8 @@ impl<'a> FnEmitter<'a> {
                     proven_min_slice_lens: HashMap::new(),
             proven_const_u64: HashMap::new(),
             proven_var_const_lt: HashMap::new(),
+            proven_sub_const: HashMap::new(),
+            proven_var_window: HashMap::new(),
                     proven_inbounds_slices: HashMap::new(),
                     proven_plus1_slices: HashMap::new(),
                     proven_var_lt: HashMap::new(),
@@ -23612,6 +23716,8 @@ impl<'a> FnEmitter<'a> {
             proven_min_slice_lens: HashMap::new(),
             proven_const_u64: HashMap::new(),
             proven_var_const_lt: HashMap::new(),
+            proven_sub_const: HashMap::new(),
+            proven_var_window: HashMap::new(),
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
             proven_var_lt: HashMap::new(),
@@ -26285,6 +26391,8 @@ impl<'a> FnEmitter<'a> {
             proven_min_slice_lens: HashMap::new(),
             proven_const_u64: HashMap::new(),
             proven_var_const_lt: HashMap::new(),
+            proven_sub_const: HashMap::new(),
+            proven_var_window: HashMap::new(),
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
             proven_var_lt: HashMap::new(),
@@ -26491,7 +26599,7 @@ impl<'a> FnEmitter<'a> {
             aff_vars: Vec::new(),
         });
         wfe.bind_var(var.to_string(), user_var_slot, loop_ty.clone(), None);
-        if is_zero_start && matches!(loop_ty, ValType::UInt(_)) {
+        if matches!(loop_ty, ValType::UInt(_)) {
             let mut par_mut = HashSet::new();
             Self::collect_mutated_or_refmut_vars_in_block(body, &mut par_mut);
             // Propagate immutable proven upper bounds & product bounds into parallel worker
@@ -26516,11 +26624,38 @@ impl<'a> FnEmitter<'a> {
                 }
             }
             if !par_mut.contains(var) {
-                if let ExprKind::Range { end: end_e, inclusive: false, .. } = &iter.kind {
-                    if let ExprKind::Path(ep) = &end_e.kind {
-                        if ep.segments.len() == 1 && !par_mut.contains(&ep.segments[0]) {
+                if let ExprKind::Range { start: start_e, end: end_e, inclusive: false } = &iter.kind {
+                    let min_lo = match &start_e.kind {
+                        ExprKind::Literal(Literal::Int { value: sv, .. }) => *sv as u64,
+                        _ => 0,
+                    };
+                    match &end_e.kind {
+                        ExprKind::Path(ep) if ep.segments.len() == 1 && !par_mut.contains(&ep.segments[0]) => {
                             wfe.proven_var_lt.insert(var.to_string(), ep.segments[0].clone());
+                            if let Some((base_b, margin_hi)) = self.proven_sub_const.get(&ep.segments[0]) {
+                                if !par_mut.contains(base_b) {
+                                    wfe.proven_var_lt.insert(var.to_string(), base_b.clone());
+                                    wfe.proven_var_window.insert(var.to_string(), (min_lo, base_b.clone(), *margin_hi));
+                                }
+                            } else if min_lo > 0 {
+                                wfe.proven_var_window.insert(var.to_string(), (min_lo, ep.segments[0].clone(), 0));
+                            }
                         }
+                        ExprKind::Binary { op: BinOp::Sub, lhs, rhs } => {
+                            if let (ExprKind::Path(hp), ExprKind::Literal(Literal::Int { value: rv, .. })) = (&lhs.kind, &rhs.kind) {
+                                if hp.segments.len() == 1 && !par_mut.contains(&hp.segments[0]) && *rv > 0 {
+                                    let bname = &hp.segments[0];
+                                    let k = *rv as u64;
+                                    let non_underflow = self.proven_const_u64.get(bname).is_some_and(|&v| v >= k)
+                                        || self.proven_min_slice_lens.get(bname).is_some_and(|&v| v >= k);
+                                    if non_underflow {
+                                        wfe.proven_var_lt.insert(var.to_string(), bname.clone());
+                                        wfe.proven_var_window.insert(var.to_string(), (min_lo, bname.clone(), k));
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 let entry = wfe.proven_inbounds_slices.entry(var.to_string()).or_default();
@@ -26853,6 +26988,8 @@ impl<'a> FnEmitter<'a> {
             proven_min_slice_lens: HashMap::new(),
             proven_const_u64: HashMap::new(),
             proven_var_const_lt: HashMap::new(),
+            proven_sub_const: HashMap::new(),
+            proven_var_window: HashMap::new(),
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
             proven_var_lt: HashMap::new(),
@@ -26954,6 +27091,8 @@ impl<'a> FnEmitter<'a> {
             proven_min_slice_lens: HashMap::new(),
             proven_const_u64: HashMap::new(),
             proven_var_const_lt: HashMap::new(),
+            proven_sub_const: HashMap::new(),
+            proven_var_window: HashMap::new(),
             proven_inbounds_slices: HashMap::new(),
             proven_plus1_slices: HashMap::new(),
             proven_var_lt: HashMap::new(),
@@ -27119,7 +27258,7 @@ impl<'a> FnEmitter<'a> {
             aff_vars: Vec::new(),
         });
         wfe.bind_var(var.to_string(), user_var_slot, loop_ty.clone(), None);
-        if is_zero_start && matches!(loop_ty, ValType::UInt(_)) {
+        if matches!(loop_ty, ValType::UInt(_)) {
             let mut par_mut = HashSet::new();
             Self::collect_mutated_or_refmut_vars_in_block(body, &mut par_mut);
             // Propagate immutable proven upper bounds & product bounds into parallel worker
@@ -27144,11 +27283,38 @@ impl<'a> FnEmitter<'a> {
                 }
             }
             if !par_mut.contains(var) {
-                if let ExprKind::Range { end: end_e, inclusive: false, .. } = &iter.kind {
-                    if let ExprKind::Path(ep) = &end_e.kind {
-                        if ep.segments.len() == 1 && !par_mut.contains(&ep.segments[0]) {
+                if let ExprKind::Range { start: start_e, end: end_e, inclusive: false } = &iter.kind {
+                    let min_lo = match &start_e.kind {
+                        ExprKind::Literal(Literal::Int { value: sv, .. }) => *sv as u64,
+                        _ => 0,
+                    };
+                    match &end_e.kind {
+                        ExprKind::Path(ep) if ep.segments.len() == 1 && !par_mut.contains(&ep.segments[0]) => {
                             wfe.proven_var_lt.insert(var.to_string(), ep.segments[0].clone());
+                            if let Some((base_b, margin_hi)) = self.proven_sub_const.get(&ep.segments[0]) {
+                                if !par_mut.contains(base_b) {
+                                    wfe.proven_var_lt.insert(var.to_string(), base_b.clone());
+                                    wfe.proven_var_window.insert(var.to_string(), (min_lo, base_b.clone(), *margin_hi));
+                                }
+                            } else if min_lo > 0 {
+                                wfe.proven_var_window.insert(var.to_string(), (min_lo, ep.segments[0].clone(), 0));
+                            }
                         }
+                        ExprKind::Binary { op: BinOp::Sub, lhs, rhs } => {
+                            if let (ExprKind::Path(hp), ExprKind::Literal(Literal::Int { value: rv, .. })) = (&lhs.kind, &rhs.kind) {
+                                if hp.segments.len() == 1 && !par_mut.contains(&hp.segments[0]) && *rv > 0 {
+                                    let bname = &hp.segments[0];
+                                    let k = *rv as u64;
+                                    let non_underflow = self.proven_const_u64.get(bname).is_some_and(|&v| v >= k)
+                                        || self.proven_min_slice_lens.get(bname).is_some_and(|&v| v >= k);
+                                    if non_underflow {
+                                        wfe.proven_var_lt.insert(var.to_string(), bname.clone());
+                                        wfe.proven_var_window.insert(var.to_string(), (min_lo, bname.clone(), k));
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 let entry = wfe.proven_inbounds_slices.entry(var.to_string()).or_default();
