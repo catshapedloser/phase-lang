@@ -901,3 +901,371 @@ pub fn trap_narrow_i8_div_preserved(x: i8, y: i8) -> i8 {
         }
     }
 }
+
+#[test]
+fn test_wave26_const_fold_cmp_bool_and_select_soundness() {
+    let model = HardwareCostModel::m5_pro();
+    let rules = default_sound_rewrites();
+    let i8_ty = ValueType::Int {
+        signed: true,
+        bits: 8,
+    };
+    let u8_ty = ValueType::Int {
+        signed: false,
+        bits: 8,
+    };
+
+    // 1. Signed vs unsigned integer constant comparisons + boolean const folding
+    {
+        let mut eg = EGraph::new();
+        let neg1 = eg.add(ENode::new(
+            PhaseOp::ConstInt {
+                value: -1,
+                signed: true,
+                bits: 8,
+            },
+            vec![],
+            i8_ty,
+        ));
+        let zero_s = eg.add(ENode::new(
+            PhaseOp::ConstInt {
+                value: 0,
+                signed: true,
+                bits: 8,
+            },
+            vec![],
+            i8_ty,
+        ));
+        let max_u = eg.add(ENode::new(
+            PhaseOp::ConstInt {
+                value: 255,
+                signed: false,
+                bits: 8,
+            },
+            vec![],
+            u8_ty,
+        ));
+        let zero_u = eg.add(ENode::new(
+            PhaseOp::ConstInt {
+                value: 0,
+                signed: false,
+                bits: 8,
+            },
+            vec![],
+            u8_ty,
+        ));
+
+        let s_lt = eg.add(ENode::new(PhaseOp::Lt, vec![neg1, zero_s], ValueType::Bool));
+        let u_gt = eg.add(ENode::new(PhaseOp::Gt, vec![max_u, zero_u], ValueType::Bool));
+        let both = eg.add(ENode::new(PhaseOp::And, vec![s_lt, u_gt], ValueType::Bool));
+
+        let stats = saturate(&mut eg, &rules, SaturationConfig::default());
+        assert!(stats.saturated, "const fold must saturate cleanly");
+        let dag = extract_collective_amortized(&eg, both, &model, KernelHints::default()).unwrap();
+        assert_eq!(dag.nodes[dag.root_index].op, PhaseOp::ConstBool(true));
+    }
+
+    // 2. Select folding (true, false, identical branches) and barrier protection
+    {
+        let mut eg = EGraph::new();
+        let ity = ValueType::Int {
+            signed: true,
+            bits: 64,
+        };
+        let x = eg.add(ENode::new(PhaseOp::Var("x".into()), vec![], ity));
+        let y = eg.add(ENode::new(PhaseOp::Var("y".into()), vec![], ity));
+        let cond = eg.add(ENode::new(PhaseOp::Var("cond".into()), vec![], ValueType::Bool));
+        let c_true = eg.add(ENode::new(PhaseOp::ConstBool(true), vec![], ValueType::Bool));
+        let c_false = eg.add(ENode::new(PhaseOp::ConstBool(false), vec![], ValueType::Bool));
+
+        let sel_t = eg.add(ENode::new(PhaseOp::Select, vec![c_true, x, y], ity));
+        let sel_f = eg.add(ENode::new(PhaseOp::Select, vec![c_false, x, y], ity));
+        let sel_same = eg.add(ENode::new(PhaseOp::Select, vec![cond, x, x], ity));
+
+        let barrier = eg.add(
+            ENode::new(
+                PhaseOp::Barrier {
+                    effect_mask: effect::FFI_CALL,
+                    label: "side".into(),
+                },
+                vec![],
+                ity,
+            )
+            .with_effect(EffectMask::FFI_CALL_MASK),
+        );
+        let sel_barrier = eg.add(ENode::new(PhaseOp::Select, vec![c_true, x, barrier], ity));
+
+        let stats = saturate(&mut eg, &rules, SaturationConfig::default());
+        assert!(stats.saturated);
+
+        let dt = extract_collective_amortized(&eg, sel_t, &model, KernelHints::default()).unwrap();
+        assert_eq!(dt.nodes[dt.root_index].op, PhaseOp::Var("x".into()));
+        let df = extract_collective_amortized(&eg, sel_f, &model, KernelHints::default()).unwrap();
+        assert_eq!(df.nodes[df.root_index].op, PhaseOp::Var("y".into()));
+        let ds = extract_collective_amortized(&eg, sel_same, &model, KernelHints::default()).unwrap();
+        assert_eq!(ds.nodes[ds.root_index].op, PhaseOp::Var("x".into()));
+
+        // Select with FFI barrier in discarded branch MUST NOT drop the barrier
+        let db = extract_collective_amortized(&eg, sel_barrier, &model, KernelHints::default()).unwrap();
+        assert_eq!(db.nodes[db.root_index].op, PhaseOp::Select);
+        assert!(db.nodes.iter().any(|n| n.effect_mask.is_barrier()));
+    }
+}
+
+#[test]
+fn test_wave26_algebraic_cancellation_bool_and_reflexive_cmp_soundness() {
+    let model = HardwareCostModel::m5_pro();
+    let rules = default_sound_rewrites();
+    let ity = ValueType::Int {
+        signed: true,
+        bits: 64,
+    };
+
+    // Exhaustive i8 two's complement soundness check for cancellation & (-a)*(-b) == a*b
+    for a in [i8::MIN, -127, -1, 0, 1, 42, i8::MAX] {
+        for b in [i8::MIN, -127, -1, 0, 1, 73, i8::MAX] {
+            assert_eq!(a.wrapping_add(b).wrapping_sub(b), a);
+            assert_eq!(b.wrapping_add(a).wrapping_sub(b), a);
+            assert_eq!(a.wrapping_sub(b).wrapping_add(b), a);
+            assert_eq!(a.wrapping_sub(b).wrapping_sub(a), b.wrapping_neg());
+            assert_eq!(
+                a.wrapping_neg().wrapping_mul(b.wrapping_neg()),
+                a.wrapping_mul(b)
+            );
+        }
+    }
+
+    // 1. Algebraic cancellations & (-a)*(-b) -> a*b
+    {
+        let mut eg = EGraph::new();
+        let x = eg.add(ENode::new(PhaseOp::Var("x".into()), vec![], ity));
+        let y = eg.add(ENode::new(PhaseOp::Var("y".into()), vec![], ity));
+
+        let xpy = eg.add(ENode::new(PhaseOp::Add, vec![x, y], ity));
+        let cancel1 = eg.add(ENode::new(PhaseOp::Sub, vec![xpy, y], ity));
+
+        let xmy = eg.add(ENode::new(PhaseOp::Sub, vec![x, y], ity));
+        let cancel2 = eg.add(ENode::new(PhaseOp::Add, vec![xmy, y], ity));
+        let cancel3 = eg.add(ENode::new(PhaseOp::Sub, vec![xmy, x], ity));
+
+        let nx = eg.add(ENode::new(PhaseOp::Neg, vec![x], ity));
+        let ny = eg.add(ENode::new(PhaseOp::Neg, vec![y], ity));
+        let neg_prod = eg.add(ENode::new(PhaseOp::Mul, vec![nx, ny], ity));
+
+        let stats = saturate(&mut eg, &rules, SaturationConfig::default());
+        assert!(stats.saturated);
+
+        let d1 = extract_collective_amortized(&eg, cancel1, &model, KernelHints::default()).unwrap();
+        assert_eq!(d1.nodes[d1.root_index].op, PhaseOp::Var("x".into()));
+
+        let d2 = extract_collective_amortized(&eg, cancel2, &model, KernelHints::default()).unwrap();
+        assert_eq!(d2.nodes[d2.root_index].op, PhaseOp::Var("x".into()));
+
+        let d3 = extract_collective_amortized(&eg, cancel3, &model, KernelHints::default()).unwrap();
+        assert_eq!(d3.nodes[d3.root_index].op, PhaseOp::Neg);
+        assert_eq!(d3.total_cost, 2); // Neg(1) + Var(y)(1)
+
+        let d4 = extract_collective_amortized(&eg, neg_prod, &model, KernelHints::default()).unwrap();
+        assert_eq!(d4.nodes[d4.root_index].op, PhaseOp::Mul);
+        assert_eq!(d4.total_cost, 5); // Mul(3) + x(1) + y(1) vs 7 with two Negs
+    }
+
+    // 2. Boolean identities & reflexive int comparisons vs strict IEEE-754 float NaN guard
+    {
+        let mut eg = EGraph::new();
+        let b = eg.add(ENode::new(PhaseOp::Var("b".into()), vec![], ValueType::Bool));
+        let nb = eg.add(ENode::new(PhaseOp::Not, vec![b], ValueType::Bool));
+        let x = eg.add(ENode::new(PhaseOp::Var("x".into()), vec![], ity));
+        let f = eg.add(ENode::new(PhaseOp::Var("f".into()), vec![], ValueType::Float(64)));
+
+        let b_and_nb = eg.add(ENode::new(PhaseOp::And, vec![b, nb], ValueType::Bool));
+        let b_or_nb = eg.add(ENode::new(PhaseOp::Or, vec![b, nb], ValueType::Bool));
+        let b_and_b = eg.add(ENode::new(PhaseOp::And, vec![b, b], ValueType::Bool));
+        let x_eq_x = eg.add(ENode::new(PhaseOp::Eq, vec![x, x], ValueType::Bool));
+        let x_lt_x = eg.add(ENode::new(PhaseOp::Lt, vec![x, x], ValueType::Bool));
+        let f_eq_f = eg.add(ENode::new(PhaseOp::Eq, vec![f, f], ValueType::Bool));
+
+        let stats = saturate(&mut eg, &rules, SaturationConfig::default());
+        assert!(stats.saturated);
+
+        assert_eq!(
+            extract_collective_amortized(&eg, b_and_nb, &model, KernelHints::default())
+                .unwrap()
+                .nodes[0]
+                .op,
+            PhaseOp::ConstBool(false)
+        );
+        assert_eq!(
+            extract_collective_amortized(&eg, b_or_nb, &model, KernelHints::default())
+                .unwrap()
+                .nodes[0]
+                .op,
+            PhaseOp::ConstBool(true)
+        );
+        assert_eq!(
+            extract_collective_amortized(&eg, b_and_b, &model, KernelHints::default())
+                .unwrap()
+                .nodes[0]
+                .op,
+            PhaseOp::Var("b".into())
+        );
+        assert_eq!(
+            extract_collective_amortized(&eg, x_eq_x, &model, KernelHints::default())
+                .unwrap()
+                .nodes[0]
+                .op,
+            PhaseOp::ConstBool(true)
+        );
+        assert_eq!(
+            extract_collective_amortized(&eg, x_lt_x, &model, KernelHints::default())
+                .unwrap()
+                .nodes[0]
+                .op,
+            PhaseOp::ConstBool(false)
+        );
+        // Float f == f MUST NOT fold to true (NaN != NaN)
+        let df = extract_collective_amortized(&eg, f_eq_f, &model, KernelHints::default()).unwrap();
+        assert_eq!(df.nodes[df.root_index].op, PhaseOp::Eq);
+    }
+}
+
+#[test]
+fn test_wave26_bittwiddle_coalesce_factor_twos_comp_and_neg_pow2_strength_reduction() {
+    let model = HardwareCostModel::m5_pro();
+    let rules = default_sound_rewrites();
+    let ity = ValueType::Int {
+        signed: true,
+        bits: 64,
+    };
+    let uty = ValueType::Int {
+        signed: false,
+        bits: 64,
+    };
+
+    // Exhaustive i8 check for ~x + 1 == -x, x + ~x == -1, and x * (-2^k) == -(x << k)
+    for x in i8::MIN..=i8::MAX {
+        assert_eq!((!x).wrapping_add(1), x.wrapping_neg());
+        assert_eq!(x.wrapping_add(!x), -1i8);
+        for k in 1u32..8u32 {
+            let neg_pow2 = (1u8 << k).wrapping_neg() as i8;
+            assert_eq!(
+                x.wrapping_mul(neg_pow2),
+                x.wrapping_shl(k).wrapping_neg(),
+                "mismatch for i8 x={x} k={k} neg_pow2={neg_pow2}"
+            );
+        }
+    }
+
+    let mut eg = EGraph::new();
+    let x = eg.add(ENode::new(PhaseOp::Var("x".into()), vec![], ity));
+    let a = eg.add(ENode::new(PhaseOp::Var("a".into()), vec![], uty));
+    let b = eg.add(ENode::new(PhaseOp::Var("b".into()), vec![], uty));
+    let m = eg.add(ENode::new(PhaseOp::Var("m".into()), vec![], uty));
+    let one_i = eg.add(ENode::new(
+        PhaseOp::ConstInt {
+            value: 1,
+            signed: true,
+            bits: 64,
+        },
+        vec![],
+        ity,
+    ));
+    let neg8 = eg.add(ENode::new(
+        PhaseOp::ConstInt {
+            value: -8,
+            signed: true,
+            bits: 64,
+        },
+        vec![],
+        ity,
+    ));
+    let neg3 = eg.add(ENode::new(
+        PhaseOp::ConstInt {
+            value: -3,
+            signed: true,
+            bits: 64,
+        },
+        vec![],
+        ity,
+    ));
+    let mask_ff = eg.add(ENode::new(
+        PhaseOp::ConstInt {
+            value: 0xFF,
+            signed: false,
+            bits: 64,
+        },
+        vec![],
+        uty,
+    ));
+    let mask_0f = eg.add(ENode::new(
+        PhaseOp::ConstInt {
+            value: 0x0F,
+            signed: false,
+            bits: 64,
+        },
+        vec![],
+        uty,
+    ));
+    let zero_u = eg.add(ENode::new(
+        PhaseOp::ConstInt {
+            value: 0,
+            signed: false,
+            bits: 64,
+        },
+        vec![],
+        uty,
+    ));
+
+    // ~x + 1 -> -x
+    let not_x = eg.add(ENode::new(PhaseOp::Not, vec![x], ity));
+    let twos_neg = eg.add(ENode::new(PhaseOp::Add, vec![not_x, one_i], ity));
+    // x + ~x -> -1
+    let x_plus_not_x = eg.add(ENode::new(PhaseOp::Add, vec![x, not_x], ity));
+    // (a & 0xFF) & 0x0F -> a & 0x0F
+    let a_ff = eg.add(ENode::new(PhaseOp::BitAnd, vec![a, mask_ff], uty));
+    let a_ff_0f = eg.add(ENode::new(PhaseOp::BitAnd, vec![a_ff, mask_0f], uty));
+    // (a & m) | (b & m) -> (a | b) & m
+    let am = eg.add(ENode::new(PhaseOp::BitAnd, vec![a, m], uty));
+    let bm = eg.add(ENode::new(PhaseOp::BitAnd, vec![b, m], uty));
+    let bit_fac = eg.add(ENode::new(PhaseOp::BitOr, vec![am, bm], uty));
+    // rotl(a, 0) -> a
+    let rot0 = eg.add(ENode::new(PhaseOp::Rotl, vec![a, zero_u], uty));
+    // x * -8 -> -(x << 3), while x * -3 stays Mul
+    let mul_neg8 = eg.add(ENode::new(PhaseOp::Mul, vec![x, neg8], ity));
+    let mul_neg3 = eg.add(ENode::new(PhaseOp::Mul, vec![x, neg3], ity));
+
+    let stats = saturate(&mut eg, &rules, SaturationConfig::default());
+    assert!(stats.saturated, "all Wave 26 rules must saturate cleanly");
+
+    let d_neg = extract_collective_amortized(&eg, twos_neg, &model, KernelHints::default()).unwrap();
+    assert_eq!(d_neg.nodes[d_neg.root_index].op, PhaseOp::Neg);
+    assert_eq!(d_neg.total_cost, 2);
+
+    let d_all1 = extract_collective_amortized(&eg, x_plus_not_x, &model, KernelHints::default()).unwrap();
+    assert_eq!(
+        d_all1.nodes[d_all1.root_index].op,
+        PhaseOp::ConstInt {
+            value: -1,
+            signed: true,
+            bits: 64
+        }
+    );
+
+    let d_mask = extract_collective_amortized(&eg, a_ff_0f, &model, KernelHints::default()).unwrap();
+    assert_eq!(d_mask.nodes[d_mask.root_index].op, PhaseOp::BitAnd);
+    assert_eq!(d_mask.total_cost, 3); // BitAnd(1) + a(1) + 0x0F(1) vs 5 uncoalesced
+
+    let d_bf = extract_collective_amortized(&eg, bit_fac, &model, KernelHints::default()).unwrap();
+    assert_eq!(d_bf.nodes[d_bf.root_index].op, PhaseOp::BitAnd);
+    assert_eq!(d_bf.total_cost, 5); // BitAnd(1) + BitOr(1) + a(1) + b(1) + m(1) vs 6 unfactored
+
+    let d_rot0 = extract_collective_amortized(&eg, rot0, &model, KernelHints::default()).unwrap();
+    assert_eq!(d_rot0.nodes[d_rot0.root_index].op, PhaseOp::Var("a".into()));
+
+    let d_n8 = extract_collective_amortized(&eg, mul_neg8, &model, KernelHints::default()).unwrap();
+    assert_eq!(d_n8.nodes[d_n8.root_index].op, PhaseOp::Neg);
+    assert!(d_n8.nodes.iter().any(|n| n.op == PhaseOp::Shl));
+
+    let d_n3 = extract_collective_amortized(&eg, mul_neg3, &model, KernelHints::default()).unwrap();
+    assert_eq!(d_n3.nodes[d_n3.root_index].op, PhaseOp::Mul);
+}

@@ -126,27 +126,59 @@ impl<'a> NormalizedEGraph<'a> {
             return Err(ExtractError::MissingRoot(root_id));
         }
 
-        let canonical = eg.canonical_classes();
-        let mut idx_to_class = Vec::with_capacity(canonical.len());
-        let mut class_to_idx = HashMap::with_capacity(canonical.len());
-        for (i, &(cid, _)) in canonical.iter().enumerate() {
-            idx_to_class.push(cid);
-            class_to_idx.insert(cid, i);
+        let total_slots = eg.total_slots();
+        // Collect only e-classes reachable from canon_root (preserving canonical ID order).
+        let mut reachable = vec![false; total_slots];
+        let mut bfs = Vec::with_capacity(64);
+        if (canon_root.as_usize()) < total_slots {
+            reachable[canon_root.as_usize()] = true;
+            bfs.push(canon_root);
+        }
+        while let Some(cid) = bfs.pop() {
+            if let Some(cls) = eg.class(cid) {
+                for enode in &cls.nodes {
+                    for &ch in &enode.children {
+                        let rc = eg.find(ch);
+                        let ridx = rc.as_usize();
+                        if ridx < total_slots && !reachable[ridx] {
+                            reachable[ridx] = true;
+                            bfs.push(rc);
+                        }
+                    }
+                }
+            }
         }
 
-        let &root = class_to_idx
-            .get(&canon_root)
+        let mut class_to_idx = vec![usize::MAX; total_slots];
+        let mut idx_to_class = Vec::with_capacity(64);
+        for (cid, _) in eg.canonical_classes_iter() {
+            if !reachable[cid.as_usize()] {
+                continue;
+            }
+            let i = idx_to_class.len();
+            idx_to_class.push(cid);
+            class_to_idx[cid.as_usize()] = i;
+        }
+
+        let root = class_to_idx
+            .get(canon_root.as_usize())
+            .copied()
+            .filter(|&v| v != usize::MAX)
             .ok_or(ExtractError::MissingRoot(root_id))?;
 
-        let mut classes = Vec::with_capacity(canonical.len());
-        for &(_, cls) in &canonical {
+        let mut classes = Vec::with_capacity(idx_to_class.len());
+        for (cid, cls) in eg.canonical_classes_iter() {
+            if !reachable[cid.as_usize()] {
+                continue;
+            }
             let mut nodes = Vec::with_capacity(cls.nodes.len());
             for (raw_idx, enode) in cls.nodes.iter().enumerate() {
                 let mut ch_indices = Vec::with_capacity(enode.children.len());
                 let mut all_valid = true;
                 for &ch in &enode.children {
                     let c_ch = eg.find(ch);
-                    if let Some(&ch_idx) = class_to_idx.get(&c_ch) {
+                    let ch_idx = class_to_idx.get(c_ch.as_usize()).copied().unwrap_or(usize::MAX);
+                    if ch_idx != usize::MAX {
                         ch_indices.push(ch_idx);
                     } else {
                         all_valid = false;
@@ -185,6 +217,83 @@ impl<'a> NormalizedEGraph<'a> {
             classes,
             root,
         })
+    }
+
+    /// Generational cycle-safe 3-color iterative DFS true DAG cost evaluator.
+    /// Avoids `O(n)` zero-fills on every evaluation by using 2 epoch values (`active = e`, `done = e + 1`).
+    /// Returns `Some((total_cost, done_mark))` if acyclic, or `None` if any reachable cycle exists.
+    #[inline]
+    fn dag_cost_checked_gen(
+        &self,
+        choice: &[usize],
+        mark: &mut [u32],
+        epoch: &mut u32,
+        stack: &mut Vec<(usize, bool)>,
+    ) -> Option<(u64, u32)> {
+        self.dag_cost_checked_gen_bounded(choice, u64::MAX, mark, epoch, stack)
+    }
+
+    /// Bounded generational cycle-safe 3-color iterative DFS true DAG cost evaluator.
+    /// Aborts early and returns `None` as soon as `total >= cost_limit` (since all `op_cost >= 0`).
+    /// Leaves (`children.is_empty()`) are marked `done` immediately without an exit stack frame.
+    #[inline]
+    fn dag_cost_checked_gen_bounded(
+        &self,
+        choice: &[usize],
+        cost_limit: u64,
+        mark: &mut [u32],
+        epoch: &mut u32,
+        stack: &mut Vec<(usize, bool)>,
+    ) -> Option<(u64, u32)> {
+        let active = epoch.wrapping_add(2);
+        if active == 0 || active == u32::MAX {
+            mark.fill(0);
+            *epoch = 1;
+        } else {
+            *epoch = active;
+        }
+        let active = *epoch;
+        let done = active + 1;
+
+        stack.clear();
+        stack.push((self.root, false));
+        let mut total = 0u64;
+
+        while let Some((c, exiting)) = stack.pop() {
+            if exiting {
+                mark[c] = done;
+                continue;
+            }
+            let m = mark[c];
+            if m == done {
+                continue;
+            }
+            if m == active {
+                return None;
+            }
+            let ch_idx = choice[c];
+            let node = self.classes[c].get(ch_idx)?;
+            total = total.saturating_add(node.op_cost);
+            if total >= cost_limit {
+                return None;
+            }
+            if node.children.is_empty() {
+                mark[c] = done;
+                continue;
+            }
+            mark[c] = active;
+            stack.push((c, true));
+            for &ch in &node.children {
+                let cm = mark[ch];
+                if cm == active {
+                    return None;
+                }
+                if cm != done {
+                    stack.push((ch, false));
+                }
+            }
+        }
+        Some((total, done))
     }
 
     /// Cycle-safe 3-color iterative DFS true DAG cost evaluator.
@@ -257,20 +366,26 @@ impl<'a> NormalizedEGraph<'a> {
     ) -> Result<(Vec<usize>, u64, u64), ExtractError> {
         let n = self.classes.len();
         let mut best = tree_choice.to_vec();
-        let mut color = vec![0u8; n];
+        let mut mark = vec![0u32; n];
+        let mut epoch = 0u32;
         let mut stk = Vec::with_capacity(n * 2);
-        let greedy_cost = self
-            .dag_cost_checked(&best, &mut color, &mut stk)
+        let (greedy_cost, mut reach_done) = self
+            .dag_cost_checked_gen(&best, &mut mark, &mut epoch, &mut stk)
             .ok_or_else(|| ExtractError::NoAcyclicExtraction(self.idx_to_class[self.root]))?;
+        let mut reach_mark = mark.clone();
         let mut best_cost = greedy_cost;
 
-        // Candidate 2: Fixed-point acyclic fractional amortized seeding
+        // Candidate 2: Worklist-driven fixed-point acyclic fractional amortized seeding
         let mut amort_cost = vec![f64::INFINITY; n];
         let mut amort_depth = vec![usize::MAX; n];
         let mut amort_choice = best.clone();
+        let mut frontier: Vec<usize> = (0..n).collect();
+        let mut next_frontier: Vec<usize> = Vec::with_capacity(n);
+        let mut in_next = vec![false; n];
         for _round in 0..n {
-            let mut changed = false;
-            for c in 0..n {
+            next_frontier.clear();
+            for &c in &frontier {
+                let mut improved_c = false;
                 for (ni, node) in self.classes[c].iter().enumerate() {
                     let mut valid = true;
                     let mut sc = node.op_cost as f64;
@@ -293,18 +408,32 @@ impl<'a> NormalizedEGraph<'a> {
                         amort_cost[c] = sc;
                         amort_depth[c] = max_d;
                         amort_choice[c] = ni;
-                        changed = true;
+                        improved_c = true;
+                    }
+                }
+                if improved_c {
+                    for &(p, _) in &consumers[c] {
+                        if !in_next[p] {
+                            in_next[p] = true;
+                            next_frontier.push(p);
+                        }
                     }
                 }
             }
-            if !changed {
+            if next_frontier.is_empty() {
                 break;
             }
+            for &p in &next_frontier {
+                in_next[p] = false;
+            }
+            std::mem::swap(&mut frontier, &mut next_frontier);
         }
-        if let Some(ac) = self.dag_cost_checked(&amort_choice, &mut color, &mut stk) {
+        if let Some((ac, adone)) = self.dag_cost_checked_gen(&amort_choice, &mut mark, &mut epoch, &mut stk) {
             if ac < best_cost {
                 best = amort_choice;
                 best_cost = ac;
+                reach_mark.copy_from_slice(&mark);
+                reach_done = adone;
             }
         }
 
@@ -319,38 +448,42 @@ impl<'a> NormalizedEGraph<'a> {
         };
 
         // Cycle-Guarded Collective Basis-Toggle tunneling moves (skipping unreachable classes!)
+        let shared_bases: Vec<usize> = (0..n)
+            .filter(|&s| consumers[s].len() >= 2 && tree_costs[s].is_some())
+            .collect();
         let mut trial = best.clone();
-        let mut reach_color = vec![0u8; n];
         for _pass in 0..4 {
             let mut improved = false;
-            let _ = self.dag_cost_checked(&best, &mut reach_color, &mut stk);
-            for s in 0..n {
-                if consumers[s].len() < 2 {
-                    continue;
-                }
-                // Move 1: Turn shared basis `s` ON for all consumers (only if a reachable consumer changes)
-                if consumers[s]
-                    .iter()
-                    .any(|&(p, ni)| reach_color[p] == 2 && best[p] != ni)
+            for &s in &shared_bases {
+                // Move 1: Turn OFF shared basis `s` ON for all consumers (if s is already reachable,
+                // its marginal cost is 0 and 1-site descent handles individual consumers locally).
+                if reach_mark[s] != reach_done
+                    && consumers[s]
+                        .iter()
+                        .any(|&(p, ni)| reach_mark[p] == reach_done && best[p] != ni)
                 {
                     trial.clone_from(&best);
                     for &(p, ni) in &consumers[s] {
                         trial[p] = ni;
                     }
-                    if let Some(c_on) = self.dag_cost_checked(&trial, &mut color, &mut stk) {
+                    if let Some((c_on, done_on)) =
+                        self.dag_cost_checked_gen_bounded(&trial, best_cost, &mut mark, &mut epoch, &mut stk)
+                    {
                         if c_on < best_cost {
                             best.clone_from(&trial);
                             best_cost = c_on;
-                            reach_color.clone_from(&color);
+                            reach_mark.copy_from_slice(&mark);
+                            reach_done = done_on;
                             improved = true;
                         }
                     }
                 }
 
                 // Move 2: Evict decoy shared basis `s` OFF using bottom-up tree cost ranking
-                if consumers[s]
-                    .iter()
-                    .any(|&(p, ni)| reach_color[p] == 2 && best[p] == ni)
+                if reach_mark[s] == reach_done
+                    && consumers[s]
+                        .iter()
+                        .any(|&(p, ni)| reach_mark[p] == reach_done && best[p] == ni)
                 {
                     trial.clone_from(&best);
                     let mut changed = false;
@@ -370,16 +503,21 @@ impl<'a> NormalizedEGraph<'a> {
                             }
                             if alt_best != ni {
                                 trial[p] = alt_best;
-                                changed = true;
+                                if reach_mark[p] == reach_done {
+                                    changed = true;
+                                }
                             }
                         }
                     }
                     if changed {
-                        if let Some(c_off) = self.dag_cost_checked(&trial, &mut color, &mut stk) {
+                        if let Some((c_off, done_off)) =
+                            self.dag_cost_checked_gen_bounded(&trial, best_cost, &mut mark, &mut epoch, &mut stk)
+                        {
                             if c_off < best_cost {
                                 best.clone_from(&trial);
                                 best_cost = c_off;
-                                reach_color.clone_from(&color);
+                                reach_mark.copy_from_slice(&mark);
+                                reach_done = done_off;
                                 improved = true;
                             }
                         }
@@ -389,7 +527,7 @@ impl<'a> NormalizedEGraph<'a> {
 
             // Polish with cycle-guarded single-site descent on reachable classes only
             for c in (0..n).rev() {
-                if reach_color[c] != 2 {
+                if reach_mark[c] != reach_done {
                     continue;
                 }
                 let k = self.classes[c].len();
@@ -402,12 +540,24 @@ impl<'a> NormalizedEGraph<'a> {
                     if cand == orig {
                         continue;
                     }
+                    let cn = &self.classes[c][cand];
+                    let bn = &self.classes[c][best_local];
+                    if cn.children.contains(&c)
+                        || cn.children.iter().any(|&ch| tree_costs[ch].is_none())
+                        || (cn.op_cost >= bn.op_cost
+                            && bn.children.iter().all(|ch| cn.children.contains(ch)))
+                    {
+                        continue;
+                    }
                     best[c] = cand;
-                    if let Some(cost) = self.dag_cost_checked(&best, &mut color, &mut stk) {
+                    if let Some((cost, done_c)) =
+                        self.dag_cost_checked_gen_bounded(&best, best_cost, &mut mark, &mut epoch, &mut stk)
+                    {
                         if cost < best_cost {
                             best_cost = cost;
                             best_local = cand;
-                            reach_color.clone_from(&color);
+                            reach_mark.copy_from_slice(&mark);
+                            reach_done = done_c;
                             improved = true;
                         }
                     }
@@ -428,8 +578,8 @@ impl<'a> NormalizedEGraph<'a> {
         let mut consumers: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
         for (p, nodes) in self.classes.iter().enumerate() {
             for (ni, node) in nodes.iter().enumerate() {
-                for &ch in &node.children {
-                    if ch != p {
+                for (ci, &ch) in node.children.iter().enumerate() {
+                    if ch != p && !node.children[..ci].contains(&ch) {
                         consumers[ch].push((p, ni));
                     }
                 }
@@ -441,17 +591,29 @@ impl<'a> NormalizedEGraph<'a> {
     /// Fixed-point acyclic bottom-up tree saturation returning `(Option<cost>, depth, choice)`.
     /// Uses `Option<u64>` instead of `u64::MAX` sentinel so `op_cost == u64::MAX` never collides!
     fn bottom_up_acyclic_tree_with_depth(&self) -> (Vec<Option<u64>>, Vec<usize>, Vec<usize>) {
+        let consumers = self.build_consumers();
+        self.bottom_up_acyclic_tree_with_depth_consumers(&consumers)
+    }
+
+    fn bottom_up_acyclic_tree_with_depth_consumers(
+        &self,
+        consumers: &[Vec<(usize, usize)>],
+    ) -> (Vec<Option<u64>>, Vec<usize>, Vec<usize>) {
         let n = self.classes.len();
         let mut cost: Vec<Option<u64>> = vec![None; n];
         let mut depth = vec![usize::MAX; n];
         let mut choice = vec![0usize; n];
+        let mut frontier: Vec<usize> = (0..n).collect();
+        let mut next_frontier: Vec<usize> = Vec::with_capacity(n);
+        let mut in_next = vec![false; n];
 
         for _round in 0..n {
-            let mut changed = false;
-            for c in 0..n {
+            next_frontier.clear();
+            for &c in &frontier {
                 if self.classes[c].is_empty() {
                     continue;
                 }
+                let mut improved_c = false;
                 for (ni, node) in self.classes[c].iter().enumerate() {
                     let mut valid = true;
                     let mut tc = node.op_cost;
@@ -475,13 +637,25 @@ impl<'a> NormalizedEGraph<'a> {
                         cost[c] = Some(tc);
                         depth[c] = max_d;
                         choice[c] = ni;
-                        changed = true;
+                        improved_c = true;
+                    }
+                }
+                if improved_c {
+                    for &(p, _) in &consumers[c] {
+                        if !in_next[p] {
+                            in_next[p] = true;
+                            next_frontier.push(p);
+                        }
                     }
                 }
             }
-            if !changed {
+            if next_frontier.is_empty() {
                 break;
             }
+            for &p in &next_frontier {
+                in_next[p] = false;
+            }
+            std::mem::swap(&mut frontier, &mut next_frontier);
         }
         (cost, depth, choice)
     }
@@ -523,12 +697,13 @@ impl<'a> NormalizedEGraph<'a> {
         if accel_mask.count_ones() >= 2 || (accel_mask != 0 && has_scalar) {
             return true;
         }
-        // Check for 2-hop coupled shared barriers (shared basis consumed by another shared basis)
+        // Check for 2-hop coupled shared barriers (non-trivial shared basis consumed by
+        // another non-trivial shared basis, excluding trivial leaf variables/constants).
         for s in 0..n {
-            if consumers[s].len() >= 2 && tree_costs[s].is_some() {
+            if consumers[s].len() >= 2 && tree_costs[s].is_some_and(|tc| tc >= 8) {
                 if consumers[s]
                     .iter()
-                    .any(|&(p, _)| consumers[p].len() >= 2 && tree_costs[p].is_some())
+                    .any(|&(p, _)| consumers[p].len() >= 2 && tree_costs[p].is_some_and(|tc| tc >= 8))
                 {
                     return true;
                 }
@@ -575,8 +750,9 @@ impl<'a> NormalizedEGraph<'a> {
         let delta_cap: i128 = ((12.0 * cost_scale).min((i64::MAX / 2) as f64)) as i128;
         let two_hop_cap: i128 = ((10.0 * cost_scale).min((i64::MAX / 2) as f64)) as i128;
 
-        let mut color = vec![0u8; n];
-        let mut reach_color = vec![0u8; n];
+        let mut mark = vec![0u32; n];
+        let mut epoch = 0u32;
+        let mut reach_mark = vec![0u32; n];
         let mut stk = Vec::with_capacity(n * 2);
         let mut trial = vec![0usize; n];
 
@@ -608,16 +784,20 @@ impl<'a> NormalizedEGraph<'a> {
         const MAX_POLISH_EVALS_PER_SEED: usize = 16_384;
 
         for (_, mut cur) in seeds {
-            let Some(mut cur_cost) = self.dag_cost_checked(&cur, &mut reach_color, &mut stk) else {
+            let Some((mut cur_cost, init_done)) =
+                self.dag_cost_checked_gen(&cur, &mut mark, &mut epoch, &mut stk)
+            else {
                 continue;
             };
+            reach_mark.copy_from_slice(&mark);
+            let mut reach_done = init_done;
             let mut eval_budget = MAX_POLISH_EVALS_PER_SEED;
 
             // Step 1: Symmetric Discrete-Regime Cluster Jump across [Sme2, Metal4, NeonSoa]
             if has_accel_regimes {
                 let mut best_jump_cost = cur_cost;
                 let mut best_jump_choice: Option<Vec<usize>> = None;
-                let mut best_jump_reach: Option<Vec<u8>> = None;
+                let mut best_jump_reach: Option<(Vec<u32>, u32)> = None;
                 for target_reg in ACCEL_REGIMES {
                     trial.clone_from(&cur);
                     let mut changed_reachable = false;
@@ -641,14 +821,16 @@ impl<'a> NormalizedEGraph<'a> {
                         if let Some(ni) = best_ni {
                             if ni != trial[c] {
                                 trial[c] = ni;
-                                if reach_color[c] == 2 {
+                                if reach_mark[c] == reach_done {
                                     changed_reachable = true;
                                 }
                             }
                         }
                     }
                     if changed_reachable {
-                        if let Some(rc) = self.dag_cost_checked(&trial, &mut color, &mut stk) {
+                        if let Some((rc, rdone)) =
+                            self.dag_cost_checked_gen(&trial, &mut mark, &mut epoch, &mut stk)
+                        {
                             let strictly_better = rc < best_jump_cost
                                 || (rc == best_jump_cost
                                     && best_jump_choice
@@ -657,7 +839,7 @@ impl<'a> NormalizedEGraph<'a> {
                             if strictly_better {
                                 best_jump_cost = rc;
                                 best_jump_choice = Some(trial.clone());
-                                best_jump_reach = Some(color.clone());
+                                best_jump_reach = Some((mark.clone(), rdone));
                             }
                         }
                     }
@@ -665,8 +847,9 @@ impl<'a> NormalizedEGraph<'a> {
                 if let Some(jc) = best_jump_choice {
                     cur = jc;
                     cur_cost = best_jump_cost;
-                    if let Some(jr) = best_jump_reach {
-                        reach_color = jr;
+                    if let Some((jr, jdone)) = best_jump_reach {
+                        reach_mark = jr;
+                        reach_done = jdone;
                     }
                 }
             }
@@ -705,14 +888,13 @@ impl<'a> NormalizedEGraph<'a> {
                         let new_node_cost = self.classes[p][ni].op_cost as i128;
                         let delta_local = new_node_cost - cur_node_cost;
                         if delta_local <= delta_cap {
-                            if reach_color[p] == 2 {
+                            if reach_mark[p] == reach_done {
                                 any_reach_consumer = true;
                             }
                             cand_consumers.push((p, ni, delta_local));
                         }
                     }
                     if cand_consumers.len() >= 2 && any_reach_consumer {
-                        trial.clone_from(&cur);
                         let s_best_ni = self.classes[s]
                             .iter()
                             .enumerate()
@@ -721,67 +903,83 @@ impl<'a> NormalizedEGraph<'a> {
                             .map(|(ni, _)| ni)
                             .unwrap_or(cur[s]);
 
-                        let mut any_diff = s_best_ni != trial[s];
-                        trial[s] = s_best_ni;
-                        for &(p, ni, _) in &cand_consumers {
-                            if trial[p] != ni {
-                                trial[p] = ni;
-                                any_diff = true;
-                            }
-                        }
-                        if any_diff && eval_budget > 0 {
-                            eval_budget -= 1;
-                            if let Some(c_on) = self.dag_cost_checked(&trial, &mut color, &mut stk)
-                            {
-                                if c_on < cur_cost {
-                                    cur.clone_from(&trial);
-                                    cur_cost = c_on;
-                                    reach_color.clone_from(&color);
-                                    improved = true;
-                                }
-                            }
-                        }
-
-                        // 2-Hop Coupled Tunnel
-                        if s_best_ni < self.classes[s].len() {
-                            for &u in &self.classes[s][s_best_ni].children {
-                                if eval_budget == 0 {
-                                    break;
-                                }
-                                if consumers[u].len() >= 2 {
-                                    trial.clone_from(&cur);
-                                    let mut diff2 = s_best_ni != trial[s];
-                                    trial[s] = s_best_ni;
-                                    for &(p, ni, _) in &cand_consumers {
-                                        if trial[p] != ni {
-                                            trial[p] = ni;
-                                            diff2 = true;
-                                        }
+                        // If `s` is already reachable and unchanged, there is no sharing barrier to tunnel through.
+                        let s_needs_tunnel = reach_mark[s] != reach_done || s_best_ni != cur[s];
+                        if s_needs_tunnel {
+                            trial.clone_from(&cur);
+                            let mut any_reach_diff =
+                                reach_mark[s] == reach_done && s_best_ni != trial[s];
+                            trial[s] = s_best_ni;
+                            for &(p, ni, _) in &cand_consumers {
+                                if trial[p] != ni {
+                                    trial[p] = ni;
+                                    if reach_mark[p] == reach_done {
+                                        any_reach_diff = true;
                                     }
-                                    for &(p2, ni2) in &consumers[u] {
-                                        if !self.classes[p2].is_empty()
-                                            && trial[p2] < self.classes[p2].len()
-                                            && !cyc_risk[p2][ni2]
-                                            && trial[p2] != ni2
-                                        {
-                                            let cur_op = self.classes[p2][trial[p2]].op_cost as i128;
-                                            let new_op = self.classes[p2][ni2].op_cost as i128;
-                                            if new_op - cur_op <= two_hop_cap {
-                                                trial[p2] = ni2;
-                                                diff2 = true;
+                                }
+                            }
+                            if any_reach_diff && eval_budget > 0 {
+                                eval_budget -= 1;
+                                if let Some((c_on, done_on)) =
+                                    self.dag_cost_checked_gen_bounded(&trial, cur_cost, &mut mark, &mut epoch, &mut stk)
+                                {
+                                    if c_on < cur_cost {
+                                        cur.clone_from(&trial);
+                                        cur_cost = c_on;
+                                        reach_mark.copy_from_slice(&mark);
+                                        reach_done = done_on;
+                                        improved = true;
+                                    }
+                                }
+                            }
+
+                            // 2-Hop Coupled Tunnel (only when u is also OFF or switching)
+                            if s_best_ni < self.classes[s].len() {
+                                for &u in &self.classes[s][s_best_ni].children {
+                                    if eval_budget == 0 {
+                                        break;
+                                    }
+                                    if consumers[u].len() >= 2 && reach_mark[u] != reach_done {
+                                        trial.clone_from(&cur);
+                                        let mut diff2 =
+                                            reach_mark[s] == reach_done && s_best_ni != trial[s];
+                                        trial[s] = s_best_ni;
+                                        for &(p, ni, _) in &cand_consumers {
+                                            if trial[p] != ni {
+                                                trial[p] = ni;
+                                                if reach_mark[p] == reach_done {
+                                                    diff2 = true;
+                                                }
                                             }
                                         }
-                                    }
-                                    if diff2 && eval_budget > 0 {
+                                        for &(p2, ni2) in &consumers[u] {
+                                            if !self.classes[p2].is_empty()
+                                                && trial[p2] < self.classes[p2].len()
+                                                && !cyc_risk[p2][ni2]
+                                                && trial[p2] != ni2
+                                            {
+                                                let cur_op = self.classes[p2][trial[p2]].op_cost as i128;
+                                                let new_op = self.classes[p2][ni2].op_cost as i128;
+                                                if new_op - cur_op <= two_hop_cap {
+                                                    trial[p2] = ni2;
+                                                    if reach_mark[p2] == reach_done {
+                                                        diff2 = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if diff2 && eval_budget > 0 {
                                         eval_budget -= 1;
-                                        if let Some(c_2hop) =
-                                            self.dag_cost_checked(&trial, &mut color, &mut stk)
+                                        if let Some((c_2hop, done_2hop)) =
+                                            self.dag_cost_checked_gen_bounded(&trial, cur_cost, &mut mark, &mut epoch, &mut stk)
                                         {
                                             if c_2hop < cur_cost {
                                                 cur.clone_from(&trial);
                                                 cur_cost = c_2hop;
-                                                reach_color.clone_from(&color);
+                                                reach_mark.copy_from_slice(&mark);
+                                                reach_done = done_2hop;
                                                 improved = true;
+                                            }
                                             }
                                         }
                                     }
@@ -791,7 +989,7 @@ impl<'a> NormalizedEGraph<'a> {
                     }
 
                     // Move 2: Evict decoy basis `s` OFF (early-exit if `s` is not reachable!)
-                    if reach_color[s] == 2 && eval_budget > 0 {
+                    if reach_mark[s] == reach_done && eval_budget > 0 {
                         trial.clone_from(&cur);
                         let mut changed = false;
                         for &(p, ni) in &consumers[s] {
@@ -810,18 +1008,22 @@ impl<'a> NormalizedEGraph<'a> {
                                 }
                                 if alt_best != ni {
                                     trial[p] = alt_best;
-                                    changed = true;
+                                    if reach_mark[p] == reach_done {
+                                        changed = true;
+                                    }
                                 }
                             }
                         }
                         if changed {
                             eval_budget -= 1;
-                            if let Some(c_off) = self.dag_cost_checked(&trial, &mut color, &mut stk)
+                            if let Some((c_off, done_off)) =
+                                self.dag_cost_checked_gen_bounded(&trial, cur_cost, &mut mark, &mut epoch, &mut stk)
                             {
                                 if c_off < cur_cost {
                                     cur.clone_from(&trial);
                                     cur_cost = c_off;
-                                    reach_color.clone_from(&color);
+                                    reach_mark.copy_from_slice(&mark);
+                                    reach_done = done_off;
                                     improved = true;
                                 }
                             }
@@ -834,7 +1036,7 @@ impl<'a> NormalizedEGraph<'a> {
                     if eval_budget == 0 {
                         break;
                     }
-                    if reach_color[c] != 2 {
+                    if reach_mark[c] != reach_done {
                         continue;
                     }
                     let k = self.classes[c].len();
@@ -847,13 +1049,26 @@ impl<'a> NormalizedEGraph<'a> {
                         if cand == orig || eval_budget == 0 {
                             continue;
                         }
+                        if cyc_risk[c][cand] {
+                            continue;
+                        }
+                        let cn = &self.classes[c][cand];
+                        let bn = &self.classes[c][best_local];
+                        if cn.op_cost >= bn.op_cost
+                            && bn.children.iter().all(|ch| cn.children.contains(ch))
+                        {
+                            continue;
+                        }
                         eval_budget -= 1;
                         cur[c] = cand;
-                        if let Some(cost) = self.dag_cost_checked(&cur, &mut color, &mut stk) {
+                        if let Some((cost, done_c)) =
+                            self.dag_cost_checked_gen_bounded(&cur, cur_cost, &mut mark, &mut epoch, &mut stk)
+                        {
                             if cost < cur_cost {
                                 cur_cost = cost;
                                 best_local = cand;
-                                reach_color.clone_from(&color);
+                                reach_mark.copy_from_slice(&mark);
+                                reach_done = done_c;
                                 improved = true;
                             }
                         }
@@ -889,11 +1104,12 @@ impl<'a> NormalizedEGraph<'a> {
     ) -> Result<(Vec<usize>, u64, u64), ExtractError> {
         let n = self.classes.len();
         let (max_tree_f, cost_scale) = self.compute_cost_scale(tree_costs);
-        let mut color = vec![0u8; n];
+        let mut tnbp_mark = vec![0u32; n];
+        let mut tnbp_epoch = 0u32;
         let mut stk = Vec::with_capacity(n * 2);
         let mut best = tree_choice.to_vec();
-        let greedy_cost = self
-            .dag_cost_checked(&best, &mut color, &mut stk)
+        let (greedy_cost, _) = self
+            .dag_cost_checked_gen(&best, &mut tnbp_mark, &mut tnbp_epoch, &mut stk)
             .ok_or_else(|| ExtractError::NoAcyclicExtraction(self.idx_to_class[self.root]))?;
         let mut best_cost = greedy_cost;
 
@@ -919,6 +1135,11 @@ impl<'a> NormalizedEGraph<'a> {
                     if ch == c || tree_costs[ch].is_none() {
                         risky = true;
                         break;
+                    }
+                    // tree_choice strictly decreases tree_depth at every hop, so ch cannot reach c
+                    // whenever tree_depth[ch] < tree_depth[c].
+                    if tree_depth[ch] <= tree_depth[c] {
+                        continue;
                     }
                     mark_epoch = mark_epoch.wrapping_add(1);
                     if mark_epoch == 0 {
@@ -959,14 +1180,19 @@ impl<'a> NormalizedEGraph<'a> {
             cyc_risk.push(flags);
         }
 
-        let extract_acyclic_from_probs =
+        let mut ext_visited = vec![0u8; n];
+        let mut ext_dfs: Vec<(usize, bool)> = Vec::with_capacity(n * 2);
+        let mut ext_valid_idx: Vec<(usize, f64)> = Vec::with_capacity(16);
+        let mut extract_acyclic_from_probs =
             |probs: &[Vec<f64>], sample_rng: Option<&mut SplitMix64>, out_choice: &mut [usize]| {
                 out_choice.copy_from_slice(tree_choice);
-                let mut visited = vec![0u8; n];
-                let mut dfs: Vec<(usize, bool)> = Vec::with_capacity(n * 2);
-                dfs.push((self.root, false));
+                ext_visited.fill(0);
+                ext_dfs.clear();
+                ext_dfs.push((self.root, false));
                 let mut rng_opt = sample_rng;
-                let mut valid_idx: Vec<(usize, f64)> = Vec::new();
+                let visited = &mut ext_visited;
+                let dfs = &mut ext_dfs;
+                let valid_idx = &mut ext_valid_idx;
 
                 while let Some((c, exiting)) = dfs.pop() {
                     if exiting {
@@ -998,7 +1224,7 @@ impl<'a> NormalizedEGraph<'a> {
                     } else if let Some(ref mut rng) = rng_opt {
                         let mut u = rng.next_f64() * weight_sum;
                         let mut pick = valid_idx[0].0;
-                        for &(ni, w) in &valid_idx {
+                        for &(ni, w) in valid_idx.iter() {
                             u -= w;
                             if u <= 0.0 {
                                 pick = ni;
@@ -1202,7 +1428,7 @@ impl<'a> NormalizedEGraph<'a> {
             let mut sweep_best_ch = Vec::new();
 
             extract_acyclic_from_probs(&probs, None, &mut cand_choice);
-            if let Some(c_map) = self.dag_cost_checked(&cand_choice, &mut color, &mut stk) {
+            if let Some((c_map, _)) = self.dag_cost_checked_gen(&cand_choice, &mut tnbp_mark, &mut tnbp_epoch, &mut stk) {
                 let better_sweep = match sweep_best_c {
                     None => true,
                     Some(sc) => {
@@ -1222,7 +1448,7 @@ impl<'a> NormalizedEGraph<'a> {
             }
             for _s in 0..3 {
                 extract_acyclic_from_probs(&probs, Some(&mut sweep_rng), &mut cand_choice);
-                if let Some(c_smp) = self.dag_cost_checked(&cand_choice, &mut color, &mut stk) {
+                if let Some((c_smp, _)) = self.dag_cost_checked_gen(&cand_choice, &mut tnbp_mark, &mut tnbp_epoch, &mut stk) {
                     let better_sweep = match sweep_best_c {
                         None => true,
                         Some(sc) => {
@@ -1292,7 +1518,7 @@ impl<'a> NormalizedEGraph<'a> {
     /// `min(R3, Real-ScalarCond)`.
     fn extract_collective_amortized(&self) -> Result<(Vec<usize>, u64, u64), ExtractError> {
         let consumers = self.build_consumers();
-        let (tree_costs, tree_depth, tree_choice) = self.bottom_up_acyclic_tree_with_depth();
+        let (tree_costs, tree_depth, tree_choice) = self.bottom_up_acyclic_tree_with_depth_consumers(&consumers);
         let (r3_choice, r3_cost, greedy_cost) =
             self.extract_r3_collective_inner(&consumers, &tree_costs, &tree_choice)?;
 
@@ -1452,7 +1678,7 @@ pub fn extract_r3_collective_only(
 ) -> Result<ExtractedDag, ExtractError> {
     let norm = NormalizedEGraph::build(eg, root, cost_model, hints)?;
     let consumers = norm.build_consumers();
-    let (tree_costs, _, tree_choice) = norm.bottom_up_acyclic_tree_with_depth();
+    let (tree_costs, _, tree_choice) = norm.bottom_up_acyclic_tree_with_depth_consumers(&consumers);
     let (choice, best_cost, greedy_cost) =
         norm.extract_r3_collective_inner(&consumers, &tree_costs, &tree_choice)?;
     norm.materialize_dag(&choice, best_cost, greedy_cost)
@@ -1471,7 +1697,7 @@ pub fn extract_real_tnbp(
 ) -> Result<ExtractedDag, ExtractError> {
     let norm = NormalizedEGraph::build(eg, root, cost_model, hints)?;
     let consumers = norm.build_consumers();
-    let (tree_costs, tree_depth, tree_choice) = norm.bottom_up_acyclic_tree_with_depth();
+    let (tree_costs, tree_depth, tree_choice) = norm.bottom_up_acyclic_tree_with_depth_consumers(&consumers);
     let (choice, best_cost, greedy_cost) = norm.extract_real_tnbp_inner(
         &consumers,
         &tree_costs,

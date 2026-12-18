@@ -161,6 +161,104 @@ fn find_bool_const(eg: &EGraph, cid: EClassId) -> Option<bool> {
     None
 }
 
+#[inline]
+fn class_has_int_const_val(eg: &EGraph, cid: EClassId, target: i128, signed: bool, bits: u16) -> bool {
+    let Some(cls) = eg.class(cid) else {
+        return false;
+    };
+    cls.nodes.iter().any(|n| {
+        matches!(
+            n.op,
+            PhaseOp::ConstInt { value, signed: s, bits: b }
+                if value == target && s == signed && b == bits
+        )
+    })
+}
+
+#[inline]
+fn class_has_bool_const_val(eg: &EGraph, cid: EClassId, target: bool) -> bool {
+    let Some(cls) = eg.class(cid) else {
+        return false;
+    };
+    cls.nodes.iter().any(|n| matches!(n.op, PhaseOp::ConstBool(b) if b == target))
+}
+
+#[inline]
+fn class_has_float_const_zero(eg: &EGraph, cid: EClassId, width: u16) -> bool {
+    let target_bits = crate::ir::encode_const_float_bits(0.0, width);
+    let Some(cls) = eg.class(cid) else {
+        return false;
+    };
+    cls.nodes.iter().any(|n| {
+        matches!(
+            n.op,
+            PhaseOp::ConstFloat { bits, width: w } if bits == target_bits && w == width
+        )
+    })
+}
+
+#[inline]
+fn class_is_int_or_bool(eg: &EGraph, cid: EClassId) -> bool {
+    let Some(cls) = eg.class(cid) else {
+        return false;
+    };
+    cls.nodes
+        .iter()
+        .any(|n| matches!(n.ty, ValueType::Int { .. } | ValueType::Bool))
+}
+
+#[inline]
+fn class_has_op_2(
+    eg: &EGraph,
+    cls: &crate::egraph::EClass,
+    op: &PhaseOp,
+    a: EClassId,
+    b: EClassId,
+) -> bool {
+    let fa = eg.find(a);
+    let fb = eg.find(b);
+    cls.nodes.iter().any(|n| {
+        n.op == *op
+            && n.children.len() == 2
+            && eg.find(n.children[0]) == fa
+            && eg.find(n.children[1]) == fb
+    })
+}
+
+#[inline]
+fn class_has_op_3(
+    eg: &EGraph,
+    cls: &crate::egraph::EClass,
+    op: &PhaseOp,
+    a: EClassId,
+    b: EClassId,
+    c: EClassId,
+) -> bool {
+    let fa = eg.find(a);
+    let fb = eg.find(b);
+    let fc = eg.find(c);
+    cls.nodes.iter().any(|n| {
+        n.op == *op
+            && n.children.len() == 3
+            && eg.find(n.children[0]) == fa
+            && eg.find(n.children[1]) == fb
+            && eg.find(n.children[2]) == fc
+    })
+}
+
+#[inline]
+fn class_has_op_first_child(
+    eg: &EGraph,
+    cls: &crate::egraph::EClass,
+    op: &PhaseOp,
+    a: EClassId,
+) -> bool {
+    let fa = eg.find(a);
+    cls.nodes
+        .iter()
+        .any(|n| n.op == *op && !n.children.is_empty() && eg.find(n.children[0]) == fa)
+}
+
 /// Exact width-aware wrapping integer & boolean constant folding.
 /// Never folds potentially trapping divisions (`rhs == 0`, signed `MIN / -1`) or
 /// out-of-range shifts (`rhs < 0 || rhs >= bits`).
@@ -172,26 +270,83 @@ impl RewriteRule for IntConstFold {
     }
 
     fn apply(&self, eg: &mut EGraph) -> Vec<RewriteRecord> {
-        let mut int_folds: Vec<(EClassId, i128, bool, u16, Option<NodeId>, String)> = Vec::new();
-        let mut bool_folds: Vec<(EClassId, bool, Option<NodeId>, String)> = Vec::new();
+        let mut int_folds: Vec<(EClassId, i128, bool, u16, Option<NodeId>, &'static str)> = Vec::new();
+        let mut bool_folds: Vec<(EClassId, bool, Option<NodeId>, &'static str)> = Vec::new();
+        let mut select_merges: Vec<(EClassId, EClassId, Option<NodeId>, &'static str)> = Vec::new();
 
-        for (cid, cls) in eg.canonical_classes() {
+        for (cid, cls) in eg.canonical_classes_iter() {
             if !class_is_reorderable_pure(eg, cid) {
                 continue;
             }
-            if find_int_const(eg, cid).is_some() || find_bool_const(eg, cid).is_some() {
-                continue;
-            }
+            let has_const = find_int_const(eg, cid).is_some() || find_bool_const(eg, cid).is_some();
             for node in &cls.nodes {
                 if !node.effect_mask.is_reorderable_pure() {
                     continue;
                 }
-                if node.ty == ValueType::Bool {
-                    if let (PhaseOp::Not, &[a]) = (&node.op, node.children.as_slice()) {
-                        if let Some(bv) = find_bool_const(eg, a) {
-                            bool_folds.push((cid, !bv, node.hir_node, "const_fold: !bool".into()));
+                if let (PhaseOp::Select, &[cond, t_br, f_br]) = (&node.op, node.children.as_slice()) {
+                    let ft = eg.find(t_br);
+                    let ff = eg.find(f_br);
+                    if ft == ff && ft != cid && class_is_reorderable_pure(eg, cond) {
+                        select_merges.push((cid, t_br, node.hir_node, "select(c, x, x) -> x"));
+                        break;
+                    }
+                    if let Some(cv) = find_bool_const(eg, cond) {
+                        if cv && ft != cid && class_is_reorderable_pure(eg, f_br) {
+                            select_merges.push((cid, t_br, node.hir_node, "select(true, t, f) -> t"));
+                            break;
+                        } else if !cv && ff != cid && class_is_reorderable_pure(eg, t_br) {
+                            select_merges.push((cid, f_br, node.hir_node, "select(false, t, f) -> f"));
                             break;
                         }
+                    }
+                }
+                if has_const {
+                    continue;
+                }
+                if node.ty == ValueType::Bool {
+                    let b_folded: Option<(bool, &'static str)> = match (&node.op, node.children.as_slice()) {
+                        (PhaseOp::Not, &[a]) => find_bool_const(eg, a).map(|bv| (!bv, "const_fold: !bool")),
+                        (PhaseOp::And, &[a, b]) => match (find_bool_const(eg, a), find_bool_const(eg, b)) {
+                            (Some(lv), Some(rv)) => Some((lv && rv, "const_fold: b1 && b2")),
+                            _ => None,
+                        },
+                        (PhaseOp::Or, &[a, b]) => match (find_bool_const(eg, a), find_bool_const(eg, b)) {
+                            (Some(lv), Some(rv)) => Some((lv || rv, "const_fold: b1 || b2")),
+                            _ => None,
+                        },
+                        (PhaseOp::Eq | PhaseOp::Neq | PhaseOp::Lt | PhaseOp::Le | PhaseOp::Gt | PhaseOp::Ge, &[a, b]) => {
+                            if let (Some(lv), Some(rv)) = (find_bool_const(eg, a), find_bool_const(eg, b)) {
+                                match node.op {
+                                    PhaseOp::Eq => Some((lv == rv, "const_fold: b1 == b2")),
+                                    PhaseOp::Neq => Some((lv != rv, "const_fold: b1 != b2")),
+                                    _ => None,
+                                }
+                            } else if let (Some((lv, ls, lb)), Some((rv, rs, rb))) = (find_int_const(eg, a), find_int_const(eg, b)) {
+                                if ls == rs && lb == rb && lb > 0 && lb <= 64 {
+                                    let wl = wrap_int_width(lv, ls, lb);
+                                    let wr = wrap_int_width(rv, rs, rb);
+                                    let res = match node.op {
+                                        PhaseOp::Eq => (wl == wr, "const_fold: c1 == c2"),
+                                        PhaseOp::Neq => (wl != wr, "const_fold: c1 != c2"),
+                                        PhaseOp::Lt => (wl < wr, "const_fold: c1 < c2"),
+                                        PhaseOp::Le => (wl <= wr, "const_fold: c1 <= c2"),
+                                        PhaseOp::Gt => (wl > wr, "const_fold: c1 > c2"),
+                                        PhaseOp::Ge => (wl >= wr, "const_fold: c1 >= c2"),
+                                        _ => unreachable!(),
+                                    };
+                                    Some(res)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some((bv, label)) = b_folded {
+                        bool_folds.push((cid, bv, node.hir_node, label));
+                        break;
                     }
                     continue;
                 }
@@ -318,13 +473,24 @@ impl RewriteRule for IntConstFold {
                     _ => None,
                 };
                 if let Some((v, label)) = folded {
-                    int_folds.push((cid, v, signed, bits, node.hir_node, label.into()));
+                    int_folds.push((cid, v, signed, bits, node.hir_node, label));
                     break;
                 }
             }
         }
 
         let mut records = Vec::new();
+        for (cid, target, hir_node, detail) in select_merges {
+            let (merged, did) = eg.union_sound(cid, target);
+            if did {
+                records.push(RewriteRecord {
+                    rule_name: self.name().into(),
+                    target_class: merged,
+                    hir_node,
+                    detail: detail.into(),
+                });
+            }
+        }
         for (cid, value, signed, bits, hir_node, detail) in int_folds {
             let c_id = eg.add(ENode::new(
                 PhaseOp::ConstInt {
@@ -341,7 +507,7 @@ impl RewriteRule for IntConstFold {
                     rule_name: self.name().into(),
                     target_class: merged,
                     hir_node,
-                    detail,
+                    detail: detail.into(),
                 });
             }
         }
@@ -353,7 +519,7 @@ impl RewriteRule for IntConstFold {
                     rule_name: self.name().into(),
                     target_class: merged,
                     hir_node,
-                    detail,
+                    detail: detail.into(),
                 });
             }
         }
@@ -374,9 +540,10 @@ impl RewriteRule for IntAlgebraicIdentity {
     fn apply(&self, eg: &mut EGraph) -> Vec<RewriteRecord> {
         const MAX_CLASS_NODES: usize = 24;
         const MAX_FACTOR_PER_ITER: usize = 256;
-        let mut merges: Vec<(EClassId, EClassId, Option<NodeId>, String)> = Vec::new();
-        let mut const_zeros: Vec<(EClassId, bool, u16, Option<NodeId>, String)> = Vec::new();
-        let mut new_nodes: Vec<(EClassId, ENode, Option<NodeId>, String)> = Vec::new();
+        let mut merges: Vec<(EClassId, EClassId, Option<NodeId>, &'static str)> = Vec::new();
+        let mut const_zeros: Vec<(EClassId, bool, u16, Option<NodeId>, &'static str)> = Vec::new();
+        let mut const_bools: Vec<(EClassId, bool, Option<NodeId>, &'static str)> = Vec::new();
+        let mut new_nodes: Vec<(EClassId, ENode, Option<NodeId>, &'static str)> = Vec::new();
         let mut shl1_adds: Vec<(EClassId, EClassId, ValueType, EffectMask, u64, Option<NodeId>)> =
             Vec::new();
         let mut factor_adds: Vec<(
@@ -387,15 +554,117 @@ impl RewriteRule for IntAlgebraicIdentity {
             EClassId,
             ValueType,
             Option<NodeId>,
-            String,
+            &'static str,
         )> = Vec::new();
 
-        for (cid, cls) in eg.canonical_classes() {
+        for (cid, cls) in eg.canonical_classes_iter() {
             if !class_is_reorderable_pure(eg, cid) {
                 continue;
             }
             for node in &cls.nodes {
-                if !node.ty.is_integer() || !node.effect_mask.is_reorderable_pure() {
+                if !node.effect_mask.is_reorderable_pure() {
+                    continue;
+                }
+                if node.ty == ValueType::Bool {
+                    let is_bool_not_of = |cand: EClassId, target: EClassId| -> bool {
+                        let ft = eg.find(target);
+                        eg.class(cand).is_some_and(|c| {
+                            c.nodes.iter().any(|n| {
+                                n.op == PhaseOp::Not
+                                    && n.children.len() == 1
+                                    && n.effect_mask.is_reorderable_pure()
+                                    && eg.find(n.children[0]) == ft
+                            })
+                        })
+                    };
+                    match (&node.op, node.children.as_slice()) {
+                        (PhaseOp::And, &[a, b]) => {
+                            let (fa, fb) = (eg.find(a), eg.find(b));
+                            let (ca, cb) = (find_bool_const(eg, a), find_bool_const(eg, b));
+                            if cb == Some(true) && fa != cid {
+                                merges.push((cid, a, node.hir_node, "b && true -> b"));
+                            } else if ca == Some(true) && fb != cid {
+                                merges.push((cid, b, node.hir_node, "true && b -> b"));
+                            } else if cb == Some(false)
+                                && class_is_reorderable_pure(eg, a)
+                                && !class_has_bool_const_val(eg, cid, false)
+                            {
+                                const_bools.push((cid, false, node.hir_node, "b && false -> false"));
+                            } else if ca == Some(false)
+                                && class_is_reorderable_pure(eg, b)
+                                && !class_has_bool_const_val(eg, cid, false)
+                            {
+                                const_bools.push((cid, false, node.hir_node, "false && b -> false"));
+                            } else if fa == fb && fa != cid {
+                                merges.push((cid, a, node.hir_node, "b && b -> b"));
+                            } else if (is_bool_not_of(b, a) || is_bool_not_of(a, b))
+                                && class_is_reorderable_pure(eg, a)
+                                && class_is_reorderable_pure(eg, b)
+                                && !class_has_bool_const_val(eg, cid, false)
+                            {
+                                const_bools.push((cid, false, node.hir_node, "b && !b -> false"));
+                            }
+                        }
+                        (PhaseOp::Or, &[a, b]) => {
+                            let (fa, fb) = (eg.find(a), eg.find(b));
+                            let (ca, cb) = (find_bool_const(eg, a), find_bool_const(eg, b));
+                            if cb == Some(false) && fa != cid {
+                                merges.push((cid, a, node.hir_node, "b || false -> b"));
+                            } else if ca == Some(false) && fb != cid {
+                                merges.push((cid, b, node.hir_node, "false || b -> b"));
+                            } else if cb == Some(true)
+                                && class_is_reorderable_pure(eg, a)
+                                && !class_has_bool_const_val(eg, cid, true)
+                            {
+                                const_bools.push((cid, true, node.hir_node, "b || true -> true"));
+                            } else if ca == Some(true)
+                                && class_is_reorderable_pure(eg, b)
+                                && !class_has_bool_const_val(eg, cid, true)
+                            {
+                                const_bools.push((cid, true, node.hir_node, "true || b -> true"));
+                            } else if fa == fb && fa != cid {
+                                merges.push((cid, a, node.hir_node, "b || b -> b"));
+                            } else if (is_bool_not_of(b, a) || is_bool_not_of(a, b))
+                                && class_is_reorderable_pure(eg, a)
+                                && class_is_reorderable_pure(eg, b)
+                                && !class_has_bool_const_val(eg, cid, true)
+                            {
+                                const_bools.push((cid, true, node.hir_node, "b || !b -> true"));
+                            }
+                        }
+                        (PhaseOp::Eq | PhaseOp::Le | PhaseOp::Ge, &[a, b]) => {
+                            if eg.find(a) == eg.find(b)
+                                && class_is_reorderable_pure(eg, a)
+                                && class_is_int_or_bool(eg, a)
+                                && !class_has_bool_const_val(eg, cid, true)
+                            {
+                                let detail = match node.op {
+                                    PhaseOp::Eq => "x == x -> true",
+                                    PhaseOp::Le => "x <= x -> true",
+                                    _ => "x >= x -> true",
+                                };
+                                const_bools.push((cid, true, node.hir_node, detail));
+                            }
+                        }
+                        (PhaseOp::Neq | PhaseOp::Lt | PhaseOp::Gt, &[a, b]) => {
+                            if eg.find(a) == eg.find(b)
+                                && class_is_reorderable_pure(eg, a)
+                                && class_is_int_or_bool(eg, a)
+                                && !class_has_bool_const_val(eg, cid, false)
+                            {
+                                let detail = match node.op {
+                                    PhaseOp::Neq => "x != x -> false",
+                                    PhaseOp::Lt => "x < x -> false",
+                                    _ => "x > x -> false",
+                                };
+                                const_bools.push((cid, false, node.hir_node, detail));
+                            }
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                if !node.ty.is_integer() {
                     continue;
                 }
                 let (signed, bits) = match node.ty {
@@ -410,25 +679,33 @@ impl RewriteRule for IntAlgebraicIdentity {
                                 if inner.op == PhaseOp::Neg
                                     && inner.children.len() == 1
                                     && inner.effect_mask.is_reorderable_pure()
+                                    && eg.find(inner.children[0]) != cid
                                 {
                                     merges.push((
                                         cid,
                                         inner.children[0],
                                         node.hir_node,
-                                        "-(-x) -> x".into(),
+                                        "-(-x) -> x",
                                     ));
                                 }
                             }
                         }
                     }
                     (PhaseOp::Add, &[a, b]) => {
-                        if matches!(find_int_const(eg, b), Some((0, _, _))) {
-                            merges.push((cid, a, node.hir_node, "x + 0 -> x".into()));
-                        } else if matches!(find_int_const(eg, a), Some((0, _, _))) {
-                            merges.push((cid, b, node.hir_node, "0 + x -> x".into()));
-                        } else if eg.find(a) == eg.find(b)
+                        let (fa, fb) = (eg.find(a), eg.find(b));
+                        let (ca, cb) = (find_int_const(eg, a), find_int_const(eg, b));
+                        if matches!(cb, Some((0, _, _))) {
+                            if fa != cid {
+                                merges.push((cid, a, node.hir_node, "x + 0 -> x"));
+                            }
+                        } else if matches!(ca, Some((0, _, _))) {
+                            if fb != cid {
+                                merges.push((cid, b, node.hir_node, "0 + x -> x"));
+                            }
+                        } else if fa == fb
                             && class_is_reorderable_pure(eg, a)
                             && bits >= 2
+                            && !class_has_op_first_child(eg, cls, &PhaseOp::Shl, a)
                         {
                             shl1_adds.push((
                                 cid,
@@ -439,21 +716,58 @@ impl RewriteRule for IntAlgebraicIdentity {
                                 node.hir_node,
                             ));
                         } else {
-                            // x + (-x) -> 0 and x + (-y) -> x - y
+                            // (x - y) + y -> x and y + (x - y) -> x
+                            if let Some(ac) = eg.class(a) {
+                                for an in &ac.nodes {
+                                    if an.op == PhaseOp::Sub
+                                        && an.children.len() == 2
+                                        && an.effect_mask.is_reorderable_pure()
+                                        && eg.find(an.children[1]) == fb
+                                        && class_is_reorderable_pure(eg, b)
+                                        && eg.find(an.children[0]) != cid
+                                    {
+                                        merges.push((cid, an.children[0], node.hir_node, "(x - y) + y -> x"));
+                                    } else if an.op == PhaseOp::Neg
+                                        && an.children.len() == 1
+                                        && an.effect_mask.is_reorderable_pure()
+                                        && eg.find(an.children[0]) == fb
+                                        && !class_has_int_const_val(eg, cid, 0, signed, bits)
+                                    {
+                                        const_zeros.push((
+                                            cid,
+                                            signed,
+                                            bits,
+                                            node.hir_node,
+                                            "(-x) + x -> 0",
+                                        ));
+                                    }
+                                }
+                            }
+                            // x + (-x) -> 0, x + (-y) -> x - y, and y + (x - y) -> x
                             if let Some(bc) = eg.class(b) {
                                 for bn in &bc.nodes {
-                                    if bn.op == PhaseOp::Neg
+                                    if bn.op == PhaseOp::Sub
+                                        && bn.children.len() == 2
+                                        && bn.effect_mask.is_reorderable_pure()
+                                        && eg.find(bn.children[1]) == fa
+                                        && class_is_reorderable_pure(eg, a)
+                                        && eg.find(bn.children[0]) != cid
+                                    {
+                                        merges.push((cid, bn.children[0], node.hir_node, "y + (x - y) -> x"));
+                                    } else if bn.op == PhaseOp::Neg
                                         && bn.children.len() == 1
                                         && bn.effect_mask.is_reorderable_pure()
                                     {
-                                        if eg.find(bn.children[0]) == eg.find(a) {
-                                            const_zeros.push((
-                                                cid,
-                                                signed,
-                                                bits,
-                                                node.hir_node,
-                                                "x + (-x) -> 0".into(),
-                                            ));
+                                        if eg.find(bn.children[0]) == fa {
+                                            if !class_has_int_const_val(eg, cid, 0, signed, bits) {
+                                                const_zeros.push((
+                                                    cid,
+                                                    signed,
+                                                    bits,
+                                                    node.hir_node,
+                                                    "x + (-x) -> 0",
+                                                ));
+                                            }
                                         } else if cls.nodes.len() < MAX_CLASS_NODES {
                                             let mut sub = ENode::new(
                                                 PhaseOp::Sub,
@@ -466,26 +780,9 @@ impl RewriteRule for IntAlgebraicIdentity {
                                                 cid,
                                                 sub,
                                                 node.hir_node,
-                                                "x + (-y) -> x - y".into(),
+                                                "x + (-y) -> x - y",
                                             ));
                                         }
-                                    }
-                                }
-                            }
-                            if let Some(ac) = eg.class(a) {
-                                for an in &ac.nodes {
-                                    if an.op == PhaseOp::Neg
-                                        && an.children.len() == 1
-                                        && an.effect_mask.is_reorderable_pure()
-                                        && eg.find(an.children[0]) == eg.find(b)
-                                    {
-                                        const_zeros.push((
-                                            cid,
-                                            signed,
-                                            bits,
-                                            node.hir_node,
-                                            "(-x) + x -> 0".into(),
-                                        ));
                                     }
                                 }
                             }
@@ -510,18 +807,28 @@ impl RewriteRule for IntAlgebraicIdentity {
                                             }
                                             let (a0, a1) = (an.children[0], an.children[1]);
                                             let (b0, b1) = (bn.children[0], bn.children[1]);
-                                            let common = if eg.find(a1) == eg.find(b1) {
+                                            let (fa0, fa1, fb0, fb1) = (eg.find(a0), eg.find(a1), eg.find(b0), eg.find(b1));
+                                            let common = if fa1 == fb1 {
                                                 Some((a0, b0, a1))
-                                            } else if eg.find(a0) == eg.find(b0) {
+                                            } else if fa0 == fb0 {
                                                 Some((a1, b1, a0))
-                                            } else if eg.find(a1) == eg.find(b0) {
+                                            } else if fa1 == fb0 {
                                                 Some((a0, b1, a1))
-                                            } else if eg.find(a0) == eg.find(b1) {
+                                            } else if fa0 == fb1 {
                                                 Some((a1, b0, a0))
                                             } else {
                                                 None
                                             };
                                             if let Some((lhs_f, rhs_f, fac)) = common {
+                                                let ffac = eg.find(fac);
+                                                let already_fac = cls.nodes.iter().any(|n| {
+                                                    n.op == PhaseOp::Mul
+                                                        && n.children.len() == 2
+                                                        && eg.find(n.children[1]) == ffac
+                                                });
+                                                if already_fac {
+                                                    break 'fac_add;
+                                                }
                                                 factor_adds.push((
                                                     cid,
                                                     PhaseOp::Add,
@@ -530,7 +837,7 @@ impl RewriteRule for IntAlgebraicIdentity {
                                                     fac,
                                                     node.ty,
                                                     node.hir_node,
-                                                    "a*c + b*c -> (a + b)*c".into(),
+                                                    "a*c + b*c -> (a + b)*c",
                                                 ));
                                                 break 'fac_add;
                                             }
@@ -541,16 +848,49 @@ impl RewriteRule for IntAlgebraicIdentity {
                         }
                     }
                     (PhaseOp::Sub, &[a, b]) => {
-                        if matches!(find_int_const(eg, b), Some((0, _, _))) {
-                            merges.push((cid, a, node.hir_node, "x - 0 -> x".into()));
-                        } else if matches!(find_int_const(eg, a), Some((0, _, _))) {
+                        let (fa, fb) = (eg.find(a), eg.find(b));
+                        let (ca, cb) = (find_int_const(eg, a), find_int_const(eg, b));
+                        if matches!(cb, Some((0, _, _))) {
+                            if fa != cid {
+                                merges.push((cid, a, node.hir_node, "x - 0 -> x"));
+                            }
+                        } else if matches!(ca, Some((0, _, _))) {
                             let mut neg =
                                 ENode::new(PhaseOp::Neg, vec![b], node.ty).with_effect(node.effect_mask);
                             neg.hir_node = node.hir_node;
-                            new_nodes.push((cid, neg, node.hir_node, "0 - x -> -x".into()));
-                        } else if eg.find(a) == eg.find(b) && class_is_reorderable_pure(eg, a) {
-                            const_zeros.push((cid, signed, bits, node.hir_node, "x - x -> 0".into()));
+                            new_nodes.push((cid, neg, node.hir_node, "0 - x -> -x"));
+                        } else if fa == fb && class_is_reorderable_pure(eg, a) {
+                            if !class_has_int_const_val(eg, cid, 0, signed, bits) {
+                                const_zeros.push((cid, signed, bits, node.hir_node, "x - x -> 0"));
+                            }
                         } else {
+                            // (x + y) - y -> x, (y + x) - y -> x, and (x - y) - x -> -y
+                            if let Some(ac) = eg.class(a) {
+                                for an in &ac.nodes {
+                                    if an.children.len() == 2 && an.effect_mask.is_reorderable_pure() {
+                                        if an.op == PhaseOp::Add && class_is_reorderable_pure(eg, b) {
+                                            if eg.find(an.children[1]) == fb && eg.find(an.children[0]) != cid {
+                                                merges.push((cid, an.children[0], node.hir_node, "(x + y) - y -> x"));
+                                            } else if eg.find(an.children[0]) == fb && eg.find(an.children[1]) != cid {
+                                                merges.push((cid, an.children[1], node.hir_node, "(y + x) - y -> x"));
+                                            }
+                                        } else if an.op == PhaseOp::Sub
+                                            && eg.find(an.children[0]) == fb
+                                            && class_is_reorderable_pure(eg, b)
+                                            && cls.nodes.len() < MAX_CLASS_NODES
+                                        {
+                                            let mut neg = ENode::new(
+                                                PhaseOp::Neg,
+                                                vec![an.children[1]],
+                                                node.ty,
+                                            )
+                                            .with_effect(node.effect_mask);
+                                            neg.hir_node = node.hir_node;
+                                            new_nodes.push((cid, neg, node.hir_node, "(x - y) - x -> -y"));
+                                        }
+                                    }
+                                }
+                            }
                             // x - (-y) -> x + y
                             if let Some(bc) = eg.class(b) {
                                 for bn in &bc.nodes {
@@ -570,7 +910,7 @@ impl RewriteRule for IntAlgebraicIdentity {
                                             cid,
                                             add,
                                             node.hir_node,
-                                            "x - (-y) -> x + y".into(),
+                                            "x - (-y) -> x + y",
                                         ));
                                     }
                                 }
@@ -596,18 +936,28 @@ impl RewriteRule for IntAlgebraicIdentity {
                                             }
                                             let (a0, a1) = (an.children[0], an.children[1]);
                                             let (b0, b1) = (bn.children[0], bn.children[1]);
-                                            let common = if eg.find(a1) == eg.find(b1) {
+                                            let (fa0, fa1, fb0, fb1) = (eg.find(a0), eg.find(a1), eg.find(b0), eg.find(b1));
+                                            let common = if fa1 == fb1 {
                                                 Some((a0, b0, a1))
-                                            } else if eg.find(a0) == eg.find(b0) {
+                                            } else if fa0 == fb0 {
                                                 Some((a1, b1, a0))
-                                            } else if eg.find(a1) == eg.find(b0) {
+                                            } else if fa1 == fb0 {
                                                 Some((a0, b1, a1))
-                                            } else if eg.find(a0) == eg.find(b1) {
+                                            } else if fa0 == fb1 {
                                                 Some((a1, b0, a0))
                                             } else {
                                                 None
                                             };
                                             if let Some((lhs_f, rhs_f, fac)) = common {
+                                                let ffac = eg.find(fac);
+                                                let already_fac = cls.nodes.iter().any(|n| {
+                                                    n.op == PhaseOp::Mul
+                                                        && n.children.len() == 2
+                                                        && eg.find(n.children[1]) == ffac
+                                                });
+                                                if already_fac {
+                                                    break 'fac_sub;
+                                                }
                                                 factor_adds.push((
                                                     cid,
                                                     PhaseOp::Sub,
@@ -616,7 +966,7 @@ impl RewriteRule for IntAlgebraicIdentity {
                                                     fac,
                                                     node.ty,
                                                     node.hir_node,
-                                                    "a*c - b*c -> (a - b)*c".into(),
+                                                    "a*c - b*c -> (a - b)*c",
                                                 ));
                                                 break 'fac_sub;
                                             }
@@ -627,47 +977,90 @@ impl RewriteRule for IntAlgebraicIdentity {
                         }
                     }
                     (PhaseOp::Mul, &[a, b]) => {
-                        if matches!(find_int_const(eg, b), Some((1, _, _))) {
-                            merges.push((cid, a, node.hir_node, "x * 1 -> x".into()));
-                        } else if matches!(find_int_const(eg, a), Some((1, _, _))) {
-                            merges.push((cid, b, node.hir_node, "1 * x -> x".into()));
-                        } else if matches!(find_int_const(eg, b), Some((0, _, _)))
+                        let (fa, fb) = (eg.find(a), eg.find(b));
+                        let (ca, cb) = (find_int_const(eg, a), find_int_const(eg, b));
+                        if matches!(cb, Some((1, _, _))) {
+                            if fa != cid {
+                                merges.push((cid, a, node.hir_node, "x * 1 -> x"));
+                            }
+                        } else if matches!(ca, Some((1, _, _))) {
+                            if fb != cid {
+                                merges.push((cid, b, node.hir_node, "1 * x -> x"));
+                            }
+                        } else if matches!(cb, Some((0, _, _)))
                             && class_is_reorderable_pure(eg, a)
                         {
-                            const_zeros.push((cid, signed, bits, node.hir_node, "x * 0 -> 0".into()));
-                        } else if matches!(find_int_const(eg, a), Some((0, _, _)))
+                            if !class_has_int_const_val(eg, cid, 0, signed, bits) {
+                                const_zeros.push((cid, signed, bits, node.hir_node, "x * 0 -> 0"));
+                            }
+                        } else if matches!(ca, Some((0, _, _)))
                             && class_is_reorderable_pure(eg, b)
                         {
-                            const_zeros.push((cid, signed, bits, node.hir_node, "0 * x -> 0".into()));
-                        } else if matches!(find_int_const(eg, b), Some((v, _, _)) if wrap_int_width(v, signed, bits) == all_ones)
+                            if !class_has_int_const_val(eg, cid, 0, signed, bits) {
+                                const_zeros.push((cid, signed, bits, node.hir_node, "0 * x -> 0"));
+                            }
+                        } else if matches!(cb, Some((v, _, _)) if wrap_int_width(v, signed, bits) == all_ones)
                         {
                             let mut neg =
                                 ENode::new(PhaseOp::Neg, vec![a], node.ty).with_effect(node.effect_mask);
                             neg.hir_node = node.hir_node;
-                            new_nodes.push((cid, neg, node.hir_node, "x * (-1) -> -x".into()));
-                        } else if matches!(find_int_const(eg, a), Some((v, _, _)) if wrap_int_width(v, signed, bits) == all_ones)
+                            new_nodes.push((cid, neg, node.hir_node, "x * (-1) -> -x"));
+                        } else if matches!(ca, Some((v, _, _)) if wrap_int_width(v, signed, bits) == all_ones)
                         {
                             let mut neg =
                                 ENode::new(PhaseOp::Neg, vec![b], node.ty).with_effect(node.effect_mask);
                             neg.hir_node = node.hir_node;
-                            new_nodes.push((cid, neg, node.hir_node, "(-1) * x -> -x".into()));
+                            new_nodes.push((cid, neg, node.hir_node, "(-1) * x -> -x"));
+                        } else if cls.nodes.len() < MAX_CLASS_NODES {
+                            // (-a) * (-b) -> a * b
+                            if let (Some(ac), Some(bc)) = (eg.class(a), eg.class(b)) {
+                                'neg_mul: for an in &ac.nodes {
+                                    if an.op == PhaseOp::Neg
+                                        && an.children.len() == 1
+                                        && an.effect_mask.is_reorderable_pure()
+                                    {
+                                        for bn in &bc.nodes {
+                                            if bn.op == PhaseOp::Neg
+                                                && bn.children.len() == 1
+                                                && bn.effect_mask.is_reorderable_pure()
+                                            {
+                                                let mut mul = ENode::new(
+                                                    PhaseOp::Mul,
+                                                    vec![an.children[0], bn.children[0]],
+                                                    node.ty,
+                                                )
+                                                .with_effect(node.effect_mask);
+                                                mul.hir_node = node.hir_node;
+                                                new_nodes.push((
+                                                    cid,
+                                                    mul,
+                                                    node.hir_node,
+                                                    "(-a) * (-b) -> a * b",
+                                                ));
+                                                break 'neg_mul;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     (PhaseOp::Div, &[a, b]) => {
-                        if matches!(find_int_const(eg, b), Some((1, _, _))) {
-                            merges.push((cid, a, node.hir_node, "x / 1 -> x".into()));
+                        if matches!(find_int_const(eg, b), Some((1, _, _))) && eg.find(a) != cid {
+                            merges.push((cid, a, node.hir_node, "x / 1 -> x"));
                         }
                     }
                     (PhaseOp::Rem, &[a, b]) => {
                         if matches!(find_int_const(eg, b), Some((1, _, _)))
                             && class_is_reorderable_pure(eg, a)
+                            && !class_has_int_const_val(eg, cid, 0, signed, bits)
                         {
-                            const_zeros.push((cid, signed, bits, node.hir_node, "x % 1 -> 0".into()));
+                            const_zeros.push((cid, signed, bits, node.hir_node, "x % 1 -> 0"));
                         }
                     }
                     (PhaseOp::Shl | PhaseOp::Shr, &[a, b]) => {
-                        if matches!(find_int_const(eg, b), Some((0, _, _))) {
-                            merges.push((cid, a, node.hir_node, "x << 0 -> x".into()));
+                        if matches!(find_int_const(eg, b), Some((0, _, _))) && eg.find(a) != cid {
+                            merges.push((cid, a, node.hir_node, "x << 0 -> x"));
                         }
                     }
                     _ => {}
@@ -683,7 +1076,7 @@ impl RewriteRule for IntAlgebraicIdentity {
                     rule_name: self.name().into(),
                     target_class: merged,
                     hir_node,
-                    detail,
+                    detail: detail.into(),
                 });
             }
         }
@@ -703,7 +1096,19 @@ impl RewriteRule for IntAlgebraicIdentity {
                     rule_name: self.name().into(),
                     target_class: merged,
                     hir_node,
-                    detail,
+                    detail: detail.into(),
+                });
+            }
+        }
+        for (cid, bv, hir_node, detail) in const_bools {
+            let c_id = eg.add(ENode::new(PhaseOp::ConstBool(bv), vec![], ValueType::Bool));
+            let (merged, did) = eg.union_sound(cid, c_id);
+            if did {
+                records.push(RewriteRecord {
+                    rule_name: self.name().into(),
+                    target_class: merged,
+                    hir_node,
+                    detail: detail.into(),
                 });
             }
         }
@@ -715,7 +1120,7 @@ impl RewriteRule for IntAlgebraicIdentity {
                     rule_name: self.name().into(),
                     target_class: merged,
                     hir_node,
-                    detail,
+                    detail: detail.into(),
                 });
             }
         }
@@ -761,7 +1166,7 @@ impl RewriteRule for IntAlgebraicIdentity {
                     rule_name: self.name().into(),
                     target_class: merged,
                     hir_node,
-                    detail,
+                    detail: detail.into(),
                 });
             }
         }
@@ -779,6 +1184,8 @@ impl RewriteRule for IntBitTwiddle {
     }
 
     fn apply(&self, eg: &mut EGraph) -> Vec<RewriteRecord> {
+        const MAX_CLASS_NODES: usize = 24;
+        const MAX_BIT_FACTOR_PER_ITER: usize = 128;
         let mut merges: Vec<(EClassId, EClassId, Option<NodeId>, String)> = Vec::new();
         let mut const_vals: Vec<(EClassId, i128, bool, u16, Option<NodeId>, String)> = Vec::new();
         let mut direct_nodes: Vec<(EClassId, ENode, Option<NodeId>, String)> = Vec::new();
@@ -800,8 +1207,28 @@ impl RewriteRule for IntBitTwiddle {
             Option<NodeId>,
             String,
         )> = Vec::new();
+        let mut bit_const_coalesce: Vec<(
+            EClassId,
+            PhaseOp,
+            EClassId,
+            i128,
+            bool,
+            u16,
+            Option<NodeId>,
+            &'static str,
+        )> = Vec::new();
+        let mut bit_factors: Vec<(
+            EClassId,
+            PhaseOp,
+            EClassId,
+            EClassId,
+            EClassId,
+            ValueType,
+            Option<NodeId>,
+            &'static str,
+        )> = Vec::new();
 
-        for (cid, cls) in eg.canonical_classes() {
+        for (cid, cls) in eg.canonical_classes_iter() {
             if !class_is_reorderable_pure(eg, cid) {
                 continue;
             }
@@ -943,6 +1370,45 @@ impl RewriteRule for IntBitTwiddle {
                                     }
                                 }
                             }
+                            // Constant mask coalescing: (x & c1) & c2 -> x & (c1 & c2)
+                            if let Some((c2, _, _)) = find_int_const(eg, b) {
+                                if let Some(ac) = eg.class(a) {
+                                    for an in &ac.nodes {
+                                        if an.op == PhaseOp::BitAnd
+                                            && an.children.len() == 2
+                                            && an.effect_mask.is_reorderable_pure()
+                                        {
+                                            if let Some((c1, _, _)) = find_int_const(eg, an.children[1]) {
+                                                let combined = wrap_int_width(c1 & c2, signed, bits);
+                                                bit_const_coalesce.push((
+                                                    cid,
+                                                    PhaseOp::BitAnd,
+                                                    an.children[0],
+                                                    combined,
+                                                    signed,
+                                                    bits,
+                                                    node.hir_node,
+                                                    "(x & c1) & c2 -> x & (c1 & c2)",
+                                                ));
+                                                break;
+                                            } else if let Some((c1, _, _)) = find_int_const(eg, an.children[0]) {
+                                                let combined = wrap_int_width(c1 & c2, signed, bits);
+                                                bit_const_coalesce.push((
+                                                    cid,
+                                                    PhaseOp::BitAnd,
+                                                    an.children[1],
+                                                    combined,
+                                                    signed,
+                                                    bits,
+                                                    node.hir_node,
+                                                    "(c1 & x) & c2 -> x & (c1 & c2)",
+                                                ));
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     (PhaseOp::BitOr, &[a, b]) => {
@@ -1050,6 +1516,7 @@ impl RewriteRule for IntBitTwiddle {
                             // Unsigned bit-rotate recognition: (x << k) | (x >> (W - k)) -> Rotl(x, k)
                             if !signed && matches!(bits, 8 | 16 | 32 | 64) {
                                 if let Some((base, k)) = match_unsigned_rotate(eg, a, b, bits) {
+                                    if !class_has_op_first_child(eg, cls, &PhaseOp::Rotl, base) {
                                     shift_combines.push((
                                         cid,
                                         PhaseOp::Rotl,
@@ -1059,6 +1526,83 @@ impl RewriteRule for IntBitTwiddle {
                                         node.hir_node,
                                         format!("(x << {k}) | (x >> {}) -> rotl(x, {k})", bits as u32 - k),
                                     ));
+                                    }
+                                }
+                            }
+                            // Constant OR mask coalescing: (x | c1) | c2 -> x | (c1 | c2)
+                            if let Some((c2, _, _)) = find_int_const(eg, b) {
+                                if let Some(ac) = eg.class(a) {
+                                    for an in &ac.nodes {
+                                        if an.op == PhaseOp::BitOr
+                                            && an.children.len() == 2
+                                            && an.effect_mask.is_reorderable_pure()
+                                        {
+                                            if let Some((c1, _, _)) = find_int_const(eg, an.children[1]) {
+                                                let combined = wrap_int_width(c1 | c2, signed, bits);
+                                                bit_const_coalesce.push((
+                                                    cid,
+                                                    PhaseOp::BitOr,
+                                                    an.children[0],
+                                                    combined,
+                                                    signed,
+                                                    bits,
+                                                    node.hir_node,
+                                                    "(x | c1) | c2 -> x | (c1 | c2)",
+                                                ));
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            // Distributive bitwise factoring: (a & c) | (b & c) -> (a | b) & c
+                            if cls.nodes.len() < MAX_CLASS_NODES
+                                && bit_factors.len() < MAX_BIT_FACTOR_PER_ITER
+                            {
+                                if let (Some(ac), Some(bc)) = (eg.class(a), eg.class(b)) {
+                                    'bf_or: for an in &ac.nodes {
+                                        if an.op != PhaseOp::BitAnd
+                                            || an.children.len() != 2
+                                            || !an.effect_mask.is_reorderable_pure()
+                                        {
+                                            continue;
+                                        }
+                                        for bn in &bc.nodes {
+                                            if bn.op != PhaseOp::BitAnd
+                                                || bn.children.len() != 2
+                                                || !bn.effect_mask.is_reorderable_pure()
+                                            {
+                                                continue;
+                                            }
+                                            let (a0, a1) = (an.children[0], an.children[1]);
+                                            let (b0, b1) = (bn.children[0], bn.children[1]);
+                                            let (fa0, fa1, fb0, fb1) = (eg.find(a0), eg.find(a1), eg.find(b0), eg.find(b1));
+                                            let common = if fa1 == fb1 {
+                                                Some((a0, b0, a1))
+                                            } else if fa0 == fb0 {
+                                                Some((a1, b1, a0))
+                                            } else if fa1 == fb0 {
+                                                Some((a0, b1, a1))
+                                            } else if fa0 == fb1 {
+                                                Some((a1, b0, a0))
+                                            } else {
+                                                None
+                                            };
+                                            if let Some((lhs_f, rhs_f, fac)) = common {
+                                                bit_factors.push((
+                                                    cid,
+                                                    PhaseOp::BitOr,
+                                                    lhs_f,
+                                                    rhs_f,
+                                                    fac,
+                                                    node.ty,
+                                                    node.hir_node,
+                                                    "(a & c) | (b & c) -> (a | b) & c",
+                                                ));
+                                                break 'bf_or;
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1164,6 +1708,7 @@ impl RewriteRule for IntBitTwiddle {
                             // Unsigned bit-rotate via XOR: (x << k) ^ (x >> (W - k)) -> Rotl(x, k)
                             if !signed && matches!(bits, 8 | 16 | 32 | 64) {
                                 if let Some((base, k)) = match_unsigned_rotate(eg, a, b, bits) {
+                                    if !class_has_op_first_child(eg, cls, &PhaseOp::Rotl, base) {
                                     shift_combines.push((
                                         cid,
                                         PhaseOp::Rotl,
@@ -1173,6 +1718,83 @@ impl RewriteRule for IntBitTwiddle {
                                         node.hir_node,
                                         format!("(x << {k}) ^ (x >> {}) -> rotl(x, {k})", bits as u32 - k),
                                     ));
+                                    }
+                                }
+                            }
+                            // Constant XOR coalescing: (x ^ c1) ^ c2 -> x ^ (c1 ^ c2)
+                            if let Some((c2, _, _)) = find_int_const(eg, b) {
+                                if let Some(ac) = eg.class(a) {
+                                    for an in &ac.nodes {
+                                        if an.op == PhaseOp::BitXor
+                                            && an.children.len() == 2
+                                            && an.effect_mask.is_reorderable_pure()
+                                        {
+                                            if let Some((c1, _, _)) = find_int_const(eg, an.children[1]) {
+                                                let combined = wrap_int_width(c1 ^ c2, signed, bits);
+                                                bit_const_coalesce.push((
+                                                    cid,
+                                                    PhaseOp::BitXor,
+                                                    an.children[0],
+                                                    combined,
+                                                    signed,
+                                                    bits,
+                                                    node.hir_node,
+                                                    "(x ^ c1) ^ c2 -> x ^ (c1 ^ c2)",
+                                                ));
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            // Distributive bitwise factoring: (a & c) ^ (b & c) -> (a ^ b) & c
+                            if cls.nodes.len() < MAX_CLASS_NODES
+                                && bit_factors.len() < MAX_BIT_FACTOR_PER_ITER
+                            {
+                                if let (Some(ac), Some(bc)) = (eg.class(a), eg.class(b)) {
+                                    'bf_xor: for an in &ac.nodes {
+                                        if an.op != PhaseOp::BitAnd
+                                            || an.children.len() != 2
+                                            || !an.effect_mask.is_reorderable_pure()
+                                        {
+                                            continue;
+                                        }
+                                        for bn in &bc.nodes {
+                                            if bn.op != PhaseOp::BitAnd
+                                                || bn.children.len() != 2
+                                                || !bn.effect_mask.is_reorderable_pure()
+                                            {
+                                                continue;
+                                            }
+                                            let (a0, a1) = (an.children[0], an.children[1]);
+                                            let (b0, b1) = (bn.children[0], bn.children[1]);
+                                            let (fa0, fa1, fb0, fb1) = (eg.find(a0), eg.find(a1), eg.find(b0), eg.find(b1));
+                                            let common = if fa1 == fb1 {
+                                                Some((a0, b0, a1))
+                                            } else if fa0 == fb0 {
+                                                Some((a1, b1, a0))
+                                            } else if fa1 == fb0 {
+                                                Some((a0, b1, a1))
+                                            } else if fa0 == fb1 {
+                                                Some((a1, b0, a0))
+                                            } else {
+                                                None
+                                            };
+                                            if let Some((lhs_f, rhs_f, fac)) = common {
+                                                bit_factors.push((
+                                                    cid,
+                                                    PhaseOp::BitXor,
+                                                    lhs_f,
+                                                    rhs_f,
+                                                    fac,
+                                                    node.ty,
+                                                    node.hir_node,
+                                                    "(a & c) ^ (b & c) -> (a ^ b) & c",
+                                                ));
+                                                break 'bf_xor;
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1180,6 +1802,9 @@ impl RewriteRule for IntBitTwiddle {
                     (PhaseOp::Sub, &[a, b]) => {
                         // Hacker's Delight: (x | y) - (x & y) -> x ^ y
                         if let Some((x, y)) = match_or_minus_and(eg, a, b) {
+                            if class_has_op_2(eg, cls, &PhaseOp::BitXor, x, y) {
+                                continue;
+                            }
                             let mut xn = ENode::new(PhaseOp::BitXor, vec![x, y], node.ty)
                                 .with_effect(node.effect_mask);
                             xn.hir_node = node.hir_node;
@@ -1213,6 +1838,74 @@ impl RewriteRule for IntBitTwiddle {
                                 node.hir_node,
                                 "(x ^ y) + ((x & y) << 1) -> x + y".into(),
                             ));
+                        }
+                        // Two's complement: x + ~x -> ~0 and ~x + x -> ~0
+                        if (is_not_of(b, a) || is_not_of(a, b))
+                            && class_is_reorderable_pure(eg, a)
+                            && class_is_reorderable_pure(eg, b)
+                            && !class_has_int_const_val(eg, cid, all_ones, signed, bits)
+                        {
+                            const_vals.push((
+                                cid,
+                                all_ones,
+                                signed,
+                                bits,
+                                node.hir_node,
+                                "x + ~x -> ~0".into(),
+                            ));
+                        }
+                        // Two's complement: ~x + 1 -> -x and 1 + ~x -> -x
+                        if matches!(find_int_const(eg, b), Some((1, _, _))) {
+                            if let Some(ac) = eg.class(a) {
+                                for an in &ac.nodes {
+                                    if an.op == PhaseOp::Not
+                                        && an.children.len() == 1
+                                        && an.effect_mask.is_reorderable_pure()
+                                    {
+                                        let mut neg = ENode::new(
+                                            PhaseOp::Neg,
+                                            vec![an.children[0]],
+                                            node.ty,
+                                        )
+                                        .with_effect(node.effect_mask);
+                                        neg.hir_node = node.hir_node;
+                                        direct_nodes.push((
+                                            cid,
+                                            neg,
+                                            node.hir_node,
+                                            "~x + 1 -> -x".into(),
+                                        ));
+                                    }
+                                }
+                            }
+                        } else if matches!(find_int_const(eg, a), Some((1, _, _))) {
+                            if let Some(bc) = eg.class(b) {
+                                for bn in &bc.nodes {
+                                    if bn.op == PhaseOp::Not
+                                        && bn.children.len() == 1
+                                        && bn.effect_mask.is_reorderable_pure()
+                                    {
+                                        let mut neg = ENode::new(
+                                            PhaseOp::Neg,
+                                            vec![bn.children[0]],
+                                            node.ty,
+                                        )
+                                        .with_effect(node.effect_mask);
+                                        neg.hir_node = node.hir_node;
+                                        direct_nodes.push((
+                                            cid,
+                                            neg,
+                                            node.hir_node,
+                                            "1 + ~x -> -x".into(),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    (PhaseOp::Rotl | PhaseOp::Rotr, &[a, b]) => {
+                        if matches!(find_int_const(eg, b), Some((0, _, _))) && eg.find(a) != cid {
+                            merges.push((cid, a, node.hir_node, "rot(x, 0) -> x".into()));
                         }
                     }
                     (PhaseOp::Shl | PhaseOp::Shr, &[a, b]) => {
@@ -1347,6 +2040,48 @@ impl RewriteRule for IntBitTwiddle {
                 });
             }
         }
+        for (cid, op, base, combined_val, signed, bits, hir_node, detail) in bit_const_coalesce {
+            let ty = ValueType::Int { signed, bits };
+            let c_cid = eg.add(ENode::new(
+                PhaseOp::ConstInt {
+                    value: combined_val,
+                    signed,
+                    bits,
+                },
+                vec![],
+                ty,
+            ));
+            let mut node = ENode::new(op, vec![base, c_cid], ty);
+            node.hir_node = hir_node;
+            let rhs = eg.add(node);
+            let (merged, did) = eg.union_sound(cid, rhs);
+            if did {
+                records.push(RewriteRecord {
+                    rule_name: self.name().into(),
+                    target_class: merged,
+                    hir_node,
+                    detail: detail.into(),
+                });
+            }
+        }
+        for (cid, inner_op, lhs_f, rhs_f, fac, ty, hir_node, detail) in bit_factors {
+            if eg.total_nodes() >= 8192 {
+                break;
+            }
+            let combined = eg.add(ENode::new(inner_op, vec![lhs_f, rhs_f], ty));
+            let mut and_node = ENode::new(PhaseOp::BitAnd, vec![combined, fac], ty);
+            and_node.hir_node = hir_node;
+            let rhs = eg.add(and_node);
+            let (merged, did) = eg.union_sound(cid, rhs);
+            if did {
+                records.push(RewriteRecord {
+                    rule_name: self.name().into(),
+                    target_class: merged,
+                    hir_node,
+                    detail: detail.into(),
+                });
+            }
+        }
         records
     }
 }
@@ -1478,8 +2213,9 @@ impl RewriteRule for IntStrengthReduction {
 
     fn apply(&self, eg: &mut EGraph) -> Vec<RewriteRecord> {
         let mut adds: Vec<(EClassId, ENode, u32, bool, Option<NodeId>, String)> = Vec::new();
+        let mut neg_shl_adds: Vec<(EClassId, ENode, u32, Option<NodeId>, String)> = Vec::new();
 
-        for (cid, cls) in eg.canonical_classes() {
+        for (cid, cls) in eg.canonical_classes_iter() {
             if !class_is_fusion_safe(eg, cid) {
                 continue;
             }
@@ -1496,15 +2232,19 @@ impl RewriteRule for IntStrengthReduction {
                 let is_unsigned = node.ty.is_unsigned_int();
                 match (&node.op, node.children.as_slice()) {
                     (PhaseOp::Mul, &[a, b]) => {
-                        let shift = find_int_const(eg, b)
+                        let ca = find_int_const(eg, a);
+                        let cb = find_int_const(eg, b);
+                        let shift = cb
                             .and_then(|(v, _, _)| pow2_shift(v, bits))
                             .map(|k| (a, k))
                             .or_else(|| {
-                                find_int_const(eg, a)
-                                    .and_then(|(v, _, _)| pow2_shift(v, bits))
+                                ca.and_then(|(v, _, _)| pow2_shift(v, bits))
                                     .map(|k| (b, k))
                             });
                         if let Some((base, k)) = shift {
+                            if class_has_op_first_child(eg, cls, &PhaseOp::Shl, base) {
+                                continue;
+                            }
                             let mut shl = ENode::new(PhaseOp::Shl, vec![base], node.ty)
                                 .with_effect(node.effect_mask)
                                 .with_fast_math(node.fast_math)
@@ -1519,11 +2259,37 @@ impl RewriteRule for IntStrengthReduction {
                                 node.hir_node,
                                 format!("x * {} -> x << {k}", 1u128 << k),
                             ));
+                        } else if !is_unsigned {
+                            let neg_shift = cb
+                                .and_then(|(v, _, _)| if v < -1 { pow2_shift(-v, bits) } else { None })
+                                .map(|k| (a, k))
+                                .or_else(|| {
+                                    ca.and_then(|(v, _, _)| if v < -1 { pow2_shift(-v, bits) } else { None })
+                                        .map(|k| (b, k))
+                                });
+                            if let Some((base, k)) = neg_shift {
+                                let mut shl = ENode::new(PhaseOp::Shl, vec![base], node.ty)
+                                    .with_effect(node.effect_mask)
+                                    .with_fast_math(node.fast_math)
+                                    .with_par_reduce(node.in_par_reduce);
+                                shl.mem_epoch = node.mem_epoch;
+                                shl.hir_node = node.hir_node;
+                                neg_shl_adds.push((
+                                    cid,
+                                    shl,
+                                    k,
+                                    node.hir_node,
+                                    format!("x * -{} -> -(x << {k})", 1u128 << k),
+                                ));
+                            }
                         }
                     }
                     (PhaseOp::Div, &[a, b]) if is_unsigned => {
                         if let Some((v, _, _)) = find_int_const(eg, b) {
                             if let Some(k) = pow2_shift(v, bits) {
+                                if class_has_op_first_child(eg, cls, &PhaseOp::Shr, a) {
+                                    continue;
+                                }
                                 let mut shr = ENode::new(PhaseOp::Shr, vec![a], node.ty)
                                     .with_effect(node.effect_mask)
                                     .with_fast_math(node.fast_math)
@@ -1544,6 +2310,9 @@ impl RewriteRule for IntStrengthReduction {
                     (PhaseOp::Rem, &[a, b]) if is_unsigned => {
                         if let Some((v, _, _)) = find_int_const(eg, b) {
                             if let Some(k) = pow2_shift(v, bits) {
+                                if class_has_op_first_child(eg, cls, &PhaseOp::BitAnd, a) {
+                                    continue;
+                                }
                                 let mask = (1u128 << k) - 1;
                                 let mut andn = ENode::new(PhaseOp::BitAnd, vec![a], node.ty)
                                     .with_effect(node.effect_mask)
@@ -1589,6 +2358,37 @@ impl RewriteRule for IntStrengthReduction {
             ));
             out_node.children.push(k_cid);
             let rhs = eg.add(out_node);
+            let (merged, did) = eg.union_sound(cid, rhs);
+            if did {
+                records.push(RewriteRecord {
+                    rule_name: self.name().into(),
+                    target_class: merged,
+                    hir_node,
+                    detail,
+                });
+            }
+        }
+        for (cid, mut shl_node, k, hir_node, detail) in neg_shl_adds {
+            let bits = shl_node.ty.int_bits().unwrap_or(64);
+            let ty = shl_node.ty;
+            let eff = shl_node.effect_mask;
+            let k_cid = eg.add(ENode::new(
+                PhaseOp::ConstInt {
+                    value: k as i128,
+                    signed: false,
+                    bits,
+                },
+                vec![],
+                ValueType::Int {
+                    signed: false,
+                    bits,
+                },
+            ));
+            shl_node.children.push(k_cid);
+            let shl_id = eg.add(shl_node);
+            let mut neg = ENode::new(PhaseOp::Neg, vec![shl_id], ty).with_effect(eff);
+            neg.hir_node = hir_node;
+            let rhs = eg.add(neg);
             let (merged, did) = eg.union_sound(cid, rhs);
             if did {
                 records.push(RewriteRecord {
@@ -1690,7 +2490,7 @@ impl RewriteRule for FloatStrengthReduction {
     fn apply(&self, eg: &mut EGraph) -> Vec<RewriteRecord> {
         let mut adds: Vec<(EClassId, ENode, f64, u16, Option<NodeId>, String)> = Vec::new();
 
-        for (cid, cls) in eg.canonical_classes() {
+        for (cid, cls) in eg.canonical_classes_iter() {
             if !class_is_fusion_safe(eg, cid) {
                 continue;
             }
@@ -1720,6 +2520,9 @@ impl RewriteRule for FloatStrengthReduction {
                     None
                 };
                 if let Some((inv, tag)) = recip_opt {
+                    if class_has_op_first_child(eg, cls, &PhaseOp::Mul, a) {
+                        continue;
+                    }
                     let mut mul = ENode::new(PhaseOp::Mul, vec![a], node.ty)
                         .with_effect(EffectMask::from_raw(
                             node.effect_mask.bits() & !EffectMask::MAY_TRAP,
@@ -1794,10 +2597,10 @@ impl RewriteRule for FastMathFloatIdentity {
     }
 
     fn apply(&self, eg: &mut EGraph) -> Vec<RewriteRecord> {
-        let mut merges: Vec<(EClassId, EClassId, Option<NodeId>, String)> = Vec::new();
-        let mut const_zeros: Vec<(EClassId, u16, Option<NodeId>, String)> = Vec::new();
+        let mut merges: Vec<(EClassId, EClassId, Option<NodeId>, &'static str)> = Vec::new();
+        let mut const_zeros: Vec<(EClassId, u16, Option<NodeId>, &'static str)> = Vec::new();
 
-        for (cid, cls) in eg.canonical_classes() {
+        for (cid, cls) in eg.canonical_classes_iter() {
             if !class_is_reorderable_pure(eg, cid) {
                 continue;
             }
@@ -1820,7 +2623,7 @@ impl RewriteRule for FastMathFloatIdentity {
                                         cid,
                                         inner.children[0],
                                         node.hir_node,
-                                        "fast_math: -(-x) -> x".into(),
+                                        "fast_math: -(-x) -> x",
                                     ));
                                 }
                             }
@@ -1828,33 +2631,33 @@ impl RewriteRule for FastMathFloatIdentity {
                     }
                     (PhaseOp::Div, &[a, b]) => {
                         if matches!(find_float_const(eg, b), Some((v, _)) if v == 1.0) {
-                            merges.push((cid, a, node.hir_node, "fast_math: x / 1.0 -> x".into()));
+                            merges.push((cid, a, node.hir_node, "fast_math: x / 1.0 -> x"));
                         }
                     }
                     (PhaseOp::Add, &[a, b]) => {
                         if matches!(find_float_const(eg, b), Some((v, _)) if v == 0.0 && v.is_sign_positive()) {
-                            merges.push((cid, a, node.hir_node, "fast_math: x + 0.0 -> x".into()));
+                            merges.push((cid, a, node.hir_node, "fast_math: x + 0.0 -> x"));
                         } else if matches!(find_float_const(eg, a), Some((v, _)) if v == 0.0 && v.is_sign_positive()) {
-                            merges.push((cid, b, node.hir_node, "fast_math: 0.0 + x -> x".into()));
+                            merges.push((cid, b, node.hir_node, "fast_math: 0.0 + x -> x"));
                         }
                     }
                     (PhaseOp::Sub, &[a, b]) => {
                         if matches!(find_float_const(eg, b), Some((v, _)) if v == 0.0 && v.is_sign_positive()) {
-                            merges.push((cid, a, node.hir_node, "fast_math: x - 0.0 -> x".into()));
+                            merges.push((cid, a, node.hir_node, "fast_math: x - 0.0 -> x"));
                         } else if eg.find(a) == eg.find(b) && class_is_reorderable_pure(eg, a) {
                             const_zeros.push((
                                 cid,
                                 width,
                                 node.hir_node,
-                                "fast_math: x - x -> 0.0".into(),
+                                "fast_math: x - x -> 0.0",
                             ));
                         }
                     }
                     (PhaseOp::Mul, &[a, b]) => {
                         if matches!(find_float_const(eg, b), Some((v, _)) if v == 1.0) {
-                            merges.push((cid, a, node.hir_node, "fast_math: x * 1.0 -> x".into()));
+                            merges.push((cid, a, node.hir_node, "fast_math: x * 1.0 -> x"));
                         } else if matches!(find_float_const(eg, a), Some((v, _)) if v == 1.0) {
-                            merges.push((cid, b, node.hir_node, "fast_math: 1.0 * x -> x".into()));
+                            merges.push((cid, b, node.hir_node, "fast_math: 1.0 * x -> x"));
                         } else if matches!(find_float_const(eg, b), Some((v, _)) if v == 0.0 && v.is_sign_positive())
                             && class_is_reorderable_pure(eg, a)
                         {
@@ -1862,7 +2665,7 @@ impl RewriteRule for FastMathFloatIdentity {
                                 cid,
                                 width,
                                 node.hir_node,
-                                "fast_math: x * 0.0 -> 0.0".into(),
+                                "fast_math: x * 0.0 -> 0.0",
                             ));
                         } else if matches!(find_float_const(eg, a), Some((v, _)) if v == 0.0 && v.is_sign_positive())
                             && class_is_reorderable_pure(eg, b)
@@ -1871,7 +2674,7 @@ impl RewriteRule for FastMathFloatIdentity {
                                 cid,
                                 width,
                                 node.hir_node,
-                                "fast_math: 0.0 * x -> 0.0".into(),
+                                "fast_math: 0.0 * x -> 0.0",
                             ));
                         }
                     }
@@ -1882,17 +2685,23 @@ impl RewriteRule for FastMathFloatIdentity {
 
         let mut records = Vec::new();
         for (a, b, hir_node, detail) in merges {
+            if eg.find(a) == eg.find(b) {
+                continue;
+            }
             let (merged, did) = eg.union_sound(a, b);
             if did {
                 records.push(RewriteRecord {
                     rule_name: self.name().into(),
                     target_class: merged,
                     hir_node,
-                    detail,
+                    detail: detail.into(),
                 });
             }
         }
         for (cid, width, hir_node, detail) in const_zeros {
+            if class_has_float_const_zero(eg, cid, width) {
+                continue;
+            }
             let zero = eg.add(
                 ENode::new(
                     PhaseOp::ConstFloat {
@@ -1910,7 +2719,7 @@ impl RewriteRule for FastMathFloatIdentity {
                     rule_name: self.name().into(),
                     target_class: merged,
                     hir_node,
-                    detail,
+                    detail: detail.into(),
                 });
             }
         }
@@ -1933,7 +2742,7 @@ impl RewriteRule for FmaFusion {
     fn apply(&self, eg: &mut EGraph) -> Vec<RewriteRecord> {
         let mut to_add: Vec<(EClassId, ENode, Option<NodeId>, String)> = Vec::new();
 
-        for (cid, cls) in eg.canonical_classes() {
+        for (cid, cls) in eg.canonical_classes_iter() {
             if !class_is_fusion_safe(eg, cid) {
                 continue;
             }
@@ -1996,6 +2805,9 @@ impl RewriteRule for FmaFusion {
                             } else {
                                 (PhaseOp::Fnma, "c - a * b -> fnma(a, b, c)")
                             };
+                            if class_has_op_3(eg, cls, &fused_op, a, b, acc_cid) {
+                                continue;
+                            }
                             let mut fma = ENode::new(fused_op, vec![a, b, acc_cid], add_node.ty)
                                 .with_fast_math(fused_fast)
                                 .with_par_reduce(fused_par)
@@ -2049,9 +2861,9 @@ impl RewriteRule for AssociativeReassoc {
     fn apply(&self, eg: &mut EGraph) -> Vec<RewriteRecord> {
         const MAX_CLASS_NODES: usize = 24;
         const MAX_NEW_PER_ITER: usize = 512;
-        let mut to_add: Vec<(EClassId, ENode, ENode, Option<NodeId>, String)> = Vec::new();
+        let mut to_add: Vec<(EClassId, ENode, ENode, Option<NodeId>, &'static str)> = Vec::new();
 
-        'outer_classes: for (cid, cls) in eg.canonical_classes() {
+        'outer_classes: for (cid, cls) in eg.canonical_classes_iter() {
             if cls.nodes.len() >= MAX_CLASS_NODES || !class_is_reorderable_pure(eg, cid) {
                 continue;
             }
@@ -2089,6 +2901,23 @@ impl RewriteRule for AssociativeReassoc {
                             let a = inner.children[0];
                             let b = inner.children[1];
                             let c = y;
+                            let (fa, fb, fc) = (eg.find(a), eg.find(b), eg.find(c));
+                            let already = cls.nodes.iter().any(|n| {
+                                n.op == outer.op
+                                    && n.children.len() == 2
+                                    && eg.find(n.children[0]) == fa
+                                    && eg.class(n.children[1]).is_some_and(|rc| {
+                                        rc.nodes.iter().any(|rn| {
+                                            rn.op == outer.op
+                                                && rn.children.len() == 2
+                                                && eg.find(rn.children[0]) == fb
+                                                && eg.find(rn.children[1]) == fc
+                                        })
+                                    })
+                            });
+                            if already {
+                                continue;
+                            }
                             let combined_eff = outer.effect_mask.union(inner.effect_mask);
                             let bc = ENode::new(outer.op.clone(), vec![b, c], outer.ty)
                                 .with_fast_math(eff_fast)
@@ -2098,20 +2927,14 @@ impl RewriteRule for AssociativeReassoc {
                                 .with_fast_math(eff_fast)
                                 .with_par_reduce(eff_par)
                                 .with_effect(combined_eff);
-                            let reason = if outer.ty.is_integer() {
-                                "int"
+                            let detail = if outer.ty.is_integer() {
+                                "int: (a op b) op c -> a op (b op c)"
                             } else if eff_fast {
-                                "fast_math"
+                                "fast_math: (a op b) op c -> a op (b op c)"
                             } else {
-                                "par_reduce"
+                                "par_reduce: (a op b) op c -> a op (b op c)"
                             };
-                            to_add.push((
-                                cid,
-                                bc,
-                                abc,
-                                outer.hir_node,
-                                format!("{reason}: (a op b) op c -> a op (b op c)"),
-                            ));
+                            to_add.push((cid, bc, abc, outer.hir_node, detail));
                             if to_add.len() >= MAX_NEW_PER_ITER {
                                 break 'outer_classes;
                             }
@@ -2135,7 +2958,7 @@ impl RewriteRule for AssociativeReassoc {
                     rule_name: self.name().into(),
                     target_class: merged,
                     hir_node,
-                    detail,
+                    detail: detail.into(),
                 });
             }
         }
@@ -2163,7 +2986,7 @@ impl RewriteRule for MatMulBiasReluFusion {
     fn apply(&self, eg: &mut EGraph) -> Vec<RewriteRecord> {
         let mut to_add: Vec<(EClassId, ENode, Option<NodeId>, String)> = Vec::new();
 
-        for (cid, cls) in eg.canonical_classes() {
+        for (cid, cls) in eg.canonical_classes_iter() {
             if !class_is_fusion_safe(eg, cid) {
                 continue;
             }

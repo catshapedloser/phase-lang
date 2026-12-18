@@ -1,9 +1,86 @@
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use phase_hir::effect;
 use serde::{Deserialize, Serialize};
 
 use crate::ir::{EClassId, ENode, ENodeKey, EffectMask, PhaseOp};
+
+/// Fast, deterministic non-cryptographic hasher (FxHash) for internal e-graph hashconsing
+/// and rebuild deduplication. Zero external dependencies, 100% deterministic across runs.
+#[derive(Default)]
+pub(crate) struct FxHasher {
+    hash: u64,
+}
+
+const FX_K: u64 = 0x517c_c1b7_2722_0a95;
+
+impl FxHasher {
+    #[inline]
+    fn add_word(&mut self, word: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ word).wrapping_mul(FX_K);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            let w = u64::from_ne_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]);
+            self.add_word(w);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let w = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
+            self.add_word(w);
+            bytes = &bytes[4..];
+        }
+        if bytes.len() >= 2 {
+            let w = u16::from_ne_bytes([bytes[0], bytes[1]]) as u64;
+            self.add_word(w);
+            bytes = &bytes[2..];
+        }
+        if let Some(&b) = bytes.first() {
+            self.add_word(b as u64);
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.add_word(i as u64);
+    }
+
+    #[inline]
+    fn write_u16(&mut self, i: u16) {
+        self.add_word(i as u64);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add_word(i as u64);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add_word(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add_word(i as u64);
+    }
+}
+
+pub(crate) type FxBuildHasher = BuildHasherDefault<FxHasher>;
+pub(crate) type FxHashMap<K, V> = HashMap<K, V, FxBuildHasher>;
+pub(crate) type FxHashSet<K> = HashSet<K, FxBuildHasher>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EClass {
@@ -19,19 +96,21 @@ pub struct EClass {
 pub struct EGraph {
     parent: Vec<u32>,
     classes: Vec<Option<EClass>>,
-    memo: HashMap<ENodeKey, EClassId>,
+    memo: FxHashMap<ENodeKey, EClassId>,
     pending: Vec<EClassId>,
     mem_epoch: u64,
+    node_count: usize,
 }
 
 impl Default for EGraph {
     fn default() -> Self {
         Self {
-            parent: Vec::new(),
-            classes: Vec::new(),
-            memo: HashMap::new(),
+            parent: Vec::with_capacity(64),
+            classes: Vec::with_capacity(64),
+            memo: FxHashMap::with_capacity_and_hasher(64, FxBuildHasher::default()),
             pending: Vec::new(),
             mem_epoch: 1,
+            node_count: 0,
         }
     }
 }
@@ -68,7 +147,9 @@ impl EGraph {
         let n = raw_classes.len();
         let mut parent = Vec::with_capacity(n);
         let mut classes = Vec::with_capacity(n);
+        let mut node_count = 0usize;
         for (i, nodes) in raw_classes.into_iter().enumerate() {
+            node_count += nodes.len();
             parent.push(i as u32);
             classes.push(Some(EClass {
                 id: EClassId(i as u32),
@@ -80,9 +161,10 @@ impl EGraph {
         let mut eg = Self {
             parent,
             classes,
-            memo: HashMap::new(),
+            memo: FxHashMap::with_hasher(FxBuildHasher::default()),
             pending: Vec::new(),
             mem_epoch: 1,
+            node_count,
         };
         eg.recompute_all_effect_masks();
         eg
@@ -96,17 +178,15 @@ impl EGraph {
         self.classes.len()
     }
 
+    #[inline]
     pub fn total_nodes(&self) -> usize {
-        self.classes
-            .iter()
-            .filter_map(|c| c.as_ref())
-            .map(|c| c.nodes.len())
-            .sum()
+        self.node_count
     }
 
     #[inline]
     pub fn find(&self, mut id: EClassId) -> EClassId {
-        while (id.0 as usize) < self.parent.len() {
+        let len = self.parent.len();
+        while (id.0 as usize) < len {
             let p = self.parent[id.0 as usize];
             if p == id.0 {
                 break;
@@ -116,24 +196,31 @@ impl EGraph {
         id
     }
 
+    /// Iterative single-pass path-halving union-find.
     #[inline]
-    pub fn find_mut(&mut self, id: EClassId) -> EClassId {
-        let root = self.find(id);
-        let mut cur = id;
-        while cur != root {
-            let next = EClassId(self.parent[cur.0 as usize]);
-            self.parent[cur.0 as usize] = root.0;
-            cur = next;
+    pub fn find_mut(&mut self, mut id: EClassId) -> EClassId {
+        let len = self.parent.len();
+        while (id.0 as usize) < len {
+            let p = self.parent[id.0 as usize];
+            if p == id.0 {
+                break;
+            }
+            let gp = self.parent[p as usize];
+            self.parent[id.0 as usize] = gp;
+            id = EClassId(gp);
         }
-        root
+        id
     }
 
+    #[inline]
     pub fn class(&self, id: EClassId) -> Option<&EClass> {
         let cid = self.find(id);
         self.classes.get(cid.as_usize()).and_then(|c| c.as_ref())
     }
 
-    pub fn canonical_classes(&self) -> Vec<(EClassId, &EClass)> {
+    /// Zero-allocation iterator over all canonical e-classes.
+    #[inline]
+    pub fn canonical_classes_iter(&self) -> impl Iterator<Item = (EClassId, &EClass)> {
         self.classes
             .iter()
             .enumerate()
@@ -142,7 +229,10 @@ impl EGraph {
                     .filter(|_| self.parent[idx] == idx as u32)
                     .map(|cls| (EClassId(idx as u32), cls))
             })
-            .collect()
+    }
+
+    pub fn canonical_classes(&self) -> Vec<(EClassId, &EClass)> {
+        self.canonical_classes_iter().collect()
     }
 
     /// Transitive effect mask across `id` and all reachable child e-classes (O(1) cached).
@@ -209,8 +299,7 @@ impl EGraph {
                 continue;
             }
             cls.effect_mask = EffectMask::from_raw(next);
-            let parents: Vec<EClassId> = cls.parents.iter().map(|&(p, _)| p).collect();
-            for p in parents {
+            for &(p, _) in &cls.parents {
                 stack.push(p);
             }
         }
@@ -226,42 +315,37 @@ impl EGraph {
             node.mem_epoch = self.mem_epoch;
         }
         let non_cse = is_non_cse_node(&node);
-        let key = node.canonical_key(|c| self.find(c));
-
-        // Never CSE / hashcons barrier, REGION_ALLOC, or TENSOR_AD operations.
-        // MEM_READ operations include `mem_epoch` in `key`, so loads across a MEM_WRITE
-        // barrier never CSE together.
-        if !non_cse {
-            if let Some(&existing) = self.memo.get(&key) {
+        // Children are already canonicalized above; no redundant find() needed.
+        let key = if non_cse {
+            None
+        } else {
+            let k = node.canonical_key(|c| c);
+            if let Some(&existing) = self.memo.get(&k) {
                 return self.find_mut(existing);
             }
-        }
+            Some(k)
+        };
 
         let id = EClassId(self.parent.len() as u32);
         self.parent.push(id.0);
 
-        for (child_idx, &ch) in node.children.iter().enumerate() {
-            let c_root = self.find_mut(ch);
-            if let Some(Some(ch_cls)) = self.classes.get_mut(c_root.as_usize()) {
-                ch_cls.parents.push((id, child_idx));
-            }
-        }
-
         let mut mask_bits = node.effect_mask.bits();
-        for &ch in &node.children {
-            let c_root = self.find(ch);
-            if let Some(Some(ch_cls)) = self.classes.get(c_root.as_usize()) {
+        for (child_idx, &ch) in node.children.iter().enumerate() {
+            if let Some(Some(ch_cls)) = self.classes.get_mut(ch.as_usize()) {
+                ch_cls.parents.push((id, child_idx));
                 mask_bits |= ch_cls.effect_mask.bits();
             }
         }
+
         self.classes.push(Some(EClass {
             id,
             nodes: vec![node],
             parents: Vec::new(),
             effect_mask: EffectMask::from_raw(mask_bits),
         }));
-        if !non_cse {
-            self.memo.insert(key, id);
+        self.node_count += 1;
+        if let Some(k) = key {
+            self.memo.insert(k, id);
         }
         id
     }
@@ -328,11 +412,24 @@ impl EGraph {
 
     /// Restore congruence closure after unions.
     pub fn rebuild(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let mut todo: Vec<EClassId> = Vec::new();
+        let mut touched_parents: Vec<EClassId> = Vec::new();
+        let mut seen_classes: FxHashSet<EClassId> =
+            FxHashSet::with_capacity_and_hasher(self.pending.len() * 2, FxBuildHasher::default());
+        let mut seen_parents: FxHashSet<EClassId> =
+            FxHashSet::with_hasher(FxBuildHasher::default());
+
         while !self.pending.is_empty() {
-            let todo: Vec<EClassId> = self.pending.drain(..).collect();
-            let mut touched_parents = Vec::new();
-            let mut seen_classes = HashSet::new();
-            for c in todo {
+            todo.clear();
+            todo.append(&mut self.pending);
+            touched_parents.clear();
+            seen_classes.clear();
+            seen_parents.clear();
+
+            for &c in &todo {
                 let rc = self.find_mut(c);
                 if !seen_classes.insert(rc) {
                     continue;
@@ -343,9 +440,11 @@ impl EGraph {
                 self.canonicalize_class(rc);
             }
 
-            for p in touched_parents {
+            for &p in &touched_parents {
                 let rp = self.find_mut(p);
-                self.canonicalize_class(rp);
+                if seen_parents.insert(rp) {
+                    self.canonicalize_class(rp);
+                }
             }
         }
     }
@@ -355,46 +454,78 @@ impl EGraph {
             return;
         };
 
-        let mut seen_keys: HashMap<ENodeKey, usize> = HashMap::new();
-        let mut new_nodes: Vec<ENode> = Vec::new();
-        let mut barrier_nodes: Vec<ENode> = Vec::new();
+        let old_len = cls.nodes.len();
         let mut to_union: Vec<EClassId> = Vec::new();
 
-        for mut node in cls.nodes.drain(..) {
+        if old_len == 1 {
+            // Fast path: single-node e-class needs zero seen_keys HashSet allocation.
+            let mut node = cls.nodes.pop().unwrap();
             for ch in &mut node.children {
                 *ch = self.find_mut(*ch);
             }
-            if is_non_cse_node(&node) {
-                barrier_nodes.push(node);
-                continue;
-            }
-            let key = node.canonical_key(|c| self.find(c));
-            if let Some(&existing_cls) = self.memo.get(&key) {
-                let canon_existing = self.find_mut(existing_cls);
-                if canon_existing != cid {
-                    to_union.push(canon_existing);
+            if !is_non_cse_node(&node) {
+                let key = node.canonical_key(|c| c);
+                if let Some(slot) = self.memo.get_mut(&key) {
+                    let existing_cls = *slot;
+                    *slot = cid;
+                    let canon_existing = self.find_mut(existing_cls);
+                    if canon_existing != cid {
+                        to_union.push(canon_existing);
+                    }
+                } else {
+                    self.memo.insert(key, cid);
                 }
             }
-            self.memo.insert(key.clone(), cid);
-            if !seen_keys.contains_key(&key) {
-                let idx = new_nodes.len();
-                seen_keys.insert(key, idx);
-                new_nodes.push(node);
+            cls.nodes.push(node);
+        } else {
+            let mut seen_keys: FxHashSet<ENodeKey> =
+                FxHashSet::with_capacity_and_hasher(old_len, FxBuildHasher::default());
+            let mut new_nodes: Vec<ENode> = Vec::with_capacity(old_len);
+            let mut barrier_nodes: Vec<ENode> = Vec::new();
+
+            for mut node in cls.nodes.drain(..) {
+                for ch in &mut node.children {
+                    *ch = self.find_mut(*ch);
+                }
+                if is_non_cse_node(&node) {
+                    barrier_nodes.push(node);
+                    continue;
+                }
+                let key = node.canonical_key(|c| c);
+                if let Some(slot) = self.memo.get_mut(&key) {
+                    let existing_cls = *slot;
+                    *slot = cid;
+                    let canon_existing = self.find_mut(existing_cls);
+                    if canon_existing != cid {
+                        to_union.push(canon_existing);
+                    }
+                    if seen_keys.insert(key) {
+                        new_nodes.push(node);
+                    }
+                } else {
+                    if seen_keys.insert(key.clone()) {
+                        new_nodes.push(node);
+                    }
+                    self.memo.insert(key, cid);
+                }
             }
+
+            new_nodes.extend(barrier_nodes);
+            let new_len = new_nodes.len();
+            self.node_count = self.node_count + new_len - old_len;
+            cls.nodes = new_nodes;
         }
 
-        new_nodes.extend(barrier_nodes);
-        cls.nodes = new_nodes;
-
-        let mut seen_parents = HashSet::new();
-        let mut canon_parents = Vec::with_capacity(cls.parents.len());
-        for (p, idx) in cls.parents {
-            let rp = self.find_mut(p);
-            if seen_parents.insert((rp, idx)) {
-                canon_parents.push((rp, idx));
+        // Canonicalize & deduplicate parent pointers without HashSet allocation.
+        if cls.parents.len() == 1 {
+            cls.parents[0].0 = self.find_mut(cls.parents[0].0);
+        } else if cls.parents.len() > 1 {
+            for (p, _) in &mut cls.parents {
+                *p = self.find_mut(*p);
             }
+            cls.parents.sort_unstable();
+            cls.parents.dedup();
         }
-        cls.parents = canon_parents;
         self.classes[cid.as_usize()] = Some(cls);
 
         for other in to_union {

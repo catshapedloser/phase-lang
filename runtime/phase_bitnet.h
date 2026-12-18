@@ -74,7 +74,7 @@ float phase_bitnet_cpu_quant_act_f32_to_i8(
     uint32_t *x_bp16_out
 );
 
-/* Hoisted-streaming ARMv9 SME2 `BMOPA`/`BMOPS` GEMV & MatMul (falls back cleanly if !SME2) */
+/* SIMD-accelerated CPU GEMV/MatMul/GEMM: ARMv9 SME2, x86_64 AVX-512F/BW & AVX2, ARM64 NEON, and LUT-4 scalar fallback */
 void phase_bitnet_cpu_gemv_t2(
     const phase_bitnet_t2_t *w,
     const float *x,
