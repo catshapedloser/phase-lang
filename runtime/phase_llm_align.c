@@ -286,3 +286,29 @@ bool phase_align_grpo_advantages(
     }
     return true;
 }
+
+phase_align_pref_out_t phase_align_slic_loss(
+    double logp_w,
+    size_t len_w,
+    double logp_l,
+    double gamma,
+    double lambda_cal
+) {
+    phase_align_pref_out_t out = {0.0, 0.0, 0.0, 0.0, false};
+    if (len_w == 0u) return out;
+    double delta = logp_w - logp_l;
+    double hinge = gamma - delta;
+    double nll_scale = lambda_cal / (double)len_w;
+    out.margin = delta - gamma;
+    out.win = (delta > gamma);
+    if (hinge > 0.0) {
+        out.loss = hinge + nll_scale * (-logp_w);
+        out.grad_logp_w = -1.0 - nll_scale;
+        out.grad_logp_l = 1.0;
+    } else {
+        out.loss = nll_scale * (-logp_w);
+        out.grad_logp_w = -nll_scale;
+        out.grad_logp_l = 0.0;
+    }
+    return out;
+}

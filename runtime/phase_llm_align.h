@@ -164,6 +164,23 @@ bool phase_align_grpo_advantages(
     double *out_adv
 );
 
+
+/*
+ * SLiC-HF (Sequence Likelihood Calibration, Zhao et al. 2023; ref-free hinge + NLL).
+ * Zero exp(), zero log(), zero reference-model memory:
+ *   delta = logp_w - logp_l
+ *   loss  = max(0, gamma - delta) + lambda_cal * (-logp_w / len_w)
+ * Stops updating the ranking margin once delta >= gamma, preventing overfitting
+ * on deterministic compiler-verified Phase pass/fail pairs.
+ */
+phase_align_pref_out_t phase_align_slic_loss(
+    double logp_w,
+    size_t len_w,
+    double logp_l,
+    double gamma,
+    double lambda_cal
+);
+
 #ifdef __cplusplus
 }
 #endif

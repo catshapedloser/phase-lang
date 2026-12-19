@@ -278,6 +278,35 @@ int main(void) {
         assert(isfinite(sink));
         printf("[PASS] grpo_advantages (G=4, 1M ops): %.2f ns/op (zero_mean=OK, tie_zero=OK, guards=OK)\n", ns);
     }
+    {
+        /* SLiC-HF hinge + NLL calibration: active hinge, saturated margin, guard, FD check */
+        phase_align_pref_out_t act = phase_align_slic_loss(-2.0, 4u, -2.5, 1.0, 0.4);
+        assert(!act.win && fabs(act.loss - 0.70) < 1e-12);
+        const double eps = 1e-6;
+        double fdw = (phase_align_slic_loss(-2.0 + eps, 4u, -2.5, 1.0, 0.4).loss -
+                      phase_align_slic_loss(-2.0 - eps, 4u, -2.5, 1.0, 0.4).loss) / (2.0 * eps);
+        double fdl = (phase_align_slic_loss(-2.0, 4u, -2.5 + eps, 1.0, 0.4).loss -
+                      phase_align_slic_loss(-2.0, 4u, -2.5 - eps, 1.0, 0.4).loss) / (2.0 * eps);
+        double max_err = fmax(fabs(act.grad_logp_w - fdw), fabs(act.grad_logp_l - fdl));
+        assert(max_err < 1e-8);
+        phase_align_pref_out_t sat = phase_align_slic_loss(-1.0, 4u, -3.0, 1.0, 0.4);
+        assert(sat.win && fabs(sat.loss - 0.10) < 1e-12 && sat.grad_logp_l == 0.0);
+        phase_align_pref_out_t bad = phase_align_slic_loss(-1.0, 0u, -3.0, 1.0, 0.4);
+        assert(bad.loss == 0.0 && !bad.win);
+        printf("[PASS] slic_loss_grad: act=%.4f sat=%.4f max|a-fd|=%.2e (zero-exp hinge+NLL, guards=OK)\n",
+               act.loss, sat.loss, max_err);
+        volatile double sink = 0.0;
+        struct timespec st0, st1;
+        clock_gettime(CLOCK_MONOTONIC, &st0);
+        for (int i = 0; i < 1000000; ++i) {
+            phase_align_pref_out_t r = phase_align_slic_loss(-2.0 - 1e-7 * (double)i, 4u, -2.5, 1.0, 0.4);
+            sink += r.loss;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &st1);
+        double ns = ((double)(st1.tv_sec - st0.tv_sec) * 1e9 + (double)(st1.tv_nsec - st0.tv_nsec)) / 1000000.0;
+        assert(sink > 0.0);
+        printf("[PASS] slic_bench (1M ops): slic=%.2f ns/op (ref-free zero-exp)\n", ns);
+    }
     printf("ALL_ALIGN_TESTS=PASS\n");
     return 0;
 }
