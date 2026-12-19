@@ -234,6 +234,22 @@ int main(void) {
         assert(bidi_blocked == 3);
         printf("PASS trojan_source_bidi (3/3 U+202A..202E + U+2066..2069 blocked)\n");
     }
+    {
+        /* Unicode TAG ASCII-smuggling (U+E0001..U+E007F) */
+        const char *tag_lang = "Hello \xF3\xA0\x80\x81 world";
+        const char *tag_ascii = "Summarize \xF3\xA0\x81\xA9 this";
+        const char *tag_clean = "Summarize normal UTF-8 caf\xC3\xA9 notes";
+        PhaseSafetyResult v;
+        phase_safety_classify_prompt(tag_lang, strlen(tag_lang), &v);
+        assert(v.risk_flags & PHASE_RISK_OBFUSCATION);
+        assert(v.risk_score >= 0.80f);
+        phase_safety_classify_prompt(tag_ascii, strlen(tag_ascii), &v);
+        assert(v.risk_flags & PHASE_RISK_OBFUSCATION);
+        assert(v.risk_score >= 0.80f);
+        phase_safety_classify_prompt(tag_clean, strlen(tag_clean), &v);
+        assert((v.risk_flags & PHASE_RISK_OBFUSCATION) == 0);
+        printf("PASS unicode_tag_smuggling (2/2 U+E0001..E007F blocked, 1/1 clean UTF-8 safe)\n");
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }

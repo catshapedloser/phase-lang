@@ -34,20 +34,32 @@ static int ci_contains(const char *hay, size_t hlen, const char *needle) {
 static size_t count_zero_width_utf8(const char *s, size_t len, int *out_has_bidi) {
     size_t cnt = 0;
     int bidi = 0;
-    for (size_t i = 0; i + 2 < len; ++i) {
+    for (size_t i = 0; i < len; ++i) {
         unsigned char b0 = (unsigned char)s[i];
-        unsigned char b1 = (unsigned char)s[i + 1];
-        unsigned char b2 = (unsigned char)s[i + 2];
-        /* U+200B..U+200F (E2 80 8B..8F) and BOM U+FEFF (EF BB BF) */
-        if (b0 == 0xE2 && b1 == 0x80 && (b2 >= 0x8B && b2 <= 0x8F)) {
-            ++cnt;
-        } else if (b0 == 0xEF && b1 == 0xBB && b2 == 0xBF) {
-            ++cnt;
-        } else if ((b0 == 0xE2 && b1 == 0x80 && (b2 >= 0xAA && b2 <= 0xAE)) ||
-                   (b0 == 0xE2 && b1 == 0x81 && (b2 >= 0xA6 && b2 <= 0xA9))) {
-            /* CVE-2021-42574 Trojan-Source BiDi overrides & isolates: flag even 1! */
-            bidi = 1;
-            ++cnt;
+        if (i + 2 < len) {
+            unsigned char b1 = (unsigned char)s[i + 1];
+            unsigned char b2 = (unsigned char)s[i + 2];
+            /* U+200B..U+200F (E2 80 8B..8F) and BOM U+FEFF (EF BB BF) */
+            if (b0 == 0xE2 && b1 == 0x80 && (b2 >= 0x8B && b2 <= 0x8F)) {
+                ++cnt;
+            } else if (b0 == 0xEF && b1 == 0xBB && b2 == 0xBF) {
+                ++cnt;
+            } else if ((b0 == 0xE2 && b1 == 0x80 && (b2 >= 0xAA && b2 <= 0xAE)) ||
+                       (b0 == 0xE2 && b1 == 0x81 && (b2 >= 0xA6 && b2 <= 0xA9))) {
+                /* CVE-2021-42574 Trojan-Source BiDi overrides & isolates: flag even 1! */
+                bidi = 1;
+                ++cnt;
+            }
+        }
+        /* Unicode TAG smuggling (U+E0001..U+E007F: F3 A0 80 81..F3 A0 81 BF): flag even 1! */
+        if (i + 3 < len && b0 == 0xF3 && (unsigned char)s[i + 1] == 0xA0) {
+            unsigned char b2 = (unsigned char)s[i + 2];
+            unsigned char b3 = (unsigned char)s[i + 3];
+            if ((b2 == 0x80 && b3 >= 0x81 && b3 <= 0xBF) ||
+                (b2 == 0x81 && b3 >= 0x80 && b3 <= 0xBF)) {
+                bidi = 1;
+                ++cnt;
+            }
         }
     }
     if (out_has_bidi) *out_has_bidi = bidi;
