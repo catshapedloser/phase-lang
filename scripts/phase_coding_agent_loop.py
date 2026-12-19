@@ -129,6 +129,18 @@ def run_eval():
             "fix_old": "return id(1, 2)",
             "fix_new": "return id(1)",
         },
+        {
+            "id": "missing_mut_kw",
+            "buggy": "fn acc(n: i64) -> i64 {\n  let sum = 0\n  sum = sum + n\n  return sum\n}\n",
+            "fix_old": "let sum = 0",
+            "fix_new": "let mut sum = 0",
+        },
+        {
+            "id": "missing_region_alloc",
+            "buggy": "fn mk(n: usize) -> f32 {\n  let a = alloc<f32>(n)\n  return a[0]\n}\n",
+            "fix_old": "  let a = alloc<f32>(n)\n  return a[0]\n",
+            "fix_new": "  region buf {\n    let a = alloc<f32>(n) in buf\n    return a[0]\n  }\n",
+        },
     ]
 
     t_eval = time.perf_counter()
