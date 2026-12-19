@@ -323,5 +323,40 @@ int main(void) {
         printf("[PASS] lob_microprice_skew (1M ops): %.2f ms (%.2f ns/op, mp=%.1f imb=%+.1f skew=%+.1f, guards=OK)\n",
                dt, dt * 1000000.0 / 1000000.0, mp, imb, skew);
     }
+    {
+        /* O(occupied levels) top-N cumulative depth imbalance + guards + 1M-op bench */
+        phase_lob_t db;
+        phase_lob_init(&db);
+        uint64_t bs = 0u, as = 0u;
+        double imb = 0.0;
+        assert(!phase_lob_depth_imbalance(NULL, 3u, &bs, &as, &imb));
+        assert(!phase_lob_depth_imbalance(&db, 0u, &bs, &as, &imb));
+        assert(!phase_lob_depth_imbalance(&db, 3u, &bs, &as, &imb));
+        /* 4 bid levels (100, 99, 98, 97) and 4 ask levels (101, 102, 103, 104) */
+        phase_lob_add(&db, true, 100u, 300u);
+        phase_lob_add(&db, true,  99u, 200u);
+        phase_lob_add(&db, true,  98u, 100u);
+        phase_lob_add(&db, true,  97u, 999u); /* excluded at top_n=3 */
+        phase_lob_add(&db, false, 101u, 100u);
+        phase_lob_add(&db, false, 102u, 100u);
+        phase_lob_add(&db, false, 103u, 200u);
+        phase_lob_add(&db, false, 104u, 999u); /* excluded at top_n=3 */
+        /* top_n=3: bid=600, ask=400 -> imb=(600-400)/1000=+0.2 */
+        assert(phase_lob_depth_imbalance(&db, 3u, &bs, &as, &imb));
+        assert(bs == 600u && as == 400u && fabs(imb - 0.2) < 1e-12);
+        /* top_n=1 matches L1 imbalance: bid=300, ask=100 -> imb=+0.5 */
+        assert(phase_lob_depth_imbalance(&db, 1u, &bs, &as, &imb));
+        assert(bs == 300u && as == 100u && fabs(imb - 0.5) < 1e-12);
+        double acc = 0.0;
+        uint64_t t0 = now_ns();
+        for (int i = 0; i < 1000000; ++i) {
+            (void)phase_lob_depth_imbalance(&db, 3u, &bs, &as, &imb);
+            acc += imb;
+        }
+        double dt = (double)(now_ns() - t0) / 1e6;
+        assert(acc > 0.0);
+        printf("[PASS] lob_depth_imbalance (1M ops, top3): %.2f ms (%.2f ns/op, b=%llu a=%llu imb=%+.2f, guards=OK)\n",
+               dt, dt * 1000000.0 / 1000000.0, (unsigned long long)bs, (unsigned long long)as, imb);
+    }
     return 0;
 }

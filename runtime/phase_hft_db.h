@@ -122,6 +122,20 @@ bool phase_lob_microprice_skew(
     double *out_skew_ticks
 );
 
+
+/* O(occupied levels) top-N cumulative order-book imbalance (zero empty-tick scan).
+ * Walks up to top_n occupied levels on bid_map (descending via clzll) and
+ * ask_map (ascending via ctzll), returning:
+ *   imbalance = (bid_sum - ask_sum) / (bid_sum + ask_sum) in [-1, +1].
+ * Returns false on NULL, top_n == 0, or zero cumulative volume on both sides. */
+bool phase_lob_depth_imbalance(
+    const phase_lob_t *lob,
+    uint32_t top_n,
+    uint64_t *out_bid_sum,
+    uint64_t *out_ask_sum,
+    double *out_imbalance
+);
+
 #ifdef __cplusplus
 }
 #endif

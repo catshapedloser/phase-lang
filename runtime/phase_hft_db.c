@@ -433,3 +433,53 @@ bool phase_lob_microprice_skew(
     if (out_skew_ticks) *out_skew_ticks = mp - mid;
     return true;
 }
+
+bool phase_lob_depth_imbalance(
+    const phase_lob_t *lob,
+    uint32_t top_n,
+    uint64_t *out_bid_sum,
+    uint64_t *out_ask_sum,
+    double *out_imbalance
+) {
+    if (!lob || top_n == 0u) return false;
+    uint64_t bid_sum = 0u;
+    uint64_t ask_sum = 0u;
+    uint32_t n = 0u;
+    if (lob->best_bid >= 0) {
+        int w_start = lob->best_bid / 64;
+        for (int w = w_start; w >= 0 && n < top_n; --w) {
+            uint64_t word = lob->bid_map[w];
+            while (word != 0u && n < top_n) {
+                uint32_t b = 63u - (uint32_t)__builtin_clzll(word);
+                word &= ~(1ull << b);
+                uint32_t tick = (uint32_t)(w * 64) + b;
+                uint64_t avail = lob->bid_qty[tick];
+                if (avail == 0u) continue;
+                bid_sum += avail;
+                n++;
+            }
+        }
+    }
+    n = 0u;
+    if (lob->best_ask >= 0) {
+        int w_start = lob->best_ask / 64;
+        for (int w = w_start; w < (int)PHASE_LOB_WORDS && n < top_n; ++w) {
+            uint64_t word = lob->ask_map[w];
+            while (word != 0u && n < top_n) {
+                uint32_t b = (uint32_t)__builtin_ctzll(word);
+                word &= ~(1ull << b);
+                uint32_t tick = (uint32_t)(w * 64) + b;
+                uint64_t avail = lob->ask_qty[tick];
+                if (avail == 0u) continue;
+                ask_sum += avail;
+                n++;
+            }
+        }
+    }
+    uint64_t total = bid_sum + ask_sum;
+    if (total == 0u) return false;
+    if (out_bid_sum) *out_bid_sum = bid_sum;
+    if (out_ask_sum) *out_ask_sum = ask_sum;
+    if (out_imbalance) *out_imbalance = ((double)bid_sum - (double)ask_sum) / (double)total;
+    return true;
+}
