@@ -56,7 +56,9 @@ for entry in \
     "x86_64-unknown-linux-gnu:linux_x86_64" \
     "aarch64-unknown-linux-gnu:linux_aarch64" \
     "x86_64-pc-windows-msvc:windows_x86_64" \
-    "aarch64-linux-android24:android_aarch64"; do
+    "aarch64-linux-android24:android_aarch64" \
+    "aarch64-none-elf:baremetal_aarch64" \
+    "x86_64-linux-android24:android_x86_64"; do
     IFS=':' read -r triple label <<< "$entry"
     clang --target="$triple" -std=c11 -Os -ffreestanding -fno-stack-protector \
         -c "$SRC" -o "$TMP/$label.o"
@@ -80,8 +82,18 @@ console.log('0x' + chk.toString(16).padStart(16, '0'));
 ")"
 echo "WASM32: bin=${WASM_SZ} B checksum=${WASM_CHK}"
 
-if [ "$MACOS_CHK" != "$WASM_CHK" ]; then
-    echo "FAIL: checksum mismatch macOS=$MACOS_CHK vs WASM32=$WASM_CHK"
+BUN_CHK="$(bun -e "
+const fs = require('fs');
+const bytes = fs.readFileSync('$TMP/phase_portable.wasm');
+const mod = new WebAssembly.Module(bytes);
+const inst = new WebAssembly.Instance(mod, {});
+const chk = BigInt.asUintN(64, inst.exports.phase_portable_smoke_checksum(1024, 0));
+console.log('0x' + chk.toString(16).padStart(16, '0'));
+")"
+echo "WASM32 (Bun JSC): bin=${WASM_SZ} B checksum=${BUN_CHK}"
+
+if [ "$MACOS_CHK" != "$WASM_CHK" ] || [ "$MACOS_CHK" != "$BUN_CHK" ]; then
+    echo "FAIL: checksum mismatch macOS=$MACOS_CHK vs Node=$WASM_CHK vs Bun=$BUN_CHK"
     exit 1
 fi
-echo "CROSS_TARGETS=12/12_PASS (live parity macOS==WASM32=$MACOS_CHK; Universal+5 Apple SDKs+4 Cross-OS objs built)"
+echo "CROSS_TARGETS=15/15_PASS (live parity macOS==NodeV8==BunJSC=$MACOS_CHK; Universal+5 Apple SDKs+6 Cross-OS/baremetal objs+WASM32 840 B)"
