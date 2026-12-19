@@ -6,6 +6,7 @@
 #endif
 
 #include "phase_llm_tools.h"
+#include "phase_unicode_guard.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -194,44 +195,7 @@ static bool tool_args_has_url_traversal(const char *s) {
 }
 
 static bool tool_args_has_invisible_spoof(const char *s) {
-    const unsigned char *u = (const unsigned char *)s;
-    for (size_t i = 0u; u[i] != 0u; ++i) {
-        /* 2-byte invisible spoofing marks: U+00AD (soft hyphen), U+034F (combining grapheme joiner) */
-        if (u[i + 1u] != 0u &&
-            ((u[i] == 0xC2 && u[i + 1] == 0xAD) ||
-             (u[i] == 0xCD && u[i + 1] == 0x8F))) {
-            return true;
-        }
-        if (u[i + 1u] != 0u && u[i + 2u] != 0u) {
-            /* BiDi overrides/isolates (CVE-2021-42574: U+202A..202E, U+2066..2069) */
-            if ((u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] >= 0xAA && u[i + 2] <= 0xAE)) ||
-                (u[i] == 0xE2 && u[i + 1] == 0x81 && (u[i + 2] >= 0xA6 && u[i + 2] <= 0xA9))) {
-                return true;
-            }
-            /* Zero-width / format marks (U+200B..200F), word joiner (U+2060) & BOM (U+FEFF) */
-            if ((u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] >= 0x8B && u[i + 2] <= 0x8F)) ||
-                (u[i] == 0xE2 && u[i + 1] == 0x81 && u[i + 2] == 0xA0) ||
-                (u[i] == 0xEF && u[i + 1] == 0xBB && u[i + 2] == 0xBF) ||
-                /* BiDi Trojan-Source overrides/isolates (CVE-2021-42574): U+202A..202E, U+2066..2069 */
-                (u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] >= 0xAA && u[i + 2] <= 0xAE)) ||
-                (u[i] == 0xE2 && u[i + 1] == 0x81 && (u[i + 2] >= 0xA6 && u[i + 2] <= 0xA9))) {
-                return true;
-            }
-            /* Line/paragraph separators, ideographic space, replacement chars (U+2028, U+2029, U+3000, U+FFFC, U+FFFD) */
-            if ((u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] == 0xA8 || u[i + 2] == 0xA9)) ||
-                (u[i] == 0xE3 && u[i + 1] == 0x80 && u[i + 2] == 0x80) ||
-                (u[i] == 0xEF && u[i + 1] == 0xBF && (u[i + 2] == 0xBC || u[i + 2] == 0xBD))) {
-                return true;
-            }
-            /* Unicode TAG ASCII-smuggling (U+E0001..U+E007F) */
-            if (u[i] == 0xF3 && u[i + 1] == 0xA0 && u[i + 3u] != 0u &&
-                ((u[i + 2] == 0x80 && u[i + 3] >= 0x81 && u[i + 3] <= 0xBF) ||
-                 (u[i + 2] == 0x81 && u[i + 3] >= 0x80 && u[i + 3] <= 0xBF))) {
-                return true;
-            }
-        }
-    }
-    return false;
+    return phase_unicode_has_spoof(s) != 0;
 }
 
 bool phase_tool_args_safe(const char *args) {
