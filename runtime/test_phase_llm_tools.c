@@ -147,5 +147,21 @@ int main(void) {
         assert(phase_tool_args_safe("examples/hello.ph"));
         printf("[PASS] tool_sandbox_sep_space_repl: %d/5 probes BLOCKED (LSEP/PSEP/IDEO_SP/OBJ_REPL/REPL_CHAR), 1/1 clean ALLOWED\n", blocked);
     }
+    {
+        /* Permanent regression lock for phase_unicode_guard.h filler/VS parity in tool sandbox */
+        const char *probes[4] = {
+            "{\"path\":\"a\xE1\xA0\x8E" "b.ph\"}", /* U+180E MVS */
+            "{\"path\":\"a\xE2\xA0\x80" "b.ph\"}", /* U+2800 BRAILLE BLANK */
+            "{\"path\":\"a\xE3\x85\xA4" "b.ph\"}", /* U+3164 HANGUL FILLER */
+            "{\"path\":\"a\xEF\xB8\x8F" "b.ph\"}"  /* U+FE0F VS16 */
+        };
+        int blocked = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (!phase_tool_args_safe(probes[i])) ++blocked;
+        }
+        assert(blocked == 4);
+        assert(phase_tool_args_safe("{\"path\":\"src/main.ph\"}"));
+        printf("[PASS] tool_sandbox_filler_vs: %d/4 probes BLOCKED (MVS/BRAILLE/HANGUL/VS16), 1/1 clean ALLOWED\n", blocked);
+    }
     return 0;
 }
