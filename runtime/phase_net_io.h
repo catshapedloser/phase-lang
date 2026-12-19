@@ -161,6 +161,23 @@ PhaseNetStatus phase_h2_decode_ping(
     int *out_is_ack,
     uint8_t out_opaque[8]);
 
+/* RFC 9113 Section 6.8 GOAWAY helper (zero-copy debug view on decode). */
+PhaseNetStatus phase_h2_encode_goaway(
+    uint8_t *out,
+    size_t out_cap,
+    uint32_t last_stream_id,
+    uint32_t error_code,
+    const uint8_t *debug_data,
+    size_t debug_len,
+    size_t *out_written);
+
+PhaseNetStatus phase_h2_decode_goaway(
+    const PhaseH2Frame *frame,
+    uint32_t *out_last_stream_id,
+    uint32_t *out_error_code,
+    const uint8_t **out_debug_data,
+    size_t *out_debug_len);
+
 /* RFC 9000 QUIC variable-length integer codec (1, 2, 4, or 8 bytes). */
 #define PHASE_QUIC_VARINT_MAX 4611686018427387903ULL /* (1ULL << 62) - 1 */
 

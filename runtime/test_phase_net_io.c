@@ -352,6 +352,32 @@ int main(void) {
         assert(phase_h2_decode_ping(&fr, &ack, got) == PHASE_NET_OK && ack == 1 && memcmp(opaque, got, 8u) == 0);
         printf("TEST h2_rst_stream_and_ping: PASS (RFC 9113 s6.4/s6.7 round-trip + guard verified)\n");
     }
+    {
+        uint8_t buf[64];
+        size_t written = 0u, consumed = 0u;
+        PhaseH2Frame fr;
+        const uint8_t dbg[] = "shutdown";
+        uint32_t lsid = 0u, errc = 0u;
+        const uint8_t *got_dbg = NULL;
+        size_t got_len = 0u;
+        /* Reserved high bit on last_stream_id rejected on encode */
+        assert(phase_h2_encode_goaway(buf, sizeof(buf), 0x80000001u, 0u, dbg, 8u, &written) == PHASE_NET_ERR_PROTO);
+        /* Valid GOAWAY round-trip + zero-copy debug view */
+        assert(phase_h2_encode_goaway(buf, sizeof(buf), 41u, 0x02u, dbg, 8u, &written) == PHASE_NET_OK);
+        assert(written == 25u);
+        assert(phase_h2_decode_frame(buf, written, 0u, &fr, &consumed) == PHASE_NET_OK);
+        assert(phase_h2_decode_goaway(&fr, &lsid, &errc, &got_dbg, &got_len) == PHASE_NET_OK);
+        assert(lsid == 41u && errc == 0x02u && got_len == 8u && got_dbg == fr.payload + 8u);
+        assert(memcmp(got_dbg, dbg, 8u) == 0);
+        /* Reserved high bit masked on decode */
+        buf[9] |= 0x80u;
+        assert(phase_h2_decode_frame(buf, written, 0u, &fr, &consumed) == PHASE_NET_OK);
+        assert(phase_h2_decode_goaway(&fr, &lsid, &errc, &got_dbg, &got_len) == PHASE_NET_OK && lsid == 41u);
+        /* Short payload (<8) rejected */
+        fr.length = 7u;
+        assert(phase_h2_decode_goaway(&fr, &lsid, &errc, &got_dbg, &got_len) == PHASE_NET_ERR_PROTO);
+        printf("TEST h2_goaway: PASS (RFC 9113 s6.8 zero-copy debug + high-bit mask + short-len guard)\n");
+    }
     printf("ALL phase_net_io TESTS PASSED\n");
     return 0;
 }

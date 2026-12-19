@@ -358,6 +358,67 @@ PhaseNetStatus phase_h2_decode_ping(
     return PHASE_NET_OK;
 }
 
+PhaseNetStatus phase_h2_encode_goaway(
+    uint8_t *out,
+    size_t out_cap,
+    uint32_t last_stream_id,
+    uint32_t error_code,
+    const uint8_t *debug_data,
+    size_t debug_len,
+    size_t *out_written) {
+    if (!out || !out_written) return PHASE_NET_ERR_ARGS;
+    if (debug_len > 0u && !debug_data) return PHASE_NET_ERR_ARGS;
+    if (last_stream_id > 0x7FFFFFFFu) return PHASE_NET_ERR_PROTO;
+    if (debug_len > (size_t)PHASE_H2_DEFAULT_MAX_FRAME_SIZE - 8u) return PHASE_NET_ERR_PROTO;
+    uint32_t payload_len = (uint32_t)(8u + debug_len);
+    size_t total = 9u + (size_t)payload_len;
+    if (out_cap < total) return PHASE_NET_ERR_NOMEM;
+    out[0] = (uint8_t)((payload_len >> 16) & 0xFFu);
+    out[1] = (uint8_t)((payload_len >> 8) & 0xFFu);
+    out[2] = (uint8_t)(payload_len & 0xFFu);
+    out[3] = (uint8_t)PHASE_H2_GOAWAY;
+    out[4] = 0u;
+    out[5] = 0u; out[6] = 0u; out[7] = 0u; out[8] = 0u;
+    uint32_t lsid = last_stream_id & 0x7FFFFFFFu;
+    out[9]  = (uint8_t)((lsid >> 24) & 0xFFu);
+    out[10] = (uint8_t)((lsid >> 16) & 0xFFu);
+    out[11] = (uint8_t)((lsid >> 8) & 0xFFu);
+    out[12] = (uint8_t)(lsid & 0xFFu);
+    out[13] = (uint8_t)((error_code >> 24) & 0xFFu);
+    out[14] = (uint8_t)((error_code >> 16) & 0xFFu);
+    out[15] = (uint8_t)((error_code >> 8) & 0xFFu);
+    out[16] = (uint8_t)(error_code & 0xFFu);
+    if (debug_len > 0u) memcpy(out + 17u, debug_data, debug_len);
+    *out_written = total;
+    return PHASE_NET_OK;
+}
+
+PhaseNetStatus phase_h2_decode_goaway(
+    const PhaseH2Frame *frame,
+    uint32_t *out_last_stream_id,
+    uint32_t *out_error_code,
+    const uint8_t **out_debug_data,
+    size_t *out_debug_len) {
+    if (!frame || !out_last_stream_id || !out_error_code || !out_debug_data || !out_debug_len) {
+        return PHASE_NET_ERR_ARGS;
+    }
+    if (frame->type != (uint8_t)PHASE_H2_GOAWAY || frame->stream_id != 0u ||
+        frame->length < 8u || !frame->payload) {
+        return PHASE_NET_ERR_PROTO;
+    }
+    *out_last_stream_id = (((uint32_t)frame->payload[0] & 0x7Fu) << 24) |
+                          ((uint32_t)frame->payload[1] << 16) |
+                          ((uint32_t)frame->payload[2] << 8) |
+                          (uint32_t)frame->payload[3];
+    *out_error_code = ((uint32_t)frame->payload[4] << 24) |
+                      ((uint32_t)frame->payload[5] << 16) |
+                      ((uint32_t)frame->payload[6] << 8) |
+                      (uint32_t)frame->payload[7];
+    *out_debug_len = (size_t)frame->length - 8u;
+    *out_debug_data = (*out_debug_len > 0u) ? (frame->payload + 8u) : NULL;
+    return PHASE_NET_OK;
+}
+
 /* -------- RFC 9000 QUIC Variable-Length Integer Codec -------- */
 
 PhaseNetStatus phase_quic_varint_encode(
