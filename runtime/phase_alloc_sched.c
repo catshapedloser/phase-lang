@@ -37,6 +37,13 @@ typedef struct phase_tls_slab_cache {
 
 static _Thread_local phase_tls_slab_cache_t g_tls_slab_cache = { { NULL }, 0u };
 
+typedef struct phase_tls_arena_cache {
+    phase_fast_arena_t *arenas[PHASE_TLS_SLAB_CACHE_MAX];
+    size_t count;
+} phase_tls_arena_cache_t;
+
+static _Thread_local phase_tls_arena_cache_t g_tls_arena_cache = { { NULL }, 0u };
+
 static void *phase_alloc_aligned_raw(size_t align, size_t size) {
     if (align < sizeof(void *)) {
         align = sizeof(void *);
@@ -94,9 +101,14 @@ static void phase_fast_slab_release(phase_fast_slab_t *slab) {
 }
 
 phase_fast_arena_t *phase_fast_arena_enter(void) {
-    phase_fast_arena_t *a = (phase_fast_arena_t *)malloc(sizeof(phase_fast_arena_t));
-    if (a == NULL) {
-        return NULL;
+    phase_fast_arena_t *a = NULL;
+    if (g_tls_arena_cache.count > 0u) {
+        a = g_tls_arena_cache.arenas[--g_tls_arena_cache.count];
+    } else {
+        a = (phase_fast_arena_t *)malloc(sizeof(phase_fast_arena_t));
+        if (a == NULL) {
+            return NULL;
+        }
     }
     phase_fast_slab_t *initial = phase_fast_slab_acquire(PHASE_FAST_SLAB_DEFAULT_CAP);
     if (initial == NULL) {
@@ -231,6 +243,10 @@ void phase_fast_arena_exit(phase_fast_arena_t *a) {
         phase_fast_slab_t *next = cur->next;
         phase_fast_slab_release(cur);
         cur = next;
+    }
+    if (g_tls_arena_cache.count < PHASE_TLS_SLAB_CACHE_MAX) {
+        g_tls_arena_cache.arenas[g_tls_arena_cache.count++] = a;
+        return;
     }
     free(a);
 }
