@@ -123,6 +123,8 @@ def main() -> int:
         ("inline_quantum_shared", "fn f(q: qbit) -> i64 {\n  let r = &q\n  return 0\n}\n", "E_QUANTUM_SHARED_BORROW"),
         ("inline_no_active_region", "fn f() -> i64 {\n  let p = alloc<i64>(1)\n  return 0\n}\n", "E_NO_ACTIVE_REGION"),
         ("inline_missing_return", "fn f(x: i64) -> i64 {\n  let y: i64 = x + 1\n}\n", "E_TYPE_MISMATCH"),
+        ("inline_unbound_var", "fn f() -> i64 {\n  return missing_x\n}\n", "E_UNBOUND_VAR"),
+        ("inline_bool_to_i64", "fn f() -> i64 {\n  let x: i64 = true\n  return x\n}\n", "E_TYPE_MISMATCH"),
     ]
     inline_ok = 0
     with tempfile.TemporaryDirectory() as td:
