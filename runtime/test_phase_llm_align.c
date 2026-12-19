@@ -340,5 +340,35 @@ int main(void) {
         printf("[PASS] rloo_advantages (G=4, 1M ops): %.2f ns/op (zero_mean=OK, tie_zero=OK, guards=5/5)\n", ns_op);
     }
     printf("ALL_ALIGN_TESTS=PASS\n");
+    {
+        /* cDPO: eps=0 matches DPO, exact finite min at z*=log((1-eps)/eps), FD<1e-8, guards */
+        const double lw = -1.7, ll = -3.2, rw = -2.0, rl = -2.8, beta = 0.5, eps = 0.1;
+        const double h = 1e-6;
+        phase_align_pref_out_t d0 = phase_align_dpo_loss(lw, ll, rw, rl, beta);
+        phase_align_pref_out_t c0 = phase_align_cdpo_loss(lw, ll, rw, rl, beta, 0.0);
+        assert(fabs(c0.loss - d0.loss) < 1e-12);
+        assert(fabs(c0.grad_logp_w - d0.grad_logp_w) < 1e-12);
+
+        phase_align_pref_out_t o  = phase_align_cdpo_loss(lw, ll, rw, rl, beta, eps);
+        phase_align_pref_out_t wp = phase_align_cdpo_loss(lw + h, ll, rw, rl, beta, eps);
+        phase_align_pref_out_t wm = phase_align_cdpo_loss(lw - h, ll, rw, rl, beta, eps);
+        phase_align_pref_out_t lp = phase_align_cdpo_loss(lw, ll + h, rw, rl, beta, eps);
+        phase_align_pref_out_t lm = phase_align_cdpo_loss(lw, ll - h, rw, rl, beta, eps);
+        double ew = fabs(o.grad_logp_w - (wp.loss - wm.loss) / (2.0 * h));
+        double el = fabs(o.grad_logp_l - (lp.loss - lm.loss) / (2.0 * h));
+        assert(ew < 1e-8 && el < 1e-8 && o.win);
+
+        /* Exact finite stationary point z* = log(0.9 / 0.1) */
+        double z_star = log((1.0 - eps) / eps);
+        phase_align_pref_out_t opt = phase_align_cdpo_loss(z_star / beta, 0.0, 0.0, 0.0, beta, eps);
+        assert(fabs(opt.grad_logp_w) < 1e-12);
+
+        /* Invalid eps/beta guards */
+        assert(phase_align_cdpo_loss(lw, ll, rw, rl, beta, 0.5).loss == 0.0);
+        assert(phase_align_cdpo_loss(lw, ll, rw, rl, beta, -0.01).loss == 0.0);
+        assert(phase_align_cdpo_loss(lw, ll, rw, rl, 0.0, eps).loss == 0.0);
+        printf("[PASS] cdpo_loss: loss=%.5f fd_w=%.2e fd_l=%.2e dpo0=EXACT z_star_grad=%.2e guards=3/3\n",
+               o.loss, ew, el, opt.grad_logp_w);
+    }
     return 0;
 }

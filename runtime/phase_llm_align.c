@@ -333,3 +333,34 @@ bool phase_align_rloo_advantages(
     }
     return true;
 }
+
+phase_align_pref_out_t phase_align_cdpo_loss(
+    double logp_w,
+    double logp_l,
+    double ref_w,
+    double ref_l,
+    double beta,
+    double eps
+) {
+    phase_align_pref_out_t out;
+    memset(&out, 0, sizeof(out));
+    if (!(beta > 0.0) || !(eps >= 0.0) || !(eps < 0.5) ||
+        !isfinite(beta) || !isfinite(eps) ||
+        !isfinite(logp_w) || !isfinite(logp_l) ||
+        !isfinite(ref_w) || !isfinite(ref_l)) {
+        return out;
+    }
+    double z = beta * ((logp_w - ref_w) - (logp_l - ref_l));
+    double sp_neg = phase_align_softplus_neg(z);
+    double sp_pos = phase_align_softplus_neg(-z);
+    double sig_z = (z >= 0.0)
+        ? (1.0 / (1.0 + exp(-z)))
+        : (exp(z) / (1.0 + exp(z)));
+    double dloss_dz = sig_z - (1.0 - eps);
+    out.loss = (1.0 - eps) * sp_neg + eps * sp_pos;
+    out.margin = z;
+    out.grad_logp_w = beta * dloss_dz;
+    out.grad_logp_l = -beta * dloss_dz;
+    out.win = (z > 0.0);
+    return out;
+}

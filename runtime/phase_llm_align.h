@@ -196,6 +196,24 @@ bool phase_align_rloo_advantages(
     double *out_adv
 );
 
+
+/*
+ * cDPO (Conservative / Label-Smoothed DPO, Mitchell 2023):
+ *   z    = beta * ((logp_w - ref_w) - (logp_l - ref_l))
+ *   loss = (1 - eps) * softplus(-z) + eps * softplus(z)
+ * Exact finite minimum at z* = log((1 - eps) / eps) for eps in (0, 0.5).
+ * Reduces identically to phase_align_dpo_loss() when eps == 0.0.
+ * Returns zeroed struct if beta <= 0, eps < 0, eps >= 0.5, or non-finite.
+ */
+phase_align_pref_out_t phase_align_cdpo_loss(
+    double logp_w,
+    double logp_l,
+    double ref_w,
+    double ref_l,
+    double beta,
+    double eps
+);
+
 #ifdef __cplusplus
 }
 #endif
