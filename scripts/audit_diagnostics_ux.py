@@ -112,9 +112,12 @@ def main() -> int:
             patch_ok += 1
 
     import tempfile
+    GENERIC_HIR_FALLBACK = "adjust types, lifetimes/regions, or linearity modes to satisfy HIR checks"
     inline_cases = [
         ("inline_immut_assign", "fn f() -> i64 {\n  let x: i64 = 1\n  x = 2\n  return x\n}\n", "E_IMMUT_ASSIGN"),
         ("inline_bool_ret", "fn f(x: i64) -> bool {\n  return x\n}\n", "E_TYPE_MISMATCH"),
+        ("inline_unbound_var", "fn f(x: i64) -> i64 {\n  return x + y\n}\n", "E_UNBOUND_VAR"),
+        ("inline_arg_count", "fn add2(a: i64, b: i64) -> i64 {\n  return a + b\n}\npub fn main() -> i64 {\n  return add2(3)\n}\n", "E_ARG_COUNT"),
     ]
     inline_ok = 0
     with tempfile.TemporaryDirectory() as td:
@@ -125,7 +128,7 @@ def main() -> int:
             try:
                 data = json.loads(proc.stdout)
                 diags = data.get("diagnostics", [])
-                ok = (proc.returncode != 0) and len(diags) >= 1 and data.get("schema_version") == 1 and any(d.get("code") == expected_code and isinstance(d.get("suggested_fix"), str) and len(d["suggested_fix"]) > 0 and isinstance(d.get("span"), dict) for d in diags)
+                ok = (proc.returncode != 0) and len(diags) >= 1 and data.get("schema_version") == 1 and any(d.get("code") == expected_code and isinstance(d.get("suggested_fix"), str) and len(d["suggested_fix"]) > 0 and d["suggested_fix"] != GENERIC_HIR_FALLBACK and isinstance(d.get("span"), dict) for d in diags)
                 if ok:
                     inline_ok += 1
             except Exception:
