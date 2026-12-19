@@ -196,6 +196,33 @@ def build_candidates() -> list[dict]:
             ),
         })
 
+    for k in range(1, 6):
+        cands.append({
+            "id": f"safe_midpoint_{k}",
+            "kind": "positive",
+            "family": "safe_midpoint",
+            "source": (
+                f"fn mid_{k}(lo: i64, hi: i64) -> i64 {{\n"
+                f"    if hi < lo {{ return lo; }}\n"
+                f"    return lo + ((hi - lo) / 2)\n"
+                f"}}\n"
+                f"pub fn main() -> i64 {{ return mid_{k}({k * 10}, {k * 50}); }}\n"
+            ),
+        })
+    for k in range(1, 6):
+        cands.append({
+            "id": f"signum_branch_{k}",
+            "kind": "positive",
+            "family": "signum_branch",
+            "source": (
+                f"fn signum_{k}(x: i64) -> i64 {{\n"
+                f"    if x < 0 {{ return -1; }}\n"
+                f"    if x > 0 {{ return 1; }}\n"
+                f"    return 0\n"
+                f"}}\n"
+                f"pub fn main() -> i64 {{ return signum_{k}({k - 3}); }}\n"
+            ),
+        })
     return cands
 
 
