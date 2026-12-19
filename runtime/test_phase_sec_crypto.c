@@ -161,5 +161,24 @@ int main(void) {
         assert(z == 0u);
         printf("[PASS] aead_chacha20_poly1305_rfc8439: vector=EXACT rt=EXACT tamper=3/3_REJECTED zeroize_on_fail=OK\n");
     }
+    {
+        /* 7. phase_sub_u64_checked & phase_ct_is_zero_bytes */
+        uint64_t res = 0ULL;
+        assert(phase_sub_u64_checked(100ULL, 42ULL, &res) && res == 58ULL);
+        assert(phase_sub_u64_checked(UINT64_MAX, UINT64_MAX, &res) && res == 0ULL);
+        assert(!phase_sub_u64_checked(41ULL, 42ULL, &res));
+        assert(!phase_sub_u64_checked(0ULL, 1ULL, &res));
+        assert(!phase_sub_u64_checked(10ULL, 5ULL, NULL));
+        uint8_t secret[32];
+        memset(secret, 0xA5, sizeof(secret));
+        assert(!phase_ct_is_zero_bytes(secret, sizeof(secret)));
+        phase_ct_zero(secret, sizeof(secret));
+        assert(phase_ct_is_zero_bytes(secret, sizeof(secret)));
+        secret[31] = 0x01u;
+        assert(!phase_ct_is_zero_bytes(secret, sizeof(secret)));
+        assert(phase_ct_is_zero_bytes(NULL, 0u));
+        assert(!phase_ct_is_zero_bytes(NULL, 1u));
+        printf("[PASS] sec_sub_checked_and_ct_zero_check: 10/10 OK\n");
+    }
     return 0;
 }

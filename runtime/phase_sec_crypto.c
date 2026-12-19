@@ -492,3 +492,19 @@ bool phase_aead_chacha20_poly1305_open(
     if (ct_len > 0u) phase_chacha20_xor(key, nonce, 1u, ct, pt_out, ct_len);
     return true;
 }
+
+bool phase_sub_u64_checked(uint64_t a, uint64_t b, uint64_t *out) {
+    if (!out) return false;
+    if (a < b) return false;
+    *out = a - b;
+    return true;
+}
+
+bool phase_ct_is_zero_bytes(const uint8_t *buf, size_t n) {
+    if (!buf) return (n == 0u);
+    uint8_t acc = 0u;
+    for (size_t i = 0u; i < n; ++i) {
+        acc |= buf[i];
+    }
+    return (acc == 0u);
+}

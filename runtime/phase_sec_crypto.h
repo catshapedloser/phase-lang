@@ -87,6 +87,11 @@ bool phase_aead_chacha20_poly1305_open(
     uint8_t *pt_out
 );
 
+
+/* 7. Checked u64 subtraction & constant-time all-zero check (zero alloc, branchless). */
+bool phase_sub_u64_checked(uint64_t a, uint64_t b, uint64_t *out);
+bool phase_ct_is_zero_bytes(const uint8_t *buf, size_t n);
+
 #ifdef __cplusplus
 }
 #endif
