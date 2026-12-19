@@ -917,21 +917,58 @@ int phase_mla_decode_absorbed_i4(
             q_rope_sc[r] = qh_rope[r] * inv_sqrt;
         }
 
-        /* 1-pass online softmax FlashDecoding */
+        /* 1-pass online softmax FlashDecoding (branch-skip alpha + fused nibble dot/scale) */
+        static const float k_i4_lo[16] = {
+            0.f, 1.f, 2.f, 3.f, 4.f, 5.f, 6.f, 7.f,
+           -8.f,-7.f,-6.f,-5.f,-4.f,-3.f,-2.f,-1.f
+        };
         float m_prev = -1e30f;
         float denom = 0.0f;
         memset(o_lat, 0, L * sizeof(float));
         for (uint32_t t = 0; t < seq_len; t++) {
-            phase_mla_dequantize_entry_i4(kv_packed + (size_t)t * packed_stride, kv_scale[t], dim, kv_tmp);
-            float score = phase_dot_f32(q_abs, kv_tmp, L) + phase_dot_f32(q_rope_sc, kv_tmp + L, R);
-            float m_new = (score > m_prev) ? score : m_prev;
-            float alpha = expf(m_prev - m_new);
-            float p = expf(score - m_new);
-            denom = denom * alpha + p;
-            for (size_t l = 0; l < L; l++) {
-                o_lat[l] = o_lat[l] * alpha + p * kv_tmp[l];
+            const uint8_t *pk = kv_packed + (size_t)t * packed_stride;
+            float sc = kv_scale[t];
+            float dot_l = 0.0f;
+            size_t i = 0u;
+            for (; i + 1u < L; i += 2u) {
+                uint8_t b = pk[i >> 1];
+                float v0 = k_i4_lo[b & 0x0Fu];
+                float v1 = k_i4_lo[b >> 4];
+                kv_tmp[i] = v0;
+                kv_tmp[i + 1u] = v1;
+                dot_l += q_abs[i] * v0 + q_abs[i + 1u] * v1;
             }
-            m_prev = m_new;
+            if (i < L) {
+                uint8_t b = pk[i >> 1];
+                float v0 = ((i & 1u) == 0u) ? k_i4_lo[b & 0x0Fu] : k_i4_lo[b >> 4];
+                kv_tmp[i] = v0;
+                dot_l += q_abs[i] * v0;
+            }
+            float dot_r = 0.0f;
+            for (size_t r = 0u; r < R; r++) {
+                size_t idx = L + r;
+                uint8_t b = pk[idx >> 1];
+                float vr = ((idx & 1u) == 0u) ? k_i4_lo[b & 0x0Fu] : k_i4_lo[b >> 4];
+                dot_r += q_rope_sc[r] * vr;
+            }
+            float score = (dot_l + dot_r) * sc;
+            float p;
+            if (score > m_prev) {
+                float alpha = (t == 0u) ? 0.0f : expf(m_prev - score);
+                m_prev = score;
+                denom = denom * alpha + 1.0f;
+                p = sc;
+                if (t == 0u) {
+                    for (size_t l = 0; l < L; l++) o_lat[l] = p * kv_tmp[l];
+                } else {
+                    for (size_t l = 0; l < L; l++) o_lat[l] = o_lat[l] * alpha + p * kv_tmp[l];
+                }
+            } else {
+                p = expf(score - m_prev);
+                denom += p;
+                float ps = p * sc;
+                for (size_t l = 0; l < L; l++) o_lat[l] += ps * kv_tmp[l];
+            }
         }
         float inv_denom = (denom > 0.0f) ? (1.0f / denom) : 0.0f;
         for (size_t l = 0; l < L; l++) o_lat[l] *= inv_denom;
