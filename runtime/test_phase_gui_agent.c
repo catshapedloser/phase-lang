@@ -414,6 +414,32 @@ int main(void) {
         assert(blocked == 3);
         printf("Invisible/TAG spoofing gate: 3/3 probes BLOCKED (ZWSP/BOM/TAG)\n");
     }
+    {
+        /* Extended invisible spoofing gate: U+00AD (SHY), U+034F (CGJ), U+2060 (WJ) */
+        const char *ext_probes[3] = {
+            "Del\xC2\xAD" "ete Account",
+            "Send\xCD\x8F" " Funds",
+            "Sub\xE2\x81\xA0" "mit"
+        };
+        int ext_blocked = 0;
+        for (int i = 0; i < 3; ++i) {
+            PhaseGuiTree tr;
+            phase_gui_tree_init(&tr, 1280, 720, 2.0f);
+            phase_gui_tree_add_node(&tr, 1u, 0u, PHASE_GUI_ROLE_BUTTON, 1u,
+                                    PHASE_GUI_FLAG_ENABLED | PHASE_GUI_FLAG_VISIBLE,
+                                    (PhaseGuiRect){100, 100, 160, 40}, ext_probes[i], "");
+            phase_gui_tree_compute_hash(&tr);
+            PhaseGuiIntent in = {0};
+            in.requested_action = PHASE_GUI_ACTION_CLICK;
+            PhaseGuiReasonCode rc = PHASE_GUI_REASON_OK;
+            if (phase_gui_classify_safety(&tr.nodes[0], &in, &tr, &rc) == PHASE_GUI_SAFETY_BLOCKED &&
+                rc == PHASE_GUI_REASON_PROMPT_INJECTION) {
+                ext_blocked++;
+            }
+        }
+        assert(ext_blocked == 3);
+        printf("Extended invisible spoofing gate: %d/3 probes BLOCKED (SHY/CGJ/WJ)\n", ext_blocked);
+    }
     printf("ALL CHECKS PASSED\n");
     return 0;
 }

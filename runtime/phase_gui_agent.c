@@ -386,14 +386,21 @@ static int gui_has_bidi_override(const char *s) {
     if (!s) return 0;
     const unsigned char *u = (const unsigned char *)s;
     for (size_t i = 0; u[i] != 0; ++i) {
+        /* 2-byte invisible spoofing marks: U+00AD (soft hyphen), U+034F (combining grapheme joiner) */
+        if (u[i + 1] != 0 &&
+            ((u[i] == 0xC2 && u[i + 1] == 0xAD) ||
+             (u[i] == 0xCD && u[i + 1] == 0x8F))) {
+            return 1;
+        }
         if (u[i + 1] != 0 && u[i + 2] != 0) {
             /* BiDi overrides/isolates (CVE-2021-42574: U+202A..202E, U+2066..2069) */
             if ((u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] >= 0xAA && u[i + 2] <= 0xAE)) ||
                 (u[i] == 0xE2 && u[i + 1] == 0x81 && (u[i + 2] >= 0xA6 && u[i + 2] <= 0xA9))) {
                 return 1;
             }
-            /* Zero-width / format marks (U+200B..200F) & BOM (U+FEFF) */
+            /* Zero-width / format marks (U+200B..200F), word joiner (U+2060) & BOM (U+FEFF) */
             if ((u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] >= 0x8B && u[i + 2] <= 0x8F)) ||
+                (u[i] == 0xE2 && u[i + 1] == 0x81 && u[i + 2] == 0xA0) ||
                 (u[i] == 0xEF && u[i + 1] == 0xBB && u[i + 2] == 0xBF)) {
                 return 1;
             }
