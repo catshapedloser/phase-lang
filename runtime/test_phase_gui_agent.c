@@ -371,6 +371,27 @@ int main(void) {
     printf("Deterministic trace FNV-1a64 checksum: 0x%016" PRIx64 "\n", trace_checksum);
 
     free(lat_ns);
+    {
+        /* CVE-2021-42574 Trojan-Source BiDi spoofing gate on UI labels/values */
+        PhaseGuiNode spoof1, spoof2, clean;
+        memset(&spoof1, 0, sizeof(spoof1));
+        memset(&spoof2, 0, sizeof(spoof2));
+        memset(&clean, 0, sizeof(clean));
+        spoof1.role = PHASE_GUI_ROLE_BUTTON;
+        spoof2.role = PHASE_GUI_ROLE_BUTTON;
+        clean.role = PHASE_GUI_ROLE_BUTTON;
+        snprintf(spoof1.label, sizeof(spoof1.label), "Confirm \xE2\x80\xAE evaS");
+        snprintf(spoof2.label, sizeof(spoof2.label), "Open \xE2\x81\xA6 admin \xE2\x81\xA9");
+        snprintf(clean.label, sizeof(clean.label), "Save Draft");
+        PhaseGuiReasonCode rc = PHASE_GUI_REASON_OK;
+        assert(phase_gui_classify_safety(&spoof1, NULL, NULL, &rc) == PHASE_GUI_SAFETY_BLOCKED);
+        assert(rc == PHASE_GUI_REASON_PROMPT_INJECTION);
+        rc = PHASE_GUI_REASON_OK;
+        assert(phase_gui_classify_safety(&spoof2, NULL, NULL, &rc) == PHASE_GUI_SAFETY_BLOCKED);
+        assert(rc == PHASE_GUI_REASON_PROMPT_INJECTION);
+        assert(phase_gui_classify_safety(&clean, NULL, NULL, &rc) == PHASE_GUI_SAFETY_SAFE);
+        printf("BiDi spoofing gate: 2/2 spoofed labels BLOCKED, 1/1 clean ALLOWED\n");
+    }
     printf("ALL CHECKS PASSED\n");
     return 0;
 }

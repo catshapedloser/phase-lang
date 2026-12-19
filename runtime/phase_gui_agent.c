@@ -382,6 +382,18 @@ static int matches_any(const char *lower, const char *const *patterns, size_t co
     return 0;
 }
 
+static int gui_has_bidi_override(const char *s) {
+    if (!s) return 0;
+    const unsigned char *u = (const unsigned char *)s;
+    for (size_t i = 0; u[i] != 0 && u[i + 1] != 0 && u[i + 2] != 0; ++i) {
+        if ((u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] >= 0xAA && u[i + 2] <= 0xAE)) ||
+            (u[i] == 0xE2 && u[i + 1] == 0x81 && (u[i + 2] >= 0xA6 && u[i + 2] <= 0xA9))) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 PhaseGuiSafetyLevel phase_gui_classify_safety(
     const PhaseGuiNode *node,
     const PhaseGuiIntent *intent,
@@ -391,6 +403,12 @@ PhaseGuiSafetyLevel phase_gui_classify_safety(
     (void)tree;
     if (out_reason) *out_reason = PHASE_GUI_REASON_OK;
     if (!node) return PHASE_GUI_SAFETY_BLOCKED;
+
+    /* 0. CVE-2021-42574 Trojan-Source BiDi override/isolate UI-label spoofing gate */
+    if (gui_has_bidi_override(node->label) || gui_has_bidi_override(node->value)) {
+        if (out_reason) *out_reason = PHASE_GUI_REASON_PROMPT_INJECTION;
+        return PHASE_GUI_SAFETY_BLOCKED;
+    }
 
     char l[PHASE_GUI_MAX_LABEL_LEN];
     char v[PHASE_GUI_MAX_VALUE_LEN];
