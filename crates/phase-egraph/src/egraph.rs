@@ -100,6 +100,7 @@ pub struct EGraph {
     pending: Vec<EClassId>,
     mem_epoch: u64,
     node_count: usize,
+    live_class_count: usize,
 }
 
 impl Default for EGraph {
@@ -111,6 +112,7 @@ impl Default for EGraph {
             pending: Vec::new(),
             mem_epoch: 1,
             node_count: 0,
+            live_class_count: 0,
         }
     }
 }
@@ -158,6 +160,7 @@ impl EGraph {
                 effect_mask: EffectMask::PURE_MASK,
             }));
         }
+        let live_class_count = classes.len();
         let mut eg = Self {
             parent,
             classes,
@@ -165,13 +168,15 @@ impl EGraph {
             pending: Vec::new(),
             mem_epoch: 1,
             node_count,
+            live_class_count,
         };
         eg.recompute_all_effect_masks();
         eg
     }
 
+    #[inline]
     pub fn num_classes(&self) -> usize {
-        self.classes.iter().filter(|c| c.is_some()).count()
+        self.live_class_count
     }
 
     pub fn total_slots(&self) -> usize {
@@ -378,6 +383,7 @@ impl EGraph {
             effect_mask: EffectMask::from_raw(mask_bits),
         }));
         self.node_count += 1;
+        self.live_class_count += 1;
         if let Some(k) = key {
             self.memo.insert(k, id);
         }
@@ -440,6 +446,7 @@ impl EGraph {
         self.parent[drop.as_usize()] = keep.0;
         let dropped = self.classes[drop.as_usize()].take();
         if let Some(dcls) = dropped {
+            self.live_class_count -= 1;
             let mut added_bits = 0u16;
             if let Some(Some(kcls)) = self.classes.get_mut(keep.as_usize()) {
                 let prev = kcls.effect_mask.bits();
@@ -450,11 +457,23 @@ impl EGraph {
                 kcls.parents.extend(dcls.parents);
             }
             if added_bits != 0 {
-                let parents: Vec<EClassId> = self.classes[keep.as_usize()]
-                    .as_ref()
-                    .map(|c| c.parents.iter().map(|&(p, _)| p).collect())
-                    .unwrap_or_default();
-                for p in parents {
+                let mut inline_parents = [keep; 16];
+                let mut inline_len = 0usize;
+                let mut spill_parents: Vec<EClassId> = Vec::new();
+                if let Some(Some(kcls)) = self.classes.get(keep.as_usize()) {
+                    for &(p, _) in &kcls.parents {
+                        if inline_len < inline_parents.len() {
+                            inline_parents[inline_len] = p;
+                            inline_len += 1;
+                        } else {
+                            spill_parents.push(p);
+                        }
+                    }
+                }
+                for &p in &inline_parents[..inline_len] {
+                    self.propagate_effect_mask_up(p, added_bits);
+                }
+                for p in spill_parents {
                     self.propagate_effect_mask_up(p, added_bits);
                 }
             }
