@@ -72,6 +72,45 @@ def main() -> int:
             "schema_valid": valid,
         })
 
+    # Clean examples JSON audit (ok=true, diagnostics=[])
+    clean_files = sorted(
+        list((REPO_ROOT / "examples" / "agent_opt").glob("*.ph"))
+        + list((REPO_ROOT / "examples" / "stage2").glob("*.ph"))
+    )
+    clean_ok = 0
+    for cp in clean_files:
+        res = subprocess.run(
+            [str(PHASEC), "check", "--format", "json", str(cp)],
+            capture_output=True, text=True, timeout=10
+        )
+        data = json.loads(res.stdout)
+        if (
+            res.returncode == 0
+            and data.get("schema_version") == 1
+            and data.get("ok") is True
+            and data.get("diagnostics") == []
+        ):
+            clean_ok += 1
+
+    # Repair-patch JSON manifest integrity audit
+    patch_files = sorted((REPO_ROOT / "examples" / "agent_opt" / "patches").glob("*_repair.json"))
+    patch_ok = 0
+    for pp in patch_files:
+        pdata = json.loads(pp.read_text(encoding="utf-8"))
+        ops = pdata.get("ops", [])
+        if (
+            isinstance(pdata.get("module_name"), str)
+            and len(pdata["module_name"]) > 0
+            and isinstance(ops, list)
+            and len(ops) >= 1
+            and all(
+                (o.get("op") == "replace_node" and isinstance(o.get("replacement_src"), str) and len(o["replacement_src"]) > 0)
+                or (o.get("op") == "delete_node" and (bool(o.get("target_fn")) or bool(o.get("target_id"))))
+                for o in ops
+            )
+        ):
+            patch_ok += 1
+
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     report = {
         "scanned_crates": len(scanned_crates),
@@ -81,11 +120,13 @@ def main() -> int:
         "coverage_pct": round(100.0 * len(covered) / max(len(emitted), 1), 1),
         "missing_codes": missing,
         "draft_json_schema_pass": f"{schema_ok}/{len(drafts)}",
+        "clean_json_schema_pass": f"{clean_ok}/{len(clean_files)}",
+        "patch_manifest_pass": f"{patch_ok}/{len(patch_files)}",
         "elapsed_ms": round(elapsed_ms, 2),
         "drafts": draft_results,
     }
     print(json.dumps(report, indent=2))
-    return 0 if (len(missing) == 0 and len(dup_arms) == 0 and schema_ok == len(drafts)) else 1
+    return 0 if (len(missing) == 0 and len(dup_arms) == 0 and schema_ok == len(drafts) and clean_ok == len(clean_files) and patch_ok == len(patch_files)) else 1
 
 if __name__ == "__main__":
     raise SystemExit(main())
