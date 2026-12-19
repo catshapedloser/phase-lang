@@ -223,6 +223,40 @@ def build_candidates() -> list[dict]:
                 f"pub fn main() -> i64 {{ return signum_{k}({k - 3}); }}\n"
             ),
         })
+    for k in range(1, 6):
+        cands.append({
+            "id": f"bounded_add_sub_{k}",
+            "kind": "positive",
+            "family": "bounded_add_sub",
+            "source": (
+                f"fn baddsub_{k}(a: i64, b: i64) -> i64\n"
+                f"    requires a >= 0\n"
+                f"    requires a <= 1000\n"
+                f"    requires b >= 0\n"
+                f"    requires b <= 1000\n"
+                f"{{\n"
+                f"    return (a + b) - (a / {k + 1})\n"
+                f"}}\n"
+                f"pub fn main() -> i64 {{ return baddsub_{k}({k * 100}, {k * 50}); }}\n"
+            ),
+        })
+    for k in range(1, 6):
+        cands.append({
+            "id": f"bounded_scale_div_{k}",
+            "kind": "positive",
+            "family": "bounded_scale_div",
+            "source": (
+                f"fn bscalediv_{k}(x: i64, d: i64) -> i64\n"
+                f"    requires x >= 0\n"
+                f"    requires x <= 5000\n"
+                f"    requires d >= 1\n"
+                f"    requires d <= 50\n"
+                f"{{\n"
+                f"    return (x * {k + 1}) / d\n"
+                f"}}\n"
+                f"pub fn main() -> i64 {{ return bscalediv_{k}({k * 200}, {k * 5}); }}\n"
+            ),
+        })
     return cands
 
 
