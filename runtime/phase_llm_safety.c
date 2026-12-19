@@ -323,9 +323,15 @@ static int is_tok_char(unsigned char ch) {
 static size_t match_secret_prefix(const char *s, size_t rem) {
     static const struct { const char *pfx; size_t plen; size_t min_tail; } RULES[] = {
         { "github_pat_", 11u, 8u },
+        { "glpat-",       6u, 8u },
+        { "xoxb-",        5u, 8u },
+        { "xoxp-",        5u, 8u },
         { "ghp_",         4u, 8u },
+        { "gho_",         4u, 8u },
+        { "ghs_",         4u, 8u },
         { "AKIA",         4u, 8u },
         { "AIza",         4u, 8u },
+        { "hf_",          3u, 8u },
         { "sk-",          3u, 8u },
     };
     for (size_t r = 0u; r < sizeof(RULES) / sizeof(RULES[0]); ++r) {

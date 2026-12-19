@@ -190,6 +190,21 @@ int main(void) {
     }
     printf("PASS fuzz_prompts (10000/10000, 0 crashes)\n");
     test_secret_redaction_and_boundary();
+    {
+        const char *ext = "slack=xoxb-1234567890ab user=xoxp-9876543210cd hf=hf_ABCDEFGH1234 gl=glpat-ZZZZYYYY1111 gho=gho_AAAA2222BBBB ghs=ghs_CCCC3333DDDD safe=my_hf_123456789 short=hf_1234";
+        char buf[512];
+        size_t n = phase_safety_redact_secrets(ext, strlen(ext), buf, sizeof(buf));
+        assert(n == 6u);
+        assert(strstr(buf, "xoxb-") == NULL);
+        assert(strstr(buf, "xoxp-") == NULL);
+        assert(strstr(buf, "hf_ABCDEFGH") == NULL);
+        assert(strstr(buf, "glpat-") == NULL);
+        assert(strstr(buf, "gho_") == NULL);
+        assert(strstr(buf, "ghs_") == NULL);
+        assert(strstr(buf, "my_hf_123456789") != NULL);
+        assert(strstr(buf, "hf_1234") != NULL);
+        printf("PASS secret_redaction_extended (6/6 new prefixes masked: xoxb/xoxp/hf/glpat/gho/ghs, boundary+short safe)\n");
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }
