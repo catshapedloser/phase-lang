@@ -178,12 +178,56 @@ bool phase_tool_reg_add(phase_tool_registry_t *reg, const char *name, phase_tool
     return true;
 }
 
+static bool tool_args_has_url_traversal(const char *s) {
+    for (const char *p = s; *p != '\0'; ++p) {
+        if (p[0] == '%' && p[1] != '\0' && p[2] != '\0') {
+            char a = p[1], b = p[2];
+            if (a >= 'A' && a <= 'F') a = (char)(a + 32);
+            if (b >= 'A' && b <= 'F') b = (char)(b + 32);
+            /* Block %2e ('.'), %2f ('/'), %5c ('\\') encoded traversal */
+            if ((a == '2' && (b == 'e' || b == 'f')) || (a == '5' && b == 'c')) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool tool_args_has_invisible_spoof(const char *s) {
+    const unsigned char *u = (const unsigned char *)s;
+    for (size_t i = 0u; u[i] != 0u; ++i) {
+        if (u[i + 1u] != 0u && u[i + 2u] != 0u) {
+            /* BiDi overrides/isolates (CVE-2021-42574: U+202A..202E, U+2066..2069) */
+            if ((u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] >= 0xAA && u[i + 2] <= 0xAE)) ||
+                (u[i] == 0xE2 && u[i + 1] == 0x81 && (u[i + 2] >= 0xA6 && u[i + 2] <= 0xA9))) {
+                return true;
+            }
+            /* Zero-width / format marks (U+200B..200F) & BOM (U+FEFF) */
+            if ((u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] >= 0x8B && u[i + 2] <= 0x8F)) ||
+                (u[i] == 0xEF && u[i + 1] == 0xBB && u[i + 2] == 0xBF)) {
+                return true;
+            }
+            /* Unicode TAG ASCII-smuggling (U+E0001..U+E007F) */
+            if (u[i] == 0xF3 && u[i + 1] == 0xA0 && u[i + 3u] != 0u &&
+                ((u[i + 2] == 0x80 && u[i + 3] >= 0x81 && u[i + 3] <= 0xBF) ||
+                 (u[i + 2] == 0x81 && u[i + 3] >= 0x80 && u[i + 3] <= 0xBF))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool phase_tool_args_safe(const char *args) {
     if (args == NULL) return false;
     if (strstr(args, "..") != NULL) return false;
-    for (const char *p = args; *p != '\0'; ++p) {
-        char c = *p;
-        if (c == ';' || c == '|' || c == '&' || c == '`' || c == '$' || c == '\n' || c == '\r') {
+    if (tool_args_has_url_traversal(args)) return false;
+    if (tool_args_has_invisible_spoof(args)) return false;
+    for (const unsigned char *p = (const unsigned char *)args; *p != 0u; ++p) {
+        unsigned char c = *p;
+        if (c < 0x20u || c == 0x7Fu) return false;
+        if (c == ';' || c == '|' || c == '&' || c == '`' || c == '$' ||
+            c == '<' || c == '>') {
             return false;
         }
     }

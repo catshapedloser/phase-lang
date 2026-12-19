@@ -90,5 +90,24 @@ int main(void) {
     printf("[PASS] json_fsm: valid=DONE, malformed=REJECTED, mask_latency=%.1f ns/tok\n",
            (double)dt / 100000.0);
     printf("[PASS] tool_engine: dispatch=OK, sandbox_blocks=3/3 (shell/traversal/unreg), backoff=OK\n");
+    {
+        /* Extended sandbox-escape probes: redirect, URL-encoded traversal, ctrl, BiDi/ZWSP/TAG */
+        const char *bad_args[] = {
+            "a.ph > /tmp/pwn",
+            "a.ph < /etc/passwd",
+            "%2e%2e/secret.txt",
+            "sub%2f..%5cfile.ph",
+            "ok.ph\x1b[31m",
+            "ok\xE2\x80\x8B.ph",
+            "ok\xF3\xA0\x81\xA1.ph"
+        };
+        int blocked = 0;
+        for (size_t i = 0u; i < sizeof(bad_args) / sizeof(bad_args[0]); ++i) {
+            if (!phase_tool_args_safe(bad_args[i])) blocked++;
+        }
+        assert(blocked == 7);
+        assert(phase_tool_args_safe("examples/hello.ph --format json"));
+        printf("[PASS] tool_sandbox_ext: 7/7 escapes BLOCKED (redirect/URL-enc/ctrl/ZWSP/TAG), 1/1 clean ALLOWED\n");
+    }
     return 0;
 }
