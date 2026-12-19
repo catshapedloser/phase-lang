@@ -236,9 +236,40 @@ void phase_dsp_process_simd(
     const float32x4_t v_pan_r = { 0.5f, 1.0f, 0.5f, 1.0f };
 
     for (size_t i = 0u; i < frames; ++i) {
-        float32x4_t sum_l = vdupq_n_f32(0.0f);
-        float32x4_t sum_r = vdupq_n_f32(0.0f);
+        float32x4_t sum_l0 = vdupq_n_f32(0.0f);
+        float32x4_t sum_r0 = vdupq_n_f32(0.0f);
+        float32x4_t sum_l1 = vdupq_n_f32(0.0f);
+        float32x4_t sum_r1 = vdupq_n_f32(0.0f);
         uint32_t v = 0u;
+        for (; v + 8u <= nv; v += 8u) {
+            float32x4_t p0 = vld1q_f32(&g->phase[v]);
+            float32x4_t p1 = vld1q_f32(&g->phase[v + 4u]);
+            float32x4_t inc0 = vld1q_f32(&g->phase_inc[v]);
+            float32x4_t inc1 = vld1q_f32(&g->phase_inc[v + 4u]);
+            float32x4_t gn0 = vld1q_f32(&g->gain[v]);
+            float32x4_t gn1 = vld1q_f32(&g->gain[v + 4u]);
+
+            float32x4_t x0 = vsubq_f32(p0, v_half);
+            float32x4_t x1 = vsubq_f32(p1, v_half);
+            float32x4_t s0 = vmulq_f32(x0, vmlsq_f32(v_eight, v_sixteen, vabsq_f32(x0)));
+            float32x4_t s1 = vmulq_f32(x1, vmlsq_f32(v_eight, v_sixteen, vabsq_f32(x1)));
+            float32x4_t ref0 = vmlsq_f32(s0, v_c225, vmlsq_f32(s0, s0, vabsq_f32(s0)));
+            float32x4_t ref1 = vmlsq_f32(s1, v_c225, vmlsq_f32(s1, s1, vabsq_f32(s1)));
+            float32x4_t sig0 = vmulq_f32(ref0, gn0);
+            float32x4_t sig1 = vmulq_f32(ref1, gn1);
+
+            sum_l0 = vmlaq_f32(sum_l0, sig0, v_pan_l);
+            sum_r0 = vmlaq_f32(sum_r0, sig0, v_pan_r);
+            sum_l1 = vmlaq_f32(sum_l1, sig1, v_pan_l);
+            sum_r1 = vmlaq_f32(sum_r1, sig1, v_pan_r);
+
+            float32x4_t np0 = vaddq_f32(p0, inc0);
+            float32x4_t np1 = vaddq_f32(p1, inc1);
+            np0 = vsubq_f32(np0, vreinterpretq_f32_u32(vandq_u32(vcgeq_f32(np0, v_one), vreinterpretq_u32_f32(v_one))));
+            np1 = vsubq_f32(np1, vreinterpretq_f32_u32(vandq_u32(vcgeq_f32(np1, v_one), vreinterpretq_u32_f32(v_one))));
+            vst1q_f32(&g->phase[v], np0);
+            vst1q_f32(&g->phase[v + 4u], np1);
+        }
         for (; v + 4u <= nv; v += 4u) {
             float32x4_t p = vld1q_f32(&g->phase[v]);
             float32x4_t inc = vld1q_f32(&g->phase_inc[v]);
@@ -251,16 +282,16 @@ void phase_dsp_process_simd(
             float32x4_t refined = vmlsq_f32(s, v_c225, vmlsq_f32(s, s, as));
             float32x4_t sig = vmulq_f32(refined, gn);
 
-            sum_l = vmlaq_f32(sum_l, sig, v_pan_l);
-            sum_r = vmlaq_f32(sum_r, sig, v_pan_r);
+            sum_l0 = vmlaq_f32(sum_l0, sig, v_pan_l);
+            sum_r0 = vmlaq_f32(sum_r0, sig, v_pan_r);
 
             float32x4_t np = vaddq_f32(p, inc);
             uint32x4_t wrap = vcgeq_f32(np, v_one);
             np = vsubq_f32(np, vreinterpretq_f32_u32(vandq_u32(wrap, vreinterpretq_u32_f32(v_one))));
             vst1q_f32(&g->phase[v], np);
         }
-        float acc_l = vaddvq_f32(sum_l);
-        float acc_r = vaddvq_f32(sum_r);
+        float acc_l = vaddvq_f32(vaddq_f32(sum_l0, sum_l1));
+        float acc_r = vaddvq_f32(vaddq_f32(sum_r0, sum_r1));
         for (; v < nv; ++v) {
             float p = g->phase[v];
             float s = fast_sin_poly(p) * g->gain[v];
