@@ -205,11 +205,45 @@ static void test_safe_click_target(void) {
     printf("[PASS] safe_click_target: 3/3 (allow_benign/block_oob/block_degen)\n");
 }
 
+static void test_reordered_tree_diff(void) {
+    PhaseGuiTree a, b;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    const uint32_t N = 64u;
+    a.viewport_w = 1280; a.viewport_h = 720; a.node_count = N;
+    b.viewport_w = 1280; b.viewport_h = 720; b.node_count = N;
+    for (uint32_t i = 0u; i < N; ++i) {
+        a.nodes[i].node_id = 100u + i * 3u;
+        a.nodes[i].rect.x = (int32_t)(i * 10u);
+        a.nodes[i].rect.y = 20;
+        a.nodes[i].rect.w = 40;
+        a.nodes[i].rect.h = 20;
+        snprintf(a.nodes[i].label, sizeof(a.nodes[i].label), "btn_%u", i);
+        /* Completely reversed order in b, with 2 moved and 1 text change. */
+        uint32_t j = N - 1u - i;
+        b.nodes[j] = a.nodes[i];
+        if (i == 5u || i == 25u) b.nodes[j].rect.x += 12;
+        if (i == 42u) strcpy(b.nodes[j].label, "changed");
+    }
+    PhaseGuiTreeDiff d;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (int it = 0; it < 5000; ++it) {
+        phase_gui_diff_trees(&a, &b, &d);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double us = ((double)(t1.tv_sec - t0.tv_sec) * 1e6 + (double)(t1.tv_nsec - t0.tv_nsec) * 1e-3) / 5000.0;
+    assert(d.added == 0u && d.removed == 0u && d.moved_or_resized == 2u && d.text_changed == 1u && d.changed);
+    printf("[PASS] reordered_tree_diff: 64-node reversed diff={mv=%u,txt=%u} in %.2f us/frame\n",
+           d.moved_or_resized, d.text_changed, us);
+}
+
 int main(void) {
     test_loop_guard();
     test_native_ui_bridge();
     test_adversarial_shield();
     test_tree_diff_and_clamp();
     test_safe_click_target();
+    test_reordered_tree_diff();
     return 0;
 }

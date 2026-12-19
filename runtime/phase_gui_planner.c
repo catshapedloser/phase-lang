@@ -246,9 +246,37 @@ void phase_gui_diff_trees(
         out_diff->changed = (pre->node_count > 0u);
         return;
     }
+    uint16_t post_lut[256];
+    uint16_t pre_lut[256];
+    bool post_lut_ready = false;
+    bool pre_lut_ready = false;
     for (uint32_t i = 0u; i < pre->node_count; ++i) {
         const PhaseGuiNode *pn = &pre->nodes[i];
-        const PhaseGuiNode *qn = (i < post->node_count && post->nodes[i].node_id == pn->node_id) ? &post->nodes[i] : find_node_by_id(post, pn->node_id);
+        const PhaseGuiNode *qn = NULL;
+        if (i < post->node_count && post->nodes[i].node_id == pn->node_id) {
+            qn = &post->nodes[i];
+        } else if (post->node_count >= 16u) {
+            if (!post_lut_ready) {
+                memset(post_lut, 0, sizeof(post_lut));
+                for (uint32_t k = 0u; k < post->node_count; ++k) {
+                    uint32_t s = (post->nodes[k].node_id * 2654435761u) >> 24u;
+                    while (post_lut[s] != 0u) s = (s + 1u) & 255u;
+                    post_lut[s] = (uint16_t)(k + 1u);
+                }
+                post_lut_ready = true;
+            }
+            uint32_t s = (pn->node_id * 2654435761u) >> 24u;
+            while (post_lut[s] != 0u) {
+                uint32_t idx = (uint32_t)post_lut[s] - 1u;
+                if (post->nodes[idx].node_id == pn->node_id) {
+                    qn = &post->nodes[idx];
+                    break;
+                }
+                s = (s + 1u) & 255u;
+            }
+        } else {
+            qn = find_node_by_id(post, pn->node_id);
+        }
         if (qn == NULL) {
             out_diff->removed += 1u;
             continue;
@@ -263,7 +291,32 @@ void phase_gui_diff_trees(
     }
     for (uint32_t i = 0u; i < post->node_count; ++i) {
         const PhaseGuiNode *qn = &post->nodes[i];
-        if (!((i < pre->node_count && pre->nodes[i].node_id == qn->node_id) || find_node_by_id(pre, qn->node_id) != NULL)) {
+        bool found = false;
+        if (i < pre->node_count && pre->nodes[i].node_id == qn->node_id) {
+            found = true;
+        } else if (pre->node_count >= 16u) {
+            if (!pre_lut_ready) {
+                memset(pre_lut, 0, sizeof(pre_lut));
+                for (uint32_t k = 0u; k < pre->node_count; ++k) {
+                    uint32_t s = (pre->nodes[k].node_id * 2654435761u) >> 24u;
+                    while (pre_lut[s] != 0u) s = (s + 1u) & 255u;
+                    pre_lut[s] = (uint16_t)(k + 1u);
+                }
+                pre_lut_ready = true;
+            }
+            uint32_t s = (qn->node_id * 2654435761u) >> 24u;
+            while (pre_lut[s] != 0u) {
+                uint32_t idx = (uint32_t)pre_lut[s] - 1u;
+                if (pre->nodes[idx].node_id == qn->node_id) {
+                    found = true;
+                    break;
+                }
+                s = (s + 1u) & 255u;
+            }
+        } else {
+            found = (find_node_by_id(pre, qn->node_id) != NULL);
+        }
+        if (!found) {
             out_diff->added += 1u;
         }
     }
