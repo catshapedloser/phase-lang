@@ -613,6 +613,38 @@ int phase_lsp_format_definition_frame(
     return total;
 }
 
+static int lsp_json_escape_str(const char *src, char *dst, size_t dst_cap) {
+    if (!src || !dst || dst_cap == 0u) return -1;
+    size_t pos = 0u;
+    for (size_t i = 0u; src[i] != '\0'; ++i) {
+        unsigned char c = (unsigned char)src[i];
+        const char *esc = NULL;
+        char ubuf[7];
+        if (c == '"') esc = "\\\"";
+        else if (c == '\\') esc = "\\\\";
+        else if (c == '\b') esc = "\\b";
+        else if (c == '\f') esc = "\\f";
+        else if (c == '\n') esc = "\\n";
+        else if (c == '\r') esc = "\\r";
+        else if (c == '\t') esc = "\\t";
+        else if (c < 0x20u) {
+            snprintf(ubuf, sizeof(ubuf), "\\u%04x", (unsigned)c);
+            esc = ubuf;
+        }
+        if (esc) {
+            size_t elen = strlen(esc);
+            if (pos + elen >= dst_cap) return -1;
+            memcpy(dst + pos, esc, elen);
+            pos += elen;
+        } else {
+            if (pos + 1u >= dst_cap) return -1;
+            dst[pos++] = (char)c;
+        }
+    }
+    dst[pos] = '\0';
+    return (int)pos;
+}
+
 int phase_lsp_format_document_symbol_frame(
     uint32_t req_id,
     const char *sym_name,
@@ -623,6 +655,8 @@ int phase_lsp_format_document_symbol_frame(
     size_t out_cap
 ) {
     if (!sym_name || sym_name[0] == '\0' || !out_buf || out_cap == 0u) return -1;
+    char esc_name[192];
+    if (lsp_json_escape_str(sym_name, esc_name, sizeof(esc_name)) < 0) return -1;
     char body[512];
     int body_len = snprintf(
         body,
@@ -631,7 +665,7 @@ int phase_lsp_format_document_symbol_frame(
         "\"range\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{\"line\":%u,\"character\":%u}},"
         "\"selectionRange\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{\"line\":%u,\"character\":%u}}}]}",
         req_id,
-        sym_name,
+        esc_name,
         lsp_kind,
         start.line, start.character, end.line, end.character,
         start.line, start.character, end.line, end.character

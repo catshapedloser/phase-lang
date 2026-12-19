@@ -345,6 +345,17 @@ int main(void) {
         assert(phase_lsp_format_document_symbol_frame(9u, "", 12u, s0, s1, frame, sizeof(frame)) == -1);
         assert(phase_lsp_format_document_symbol_frame(9u, "f", 12u, s0, s1, NULL, sizeof(frame)) == -1);
         assert(phase_lsp_format_document_symbol_frame(9u, "f", 12u, s0, s1, frame, 32u) == -1);
+        /* JSON-escape hardening: quote, backslash, newline, control byte */
+        int n_esc = phase_lsp_format_document_symbol_frame(10u, "a\"b\\c\nd\x01", 12u, s0, s1, frame, sizeof(frame));
+        assert(n_esc > 0);
+        const char *esep = strstr(frame, "\r\n\r\n");
+        assert(esep != NULL);
+        assert(strstr(esep + 4, "\"name\":\"a\\\"b\\\\c\\nd\\u0001\"") != NULL);
+        /* Overflow guard on escaped symbol name */
+        char long_name[220];
+        memset(long_name, '"', sizeof(long_name) - 1u);
+        long_name[sizeof(long_name) - 1u] = '\0';
+        assert(phase_lsp_format_document_symbol_frame(11u, long_name, 12u, s0, s1, frame, sizeof(frame)) == -1);
         printf("[PASS] lsp_document_symbol: frame=%d B (body=%d B, round_trip=OK, guards=4/4)\n", n, declared);
     }
     return 0;
