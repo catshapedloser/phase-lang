@@ -77,16 +77,28 @@ static size_t pretokenize_atomic(
     uint16_t *out_ids,
     size_t out_cap
 ) {
+    /* 2 KB L1-resident first-byte -> AST-token bitmask (bit i = AST token i starts with byte b).
+     * Eliminates 48-way linear memcmp() scan on every byte while preserving exact longest-match. */
+    uint64_t ast_mask[256];
+    memset(ast_mask, 0, sizeof(ast_mask));
+    for (uint32_t i = 0u; i < PHASE_TOK_V2_AST_COUNT; i++) {
+        uint32_t id = PHASE_TOK_V2_AST_BASE + i;
+        if (tok->tok_len[id] >= 2u) {
+            ast_mask[tok->tok_bytes[id][0]] |= (1ULL << i);
+        }
+    }
+
     size_t pos = 0u;
     size_t n_out = 0u;
     while (pos < input_len) {
         if (n_out >= out_cap) return (size_t)-1;
         size_t rem = input_len - pos;
-        uint16_t best_id = input[pos];
+        uint8_t c = input[pos];
+        uint16_t best_id = c;
         size_t best_len = 1u;
 
         /* Fast check: '<' starts multimodal sentinel tokens */
-        if (input[pos] == '<' && rem >= 6u) {
+        if (c == '<' && rem >= 6u) {
             for (uint32_t i = 0u; i < PHASE_TOK_V2_SPECIAL_COUNT; i++) {
                 uint32_t id = PHASE_TOK_V2_SPECIAL_BASE + i;
                 size_t tl = tok->tok_len[id];
@@ -98,9 +110,17 @@ static size_t pretokenize_atomic(
             }
         }
 
-        /* AST/proof atomic longest match (only if not already a special sentinel) */
+        /* Bitmask-dispatched AST/proof atomic longest match */
         if (best_len == 1u && rem >= 2u) {
-            for (uint32_t i = 0u; i < PHASE_TOK_V2_AST_COUNT; i++) {
+            uint64_t m = ast_mask[c];
+            while (m != 0ULL) {
+#if defined(__GNUC__) || defined(__clang__)
+                uint32_t i = (uint32_t)__builtin_ctzll(m);
+#else
+                uint32_t i = 0u;
+                while (((m >> i) & 1ULL) == 0ULL) i++;
+#endif
+                m &= (m - 1ULL);
                 uint32_t id = PHASE_TOK_V2_AST_BASE + i;
                 size_t tl = tok->tok_len[id];
                 if (tl > best_len && tl <= rem && memcmp(input + pos, tok->tok_bytes[id], tl) == 0) {
