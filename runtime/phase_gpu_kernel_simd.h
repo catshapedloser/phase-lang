@@ -59,6 +59,24 @@ double phase_gpu_hswiglu_scalar(const float *gate, const float *up, float *y, si
 double phase_gpu_hswiglu_simd(const float *gate, const float *up, float *y, size_t n);
 double phase_gpu_hswiglu_par(const float *gate, const float *up, float *y, size_t n);
 
+
+/* Fused Hard-SwiGLU forward + backward kernel (zero-exp, branchless ARM64-NEON + 8-thread par):
+ *   h(g) = clamp((g + 3) * (1/6), 0, 1)
+ *   y[i]  = (g * h(g)) * u
+ *   dgh   = (g <= -3) ? 0 : ((g >= 3) ? 1 : (2*g + 3) * (1/6))
+ *   dg[i] = dy[i] * u * dgh
+ *   du[i] = dy[i] * g * h(g)
+ * Returns sum of y[i] for checksum parity verification across scalar/simd/par. */
+double phase_gpu_hswiglu_fwd_bwd_scalar(
+    const float *gate, const float *up, const float *dy,
+    float *y, float *dg, float *du, size_t n);
+double phase_gpu_hswiglu_fwd_bwd_simd(
+    const float *gate, const float *up, const float *dy,
+    float *y, float *dg, float *du, size_t n);
+double phase_gpu_hswiglu_fwd_bwd_par(
+    const float *gate, const float *up, const float *dy,
+    float *y, float *dg, float *du, size_t n);
+
 #ifdef __cplusplus
 }
 #endif

@@ -296,6 +296,48 @@ int main(void) {
                n, ms_sc, ms_si, ms_sc / ms_si, ms_pa, ms_sc / ms_pa, gbps_pa, (double)max_e, (unsigned long long)chk_pa);
         free(gate); free(up); free(y_sc); free(y_si); free(y_pa);
     }
+    {
+        /* Fused Hard-SwiGLU fwd+bwd parity & bandwidth bench (N=16M floats, 6 arrays = 24 B/elem) */
+        const size_t N = 16777216u;
+        float *g  = (float *)malloc(N * sizeof(float));
+        float *u  = (float *)malloc(N * sizeof(float));
+        float *dy = (float *)malloc(N * sizeof(float));
+        float *y0 = (float *)malloc(N * sizeof(float));
+        float *dg0 = (float *)malloc(N * sizeof(float));
+        float *du0 = (float *)malloc(N * sizeof(float));
+        float *y1 = (float *)malloc(N * sizeof(float));
+        float *dg1 = (float *)malloc(N * sizeof(float));
+        float *du1 = (float *)malloc(N * sizeof(float));
+        for (size_t i = 0u; i < N; ++i) {
+            g[i]  = -4.0f + 8.0f * (float)(i & 1023u) / 1023.0f;
+            u[i]  = -1.0f + 2.0f * (float)((i * 7u) & 255u) / 255.0f;
+            dy[i] = 0.5f + (float)((i * 13u) & 63u) / 63.0f;
+        }
+        double t0 = now_ms();
+        phase_gpu_hswiglu_fwd_bwd_scalar(g, u, dy, y0, dg0, du0, N);
+        double ms_sc = now_ms() - t0;
+        t0 = now_ms();
+        phase_gpu_hswiglu_fwd_bwd_simd(g, u, dy, y1, dg1, du1, N);
+        double ms_sd = now_ms() - t0;
+        double ey = 0.0, edg = 0.0, edu = 0.0;
+        for (size_t i = 0u; i < N; ++i) {
+            double a = fabs((double)(y1[i] - y0[i]));
+            double b = fabs((double)(dg1[i] - dg0[i]));
+            double c = fabs((double)(du1[i] - du0[i]));
+            if (a > ey) ey = a;
+            if (b > edg) edg = b;
+            if (c > edu) edu = c;
+        }
+        t0 = now_ms();
+        phase_gpu_hswiglu_fwd_bwd_par(g, u, dy, y1, dg1, du1, N);
+        double ms_pr = now_ms() - t0;
+        uint64_t chk = 14695981039346656037ULL; { const uint8_t *bp = (const uint8_t *)y1; for (size_t i = 0u; i < N * sizeof(float); ++i) { chk ^= (uint64_t)bp[i]; chk *= 1099511628211ULL; } }
+        double gb_par = (6.0 * (double)N * 4.0) / (ms_pr * 1e6);
+        assert(ey < 1e-5 && edg < 1e-5 && edu < 1e-5);
+        printf("BENCH hswiglu_fwd_bwd N=%zu scalar=%.3fms simd=%.3fms (%.2fx) par=%.3fms (%.2fx, %.1f GB/s) max_err=(%.2e,%.2e,%.2e) chk=%016llx\n",
+               N, ms_sc, ms_sd, ms_sc / ms_sd, ms_pr, ms_sc / ms_pr, gb_par, ey, edg, edu, (unsigned long long)chk);
+        free(g); free(u); free(dy); free(y0); free(dg0); free(du0); free(y1); free(dg1); free(du1);
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }
