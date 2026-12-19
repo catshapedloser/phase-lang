@@ -276,6 +276,25 @@ def build_candidates() -> list[dict]:
                 f"pub fn main() -> i64 {{ return bmadiv_{k}({k * 100}, {k * 50}, {k * 10}); }}\n"
             ),
         })
+    # 10 bounded subtract-scale + positive divisor requires-contract proofs
+    for k in range(1, 11):
+        cands.append({
+            "id": f"bsubdiv_{k}",
+            "kind": "positive",
+            "source": (
+                f"pub fn bsubdiv_{k}(x: i64, y: i64, d: i64) -> i64\n"
+                f"    requires x >= 0\n"
+                f"    requires x <= {k * 2000}\n"
+                f"    requires y >= 0\n"
+                f"    requires y <= {k * 1000}\n"
+                f"    requires d >= 1\n"
+                f"    requires d <= 100\n"
+                f"{{\n"
+                f"    return (x - y) / d\n"
+                f"}}\n"
+                f"pub fn main() -> i64 {{ return bsubdiv_{k}({k * 1500}, {k * 500}, {k * 10}); }}\n"
+            ),
+        })
     return cands
 
 
