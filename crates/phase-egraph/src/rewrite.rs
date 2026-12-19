@@ -56,6 +56,7 @@ pub fn default_sound_rewrites() -> Vec<Box<dyn RewriteRule>> {
         Box::new(IntAddNegLeft),
         Box::new(IntAddNegRight),
         Box::new(IntNegNegCancel),
+        Box::new(IntNegMulNegCancel),
     ]
 }
 
@@ -3480,6 +3481,77 @@ impl RewriteRule for IntNegNegCancel {
         let mut records = Vec::new();
         for (cid, a, hir_node, detail) in to_union {
             let (merged, did) = eg.union_sound(cid, a);
+            if did {
+                records.push(RewriteRecord {
+                    rule_name: self.name().into(),
+                    target_class: merged,
+                    hir_node,
+                    detail,
+                });
+            }
+        }
+        records
+    }
+}
+
+/// Pure 2s-complement double-negated multiply cancel: `(-a) * (-b) -> a * b`.
+/// Sound for every signed/unsigned integer bit pattern in Z/2^N Z (including `MIN`).
+/// Eliminates two `Neg` operations when both operands are pure/reorderable.
+pub struct IntNegMulNegCancel;
+
+impl RewriteRule for IntNegMulNegCancel {
+    fn name(&self) -> &'static str {
+        "int-neg-mul-neg-cancel"
+    }
+
+    fn apply(&self, eg: &mut EGraph) -> Vec<RewriteRecord> {
+        let mut to_add = Vec::new();
+        for (cid, cls) in eg.canonical_classes_iter() {
+            for node in &cls.nodes {
+                if node.op != PhaseOp::Mul || node.children.len() != 2 {
+                    continue;
+                }
+                if !matches!(node.ty, ValueType::Int { .. }) {
+                    continue;
+                }
+                if node.effect_mask.is_barrier() || node.effect_mask.may_trap() {
+                    continue;
+                }
+                let lhs_id = node.children[0];
+                let rhs_id = node.children[1];
+                if !class_is_reorderable_pure(eg, lhs_id) || !class_is_reorderable_pure(eg, rhs_id) {
+                    continue;
+                }
+                let (Some(lcls), Some(rcls)) = (eg.class(lhs_id), eg.class(rhs_id)) else { continue; };
+                let l_inner = lcls.nodes.iter().find(|n| {
+                    n.op == PhaseOp::Neg
+                        && n.children.len() == 1
+                        && !n.effect_mask.is_barrier()
+                        && !n.effect_mask.may_trap()
+                });
+                let r_inner = rcls.nodes.iter().find(|n| {
+                    n.op == PhaseOp::Neg
+                        && n.children.len() == 1
+                        && !n.effect_mask.is_barrier()
+                        && !n.effect_mask.may_trap()
+                });
+                if let (Some(ln), Some(rn)) = (l_inner, r_inner) {
+                    let mut folded = node.clone();
+                    folded.children = vec![ln.children[0], rn.children[0]];
+                    folded.effect_mask = node.effect_mask.union(ln.effect_mask).union(rn.effect_mask);
+                    to_add.push((
+                        cid,
+                        folded,
+                        node.hir_node.or(ln.hir_node).or(rn.hir_node),
+                        "(-a) * (-b) -> a * b (2s-complement double-neg mul cancel)".to_string(),
+                    ));
+                }
+            }
+        }
+        let mut records = Vec::new();
+        for (cid, folded, hir_node, detail) in to_add {
+            let fid = eg.add(folded);
+            let (merged, did) = eg.union_sound(cid, fid);
             if did {
                 records.push(RewriteRecord {
                     rule_name: self.name().into(),
