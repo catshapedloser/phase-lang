@@ -299,6 +299,65 @@ PhaseNetStatus phase_h2_decode_window_update(
     return PHASE_NET_OK;
 }
 
+PhaseNetStatus phase_h2_encode_rst_stream(
+    uint8_t *out,
+    size_t out_cap,
+    uint32_t stream_id,
+    uint32_t error_code,
+    size_t *out_written) {
+    if (stream_id == 0u || stream_id > PHASE_H2_STREAM_ID_MASK) return PHASE_NET_ERR_PROTO;
+    uint8_t payload[4];
+    payload[0] = (uint8_t)((error_code >> 24) & 0xFFu);
+    payload[1] = (uint8_t)((error_code >> 16) & 0xFFu);
+    payload[2] = (uint8_t)((error_code >> 8) & 0xFFu);
+    payload[3] = (uint8_t)(error_code & 0xFFu);
+    return phase_h2_encode_frame(
+        out, out_cap, (uint8_t)PHASE_H2_RST_STREAM, 0u,
+        stream_id, payload, 4u, PHASE_H2_DEFAULT_MAX_FRAME_SIZE, out_written);
+}
+
+PhaseNetStatus phase_h2_decode_rst_stream(
+    const PhaseH2Frame *frame,
+    uint32_t *out_error_code) {
+    if (!frame || !out_error_code) return PHASE_NET_ERR_ARGS;
+    if (frame->type != (uint8_t)PHASE_H2_RST_STREAM || frame->length != 4u ||
+        frame->stream_id == 0u || !frame->payload) {
+        return PHASE_NET_ERR_PROTO;
+    }
+    *out_error_code = ((uint32_t)frame->payload[0] << 24) |
+                      ((uint32_t)frame->payload[1] << 16) |
+                      ((uint32_t)frame->payload[2] << 8) |
+                      (uint32_t)frame->payload[3];
+    return PHASE_NET_OK;
+}
+
+PhaseNetStatus phase_h2_encode_ping(
+    uint8_t *out,
+    size_t out_cap,
+    int is_ack,
+    const uint8_t opaque[8],
+    size_t *out_written) {
+    if (!opaque) return PHASE_NET_ERR_ARGS;
+    uint8_t flags = is_ack ? PHASE_H2_FLAG_ACK : 0u;
+    return phase_h2_encode_frame(
+        out, out_cap, (uint8_t)PHASE_H2_PING, flags,
+        0u, opaque, 8u, PHASE_H2_DEFAULT_MAX_FRAME_SIZE, out_written);
+}
+
+PhaseNetStatus phase_h2_decode_ping(
+    const PhaseH2Frame *frame,
+    int *out_is_ack,
+    uint8_t out_opaque[8]) {
+    if (!frame || !out_is_ack || !out_opaque) return PHASE_NET_ERR_ARGS;
+    if (frame->type != (uint8_t)PHASE_H2_PING || frame->length != 8u ||
+        frame->stream_id != 0u || !frame->payload) {
+        return PHASE_NET_ERR_PROTO;
+    }
+    *out_is_ack = (frame->flags & PHASE_H2_FLAG_ACK) ? 1 : 0;
+    memcpy(out_opaque, frame->payload, 8u);
+    return PHASE_NET_OK;
+}
+
 /* -------- RFC 9000 QUIC Variable-Length Integer Codec -------- */
 
 PhaseNetStatus phase_quic_varint_encode(

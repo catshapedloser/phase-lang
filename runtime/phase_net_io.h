@@ -137,6 +137,30 @@ PhaseNetStatus phase_h2_decode_window_update(
     const PhaseH2Frame *frame,
     uint32_t *out_increment);
 
+/* RFC 9113 Section 6.4 RST_STREAM & Section 6.7 PING helpers. */
+PhaseNetStatus phase_h2_encode_rst_stream(
+    uint8_t *out,
+    size_t out_cap,
+    uint32_t stream_id,
+    uint32_t error_code,
+    size_t *out_written);
+
+PhaseNetStatus phase_h2_decode_rst_stream(
+    const PhaseH2Frame *frame,
+    uint32_t *out_error_code);
+
+PhaseNetStatus phase_h2_encode_ping(
+    uint8_t *out,
+    size_t out_cap,
+    int is_ack,
+    const uint8_t opaque[8],
+    size_t *out_written);
+
+PhaseNetStatus phase_h2_decode_ping(
+    const PhaseH2Frame *frame,
+    int *out_is_ack,
+    uint8_t out_opaque[8]);
+
 /* RFC 9000 QUIC variable-length integer codec (1, 2, 4, or 8 bytes). */
 #define PHASE_QUIC_VARINT_MAX 4611686018427387903ULL /* (1ULL << 62) - 1 */
 

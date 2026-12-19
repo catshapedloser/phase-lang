@@ -330,6 +330,28 @@ int main(void) {
         assert(phase_h2_decode_window_update(&wu_fr, &wu_inc) == PHASE_NET_ERR_PROTO);
         printf("TEST h2_window_update: PASS (RFC 9113 s6.9 zero/high-bit/round-trip verified)\n");
     }
+    {
+        uint8_t buf[32];
+        size_t written = 0u, consumed = 0u;
+        PhaseH2Frame fr;
+        /* RST_STREAM stream_id=0 rejected */
+        assert(phase_h2_encode_rst_stream(buf, sizeof(buf), 0u, 0x08u, &written) == PHASE_NET_ERR_PROTO);
+        /* RST_STREAM round-trip (CANCEL=0x08) */
+        assert(phase_h2_encode_rst_stream(buf, sizeof(buf), 7u, 0x08u, &written) == PHASE_NET_OK);
+        assert(written == 13u);
+        assert(phase_h2_decode_frame(buf, written, 0u, &fr, &consumed) == PHASE_NET_OK);
+        uint32_t errc = 0u;
+        assert(phase_h2_decode_rst_stream(&fr, &errc) == PHASE_NET_OK && errc == 0x08u);
+        /* PING + ACK round-trip */
+        const uint8_t opaque[8] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+        uint8_t got[8] = {0};
+        int ack = 0;
+        assert(phase_h2_encode_ping(buf, sizeof(buf), 1, opaque, &written) == PHASE_NET_OK);
+        assert(written == 17u);
+        assert(phase_h2_decode_frame(buf, written, 0u, &fr, &consumed) == PHASE_NET_OK);
+        assert(phase_h2_decode_ping(&fr, &ack, got) == PHASE_NET_OK && ack == 1 && memcmp(opaque, got, 8u) == 0);
+        printf("TEST h2_rst_stream_and_ping: PASS (RFC 9113 s6.4/s6.7 round-trip + guard verified)\n");
+    }
     printf("ALL phase_net_io TESTS PASSED\n");
     return 0;
 }
