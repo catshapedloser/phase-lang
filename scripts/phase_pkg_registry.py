@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""
+Phase Content-Addressed Deterministic Package Registry & Lockfile Resolver.
+Zero external dependencies; supports canonical SHA-256 package digests,
+semver (^ / =) resolution with conflict/cycle detection, safe path validation,
+and tamper-evident lockfile verification.
+"""
+import hashlib
+import json
+import re
+import tempfile
+import time
+from pathlib import Path
+
+SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+SKIP_PARTS = {".git", ".phase_rd", "__pycache__", "target", "node_modules"}
+
+def parse_semver(ver: str):
+    m = SEMVER_RE.match(ver.strip())
+    if not m:
+        raise ValueError(f"invalid_semver:{ver}")
+    return tuple(int(g) for g in m.groups())
+
+def matches_constraint(ver: str, req: str) -> bool:
+    v = parse_semver(ver)
+    r = req.strip()
+    if r.startswith("="):
+        return v == parse_semver(r[1:])
+    if r.startswith("^"):
+        b = parse_semver(r[1:])
+        if v < b:
+            return False
+        if b[0] > 0:
+            return v[0] == b[0]
+        if b[1] > 0:
+            return v[0] == 0 and v[1] == b[1]
+        return v == b
+    return v == parse_semver(r)
+
+def hash_package_dir(pkg_dir: Path):
+    """Compute deterministic SHA-256 digest over all package files."""
+    if not pkg_dir.is_dir():
+        raise FileNotFoundError(f"missing_pkg_dir:{pkg_dir}")
+    entries = []
+    total_bytes = 0
+    for p in sorted(pkg_dir.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(pkg_dir)
+        if any(part in SKIP_PARTS for part in rel.parts):
+            continue
+        rel_str = rel.as_posix()
+        if rel_str.startswith("/") or ".." in rel.parts:
+            raise ValueError(f"unsafe_path:{rel_str}")
+        raw = p.read_bytes()
+        total_bytes += len(raw)
+        entries.append((rel_str, len(raw), hashlib.sha256(raw).hexdigest()))
+    payload = "\n".join(f"{r}:{sz}:{h}" for r, sz, h in entries).encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()
+    return {
+        "file_count": len(entries),
+        "total_bytes": total_bytes,
+        "sha256": digest,
+        "entries": entries,
+    }
+
+def validate_safe_relpath(rel_path: str) -> bool:
+    if not rel_path or rel_path.startswith("/") or "\\" in rel_path:
+        return False
+    parts = Path(rel_path).parts
+    return ".." not in parts and all(part not in ("", ".") for part in parts)
+
+def resolve_deps(registry: dict, root_deps: dict):
+    """
+    Deterministic semver resolver selecting highest compatible version.
+    Detects missing packages, version conflicts, and dependency cycles.
+    """
+    chosen = {}
+    visiting = set()
+    visited = set()
+
+    def visit(pkg: str, req: str):
+        if pkg not in registry:
+            raise KeyError(f"missing_package:{pkg}")
+        if pkg in visiting:
+            raise RuntimeError(f"dependency_cycle:{pkg}")
+        if pkg in chosen:
+            if not matches_constraint(chosen[pkg]["version"], req):
+                raise RuntimeError(f"version_conflict:{pkg}:{chosen[pkg]['version']}_vs_{req}")
+            return
+        cands = [
+            meta for meta in registry[pkg]
+            if matches_constraint(meta["version"], req)
+        ]
+        if not cands:
+            raise RuntimeError(f"unsatisfiable:{pkg}:{req}")
+        best = max(cands, key=lambda m: parse_semver(m["version"]))
+        visiting.add(pkg)
+        chosen[pkg] = {
+            "name": pkg,
+            "version": best["version"],
+            "sha256": best["sha256"],
+            "deps": dict(sorted(best.get("deps", {}).items())),
+        }
+        for d_name, d_req in sorted(best.get("deps", {}).items()):
+            visit(d_name, d_req)
+        visiting.remove(pkg)
+        visited.add(pkg)
+
+    for name, req in sorted(root_deps.items()):
+        visit(name, req)
+
+    lock = {
+        "lock_version": 1,
+        "packages": [chosen[k] for k in sorted(chosen.keys())],
+    }
+    lock_bytes = json.dumps(lock, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    lock["lock_sha256"] = hashlib.sha256(lock_bytes).hexdigest()
+    return lock
+
+def verify_lock_entry(entry: dict, pkg_dir: Path) -> bool:
+    actual = hash_package_dir(pkg_dir)
+    return actual["sha256"] == entry["sha256"]
+
+def run_selftest():
+    t0 = time.perf_counter()
+    results = {}
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        p_math = root / "phase-math"
+        p_math.mkdir()
+        (p_math / "lib.ph").write_text("fn add(a: i64, b: i64) -> i64 { return a + b }\n")
+        h_math = hash_package_dir(p_math)
+        results["content_hash_deterministic"] = (h_math["sha256"] == hash_package_dir(p_math)["sha256"])
+
+        reg = {
+            "phase-math": [
+                {"version": "1.0.0", "sha256": "aaa", "deps": {}},
+                {"version": "1.2.3", "sha256": h_math["sha256"], "deps": {}},
+                {"version": "2.0.0", "sha256": "bbb", "deps": {}},
+            ],
+            "phase-json": [
+                {"version": "0.3.1", "sha256": "ccc", "deps": {"phase-math": "^1.0.0"}},
+            ],
+            "phase-cyc-a": [
+                {"version": "1.0.0", "sha256": "ddd", "deps": {"phase-cyc-b": "^1.0.0"}},
+            ],
+            "phase-cyc-b": [
+                {"version": "1.0.0", "sha256": "eee", "deps": {"phase-cyc-a": "^1.0.0"}},
+            ],
+        }
+
+        # 1. Highest compatible caret resolution (^1.0.0 -> 1.2.3, excludes 2.0.0)
+        lock = resolve_deps(reg, {"phase-json": "^0.3.0"})
+        picked_math = [p for p in lock["packages"] if p["name"] == "phase-math"][0]
+        results["semver_caret_resolution"] = (picked_math["version"] == "1.2.3")
+
+        # 2. Conflict rejection (^1.0.0 vs =2.0.0)
+        try:
+            resolve_deps(reg, {"phase-json": "^0.3.0", "phase-math": "=2.0.0"})
+            results["conflict_rejected"] = False
+        except RuntimeError as e:
+            results["conflict_rejected"] = "version_conflict" in str(e)
+
+        # 3. Cycle rejection
+        try:
+            resolve_deps(reg, {"phase-cyc-a": "^1.0.0"})
+            results["cycle_rejected"] = False
+        except RuntimeError as e:
+            results["cycle_rejected"] = "dependency_cycle" in str(e)
+
+        # 4. Path traversal guard
+        results["path_traversal_rejected"] = (
+            not validate_safe_relpath("../secret")
+            and not validate_safe_relpath("/etc/passwd")
+            and validate_safe_relpath("src/lib.ph")
+        )
+
+        # 5. Clean lock verification passes
+        results["lock_verify_clean"] = verify_lock_entry(picked_math, p_math)
+
+        # 6. Tamper detection catches single-byte modification
+        (p_math / "lib.ph").write_text("fn add(a: i64, b: i64) -> i64 { return a - b }\n")
+        results["tamper_detected"] = not verify_lock_entry(picked_math, p_math)
+
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    passed = sum(1 for v in results.values() if v)
+    total = len(results)
+    print(json.dumps({
+        "passed": f"{passed}/{total}",
+        "elapsed_ms": round(elapsed_ms, 2),
+        "lock_sha256": lock["lock_sha256"],
+        "checks": results,
+    }, indent=2))
+    return 0 if passed == total else 1
+
+if __name__ == "__main__":
+    raise SystemExit(run_selftest())
