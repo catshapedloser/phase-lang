@@ -141,7 +141,54 @@ void phase_moe_ternary_forward(
     uint32_t dout = e->d_out;
     uint32_t din = e->d_in;
     float sc = e->scale;
-    for (uint32_t o = 0u; o < dout; ++o) {
+    uint32_t o = 0u;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    for (; o + 4u <= dout; o += 4u) {
+        const int8_t *r0 = e->w + (size_t)o * din;
+        const int8_t *r1 = r0 + din;
+        const int8_t *r2 = r1 + din;
+        const int8_t *r3 = r2 + din;
+        float32x4_t s0 = vdupq_n_f32(0.0f);
+        float32x4_t s1 = vdupq_n_f32(0.0f);
+        float32x4_t s2 = vdupq_n_f32(0.0f);
+        float32x4_t s3 = vdupq_n_f32(0.0f);
+        uint32_t i = 0u;
+        for (; i + 16u <= din; i += 16u) {
+            float32x4_t x0 = vld1q_f32(x + i);
+            float32x4_t x1 = vld1q_f32(x + i + 4u);
+            float32x4_t x2 = vld1q_f32(x + i + 8u);
+            float32x4_t x3 = vld1q_f32(x + i + 12u);
+#define MOE_ROW_ACC(R, S) do { \
+            int8x16_t wb = vld1q_s8((R) + i); \
+            int16x8_t lo = vmovl_s8(vget_low_s8(wb)); \
+            int16x8_t hi = vmovl_s8(vget_high_s8(wb)); \
+            (S) = vfmaq_f32((S), vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo))),  x0); \
+            (S) = vfmaq_f32((S), vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo))), x1); \
+            (S) = vfmaq_f32((S), vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi))),  x2); \
+            (S) = vfmaq_f32((S), vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi))), x3); \
+        } while (0)
+            MOE_ROW_ACC(r0, s0);
+            MOE_ROW_ACC(r1, s1);
+            MOE_ROW_ACC(r2, s2);
+            MOE_ROW_ACC(r3, s3);
+#undef MOE_ROW_ACC
+        }
+        float a0 = vaddvq_f32(s0), a1 = vaddvq_f32(s1);
+        float a2 = vaddvq_f32(s2), a3 = vaddvq_f32(s3);
+        for (; i < din; ++i) {
+            float xv = x[i];
+            a0 += (float)r0[i] * xv;
+            a1 += (float)r1[i] * xv;
+            a2 += (float)r2[i] * xv;
+            a3 += (float)r3[i] * xv;
+        }
+        out[o]      = a0 * sc;
+        out[o + 1u] = a1 * sc;
+        out[o + 2u] = a2 * sc;
+        out[o + 3u] = a3 * sc;
+    }
+#endif
+    for (; o < dout; ++o) {
         const int8_t *row = e->w + (size_t)o * din;
         uint32_t i = 0u;
         float acc = 0.0f;
