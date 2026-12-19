@@ -126,6 +126,23 @@ phase_multi_patch_result_t phase_coder_apply_patches(
     size_t buf_cap
 );
 
+
+/* Zero-copy balanced-brace context slice extractor for AST-guided LLM prompts. */
+typedef struct phase_sym_slice {
+    size_t   offset;
+    size_t   len;
+    uint32_t start_line;
+    uint32_t end_line;
+} phase_sym_slice_t;
+
+bool phase_coder_extract_sym_slice(
+    const phase_coder_index_t *idx,
+    const char *src,
+    size_t src_len,
+    const char *name,
+    phase_sym_slice_t *out_slice
+);
+
 #ifdef __cplusplus
 }
 #endif

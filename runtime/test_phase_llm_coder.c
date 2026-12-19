@@ -151,5 +151,44 @@ int main(void) {
         assert(rs != NULL && rs->line == 4u && rs->kind == PHASE_SYM_FN);
         printf("[PASS] sym_index_skip: block_comment+string phantoms ignored, real_after_skips@L4\n");
     }
+    {
+        /* Zero-copy balanced-brace symbol slice extractor (ignores comment/string braces) */
+        const char *sample =
+            "fn demo(x: i64) -> i64 {\n"
+            "    // } phantom close in line comment\n"
+            "    /* } phantom close in block comment */\n"
+            "    let s = \"}}\"\n"
+            "    if x > 0 { return x }\n"
+            "    return 0\n"
+            "}\n"
+            "fn after_demo() -> i64 { return 7 }\n";
+        phase_coder_index_t sidx;
+        assert(phase_coder_index_buf(&sidx, sample, strlen(sample)) == 2u);
+        phase_sym_slice_t sl;
+        assert(phase_coder_extract_sym_slice(&sidx, sample, strlen(sample), "demo", &sl));
+        assert(sl.start_line == 1u && sl.end_line == 7u);
+        assert(sl.offset == 0u && sl.len > 0u);
+        assert(sample[sl.offset + sl.len - 1u] == '}');
+        /* Missing symbol guard */
+        assert(!phase_coder_extract_sym_slice(&sidx, sample, strlen(sample), "missing_fn", &sl));
+        /* Unclosed brace guard */
+        const char *broken = "fn oops() { let x = 1\n";
+        phase_coder_index_t bidx;
+        assert(phase_coder_index_buf(&bidx, broken, strlen(broken)) == 1u);
+        assert(!phase_coder_extract_sym_slice(&bidx, broken, strlen(broken), "oops", &sl));
+        /* Context-token reduction on real bootstrap/phasec_self.ph */
+        FILE *fp = fopen("bootstrap/phasec_self.ph", "rb");
+        assert(fp != NULL);
+        char fbuf[65536];
+        size_t flen = fread(fbuf, 1u, sizeof(fbuf), fp);
+        fclose(fp);
+        phase_coder_index_t fidx;
+        (void)phase_coder_index_buf(&fidx, fbuf, flen);
+        assert(phase_coder_extract_sym_slice(&fidx, fbuf, flen, "parse_expr", &sl));
+        assert(sl.len > 0u && sl.len < flen);
+        double reduction = (1.0 - (double)sl.len / (double)flen) * 100.0;
+        printf("[PASS] sym_slice_extract: parse_expr@L%u-L%u (%zu/%zu B, %.1f%% ctx saved, guards=OK)\n",
+               sl.start_line, sl.end_line, sl.len, flen, reduction);
+    }
     return 0;
 }

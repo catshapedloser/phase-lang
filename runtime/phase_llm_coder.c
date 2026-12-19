@@ -293,3 +293,73 @@ phase_multi_patch_result_t phase_coder_apply_patches(
     res.after_hash = phase_coder_fnv1a(out_buf, cur_len);
     return res;
 }
+
+bool phase_coder_extract_sym_slice(
+    const phase_coder_index_t *idx,
+    const char *src,
+    size_t src_len,
+    const char *name,
+    phase_sym_slice_t *out_slice
+) {
+    if (!idx || !src || !name || !out_slice) return false;
+    const phase_sym_entry_t *ent = phase_coder_find_sym(idx, name);
+    if (!ent || ent->offset >= src_len) return false;
+
+    size_t start = (size_t)ent->offset;
+    uint32_t cur_line = ent->line;
+    /* Rewind start to beginning of symbol declaration line for clean context */
+    while (start > 0u && src[start - 1u] != '\n') {
+        start--;
+    }
+
+    size_t i = (size_t)ent->offset;
+    int depth = 0;
+    bool seen_open = false;
+    bool in_line_cmt = false;
+    bool in_blk_cmt = false;
+    bool in_str = false;
+
+    while (i < src_len) {
+        char c = src[i];
+        char n = (i + 1u < src_len) ? src[i + 1u] : '\0';
+        if (c == '\n') {
+            cur_line++;
+            in_line_cmt = false;
+            i++;
+            continue;
+        }
+        if (in_line_cmt) {
+            i++;
+            continue;
+        }
+        if (in_blk_cmt) {
+            if (c == '*' && n == '/') { in_blk_cmt = false; i += 2u; continue; }
+            i++;
+            continue;
+        }
+        if (in_str) {
+            if (c == '\\' && i + 1u < src_len) { i += 2u; continue; }
+            if (c == '"') in_str = false;
+            i++;
+            continue;
+        }
+        if (c == '/' && n == '/') { in_line_cmt = true; i += 2u; continue; }
+        if (c == '/' && n == '*') { in_blk_cmt = true; i += 2u; continue; }
+        if (c == '"') { in_str = true; i++; continue; }
+        if (c == '{') {
+            depth++;
+            seen_open = true;
+        } else if (c == '}' && seen_open) {
+            depth--;
+            if (depth == 0) {
+                out_slice->offset = start;
+                out_slice->len = (i + 1u) - start;
+                out_slice->start_line = ent->line;
+                out_slice->end_line = cur_line;
+                return true;
+            }
+        }
+        i++;
+    }
+    return false;
+}
