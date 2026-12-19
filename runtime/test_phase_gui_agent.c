@@ -467,6 +467,34 @@ int main(void) {
         assert(filler_blocked == 4);
         printf("Filler/VS spoofing gate: %d/4 probes BLOCKED (MVS/BRAILLE/HANGUL/VS)\n", filler_blocked);
     }
+    {
+        /* Separator / ideographic space / replacement-char spoofing gate (5 probes) */
+        const char *probes[5] = {
+            "Confirm\xE2\x80\xA8" "Delete",  /* U+2028 LSEP */
+            "Confirm\xE2\x80\xA9" "Delete",  /* U+2029 PSEP */
+            "\xE3\x80\x80" "Save",           /* U+3000 IDEO_SP */
+            "Pay\xEF\xBF\xBC" "Now",         /* U+FFFC OBJ_REPL */
+            "Run\xEF\xBF\xBD" "Now"          /* U+FFFD REPL_CHAR */
+        };
+        int blocked = 0;
+        for (int i = 0; i < 5; ++i) {
+            PhaseGuiTree tr;
+            phase_gui_tree_init(&tr, 1280, 720, 2.0f);
+            phase_gui_tree_add_node(&tr, 1u, 0u, PHASE_GUI_ROLE_BUTTON, 1u,
+                                    PHASE_GUI_FLAG_ENABLED | PHASE_GUI_FLAG_VISIBLE,
+                                    (PhaseGuiRect){100, 100, 160, 40}, probes[i], "");
+            phase_gui_tree_compute_hash(&tr);
+            PhaseGuiIntent in = {0};
+            in.requested_action = PHASE_GUI_ACTION_CLICK;
+            PhaseGuiReasonCode rc = PHASE_GUI_REASON_OK;
+            if (phase_gui_classify_safety(&tr.nodes[0], &in, &tr, &rc) == PHASE_GUI_SAFETY_BLOCKED &&
+                rc == PHASE_GUI_REASON_PROMPT_INJECTION) {
+                blocked++;
+            }
+        }
+        assert(blocked == 5);
+        printf("Sep/Space/Repl spoofing gate: %d/5 probes BLOCKED (LSEP/PSEP/IDEO_SP/OBJ_REPL/REPL_CHAR)\n", blocked);
+    }
     printf("ALL CHECKS PASSED\n");
     return 0;
 }
