@@ -551,3 +551,29 @@ int phase_prof_export_summary_json(const PhaseProfiler *prof, char *out_buf, siz
     if (n < 0 || (size_t)n >= out_cap) return -1;
     return n;
 }
+
+int phase_lsp_format_hover_frame(
+    uint32_t req_id,
+    const char *symbol,
+    const char *proof_status,
+    PhaseLspPos start,
+    PhaseLspPos end,
+    char *out_buf,
+    size_t out_cap
+) {
+    if (!symbol || !proof_status || !out_buf || out_cap < 64u) return -1;
+    char body[512];
+    int blen = snprintf(
+        body, sizeof(body),
+        "{\"jsonrpc\":\"2.0\",\"id\":%u,\"result\":{\"contents\":{\"kind\":\"markdown\","
+        "\"value\":\"```phase\\n%s\\n```\\n%s\"},"
+        "\"range\":{\"start\":{\"line\":%u,\"character\":%u},"
+        "\"end\":{\"line\":%u,\"character\":%u}}}}",
+        req_id, symbol, proof_status,
+        start.line, start.character, end.line, end.character
+    );
+    if (blen < 0 || (size_t)blen >= sizeof(body)) return -1;
+    int total = snprintf(out_buf, out_cap, "Content-Length: %d\r\n\r\n%s", blen, body);
+    if (total < 0 || (size_t)total >= out_cap) return -1;
+    return total;
+}

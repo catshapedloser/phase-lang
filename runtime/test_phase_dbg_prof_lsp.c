@@ -270,6 +270,31 @@ int main(void) {
         assert(phase_prof_export_summary_json(NULL, jbuf, sizeof(jbuf)) == -1);
         printf("PASS prof_summary_json (json=%d B, peak=6144 B, live=5120 B, trunc_guard=OK)\n", jn);
     }
+    {
+        /* LSP 3.18 textDocument/hover Content-Length frame + round-trip parse + trunc guard + bench */
+        char hbuf[640];
+        PhaseLspPos hs = {12u, 4u}, he = {12u, 14u};
+        int hlen = phase_lsp_format_hover_frame(
+            7u, "fn abs_diff(a: i64, b: i64) -> i64", "VERIFIED: no overflow", hs, he, hbuf, sizeof(hbuf));
+        assert(hlen > 0);
+        const char *hbody = NULL;
+        size_t hblen = 0u;
+        assert(phase_lsp_parse_frame(hbuf, (size_t)hlen, &hbody, &hblen) == 0);
+        assert(hblen > 0u && strstr(hbody, "abs_diff") != NULL && strstr(hbody, "VERIFIED") != NULL);
+        assert(phase_lsp_format_hover_frame(7u, "fn x()", "OK", hs, he, hbuf, 32u) == -1);
+        assert(phase_lsp_format_hover_frame(7u, NULL, "OK", hs, he, hbuf, sizeof(hbuf)) == -1);
+
+        const int iters = 20000;
+        uint64_t t0 = now_ns();
+        for (int i = 0; i < iters; ++i) {
+            int l = phase_lsp_format_hover_frame(
+                (uint32_t)i, "fn abs_diff(a: i64, b: i64) -> i64", "VERIFIED: no overflow", hs, he, hbuf, sizeof(hbuf));
+            assert(l > 0);
+        }
+        uint64_t t1 = now_ns();
+        double avg_us = ((double)(t1 - t0) / 1000.0) / (double)iters;
+        printf("PASS lsp_hover_frame (frame=%d B, trunc_guard=OK, parse_rt=OK, avg=%.3f us/req)\n", hlen, avg_us);
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }

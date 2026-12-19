@@ -218,6 +218,22 @@ int phase_lsp_format_code_action_frame(
     size_t out_cap
 );
 
+
+/*
+ * Formats a zero-alloc LSP 3.18 Content-Length framed textDocument/hover
+ * Markdown JSON-RPC response displaying symbol signature & proof status.
+ * Returns total bytes written (excluding NUL), or -1 on invalid args / truncation.
+ */
+int phase_lsp_format_hover_frame(
+    uint32_t req_id,
+    const char *symbol,
+    const char *proof_status,
+    PhaseLspPos start,
+    PhaseLspPos end,
+    char *out_buf,
+    size_t out_cap
+);
+
 #ifdef __cplusplus
 }
 #endif
