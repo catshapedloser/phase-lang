@@ -167,6 +167,20 @@ double phase_moe_mse_distill(
     float *out_grad_student
 );
 
+
+/* Overflow-safe twice-differentiable Log-Cosh hidden-state / logit distillation loss:
+ *   loss = mean_i log(cosh(student[i] - teacher[i]))
+ *        = mean_i (|d| + log1p(exp(-2*|d|)) - log(2))   (no overflow for large |d|)
+ * Behaves like L2 (0.5 * d^2) near 0 and L1 (|d| - log(2)) on large outliers.
+ * Optionally writes exact analytic gradient wrt student: (1 / n) * tanh(d_i).
+ * Returns 0.0 safely on NULL pointers or n == 0. */
+double phase_moe_logcosh_distill(
+    const float *teacher,
+    const float *student,
+    size_t n,
+    float *out_grad_student
+);
+
 #ifdef __cplusplus
 }
 #endif

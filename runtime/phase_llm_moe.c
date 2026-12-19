@@ -532,3 +532,26 @@ double phase_moe_mse_distill(
     }
     return sum * inv_n;
 }
+
+double phase_moe_logcosh_distill(
+    const float *teacher,
+    const float *student,
+    size_t n,
+    float *out_grad_student
+) {
+    if (!teacher || !student || n == 0u) return 0.0;
+    const double inv_n = 1.0 / (double)n;
+    const double ln2 = 0.69314718055994530942;
+    double sum = 0.0;
+    for (size_t i = 0u; i < n; ++i) {
+        double d = (double)student[i] - (double)teacher[i];
+        double ad = fabs(d);
+        double lc = ad + log1p(exp(-2.0 * ad)) - ln2;
+        if (lc < 0.0) lc = 0.0;
+        sum += lc;
+        if (out_grad_student) {
+            out_grad_student[i] = (float)(inv_n * tanh(d));
+        }
+    }
+    return sum * inv_n;
+}

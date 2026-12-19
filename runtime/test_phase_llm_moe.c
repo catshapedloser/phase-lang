@@ -325,5 +325,43 @@ int main(void) {
         assert(max_err < 1e-4);
         printf("[PASS] mse_distill: loss=%.6f zero_id=OK guards=3/3 max|a-fd|=%.2e\n", loss, max_err);
     }
+    {
+        /* Log-Cosh distillation: exact-match=0, symmetry, overflow-safety, guards, FD grad check */
+        const float t[5] = { 1.0f, -0.5f, 0.25f, 2.0f, -1.5f };
+        const float s[5] = { 1.4f, -0.5f, -0.75f, 0.5f, -1.0f };
+        float g[5] = {0};
+        assert(phase_moe_logcosh_distill(NULL, s, 5u, g) == 0.0);
+        assert(phase_moe_logcosh_distill(t, NULL, 5u, g) == 0.0);
+        assert(phase_moe_logcosh_distill(t, s, 0u, g) == 0.0);
+        assert(phase_moe_logcosh_distill(t, t, 5u, g) == 0.0);
+        for (size_t i = 0u; i < 5u; ++i) assert(fabsf(g[i]) < 1e-7f);
+        double l_ts = phase_moe_logcosh_distill(t, s, 5u, g);
+        double l_st = phase_moe_logcosh_distill(s, t, 5u, NULL);
+        assert(l_ts > 0.0 && fabs(l_ts - l_st) < 1e-12);
+        /* Overflow-safety on large outlier residual (|d| = 200) */
+        const float big_t[1] = { -100.0f };
+        const float big_s[1] = {  100.0f };
+        float big_g[1] = {0};
+        double l_big = phase_moe_logcosh_distill(big_t, big_s, 1u, big_g);
+        assert(isfinite(l_big) && fabs(l_big - (200.0 - 0.6931471805599453)) < 1e-9);
+        assert(fabsf(big_g[0] - 1.0f) < 1e-6f);
+        /* Central finite-difference gradient check */
+        const float eps = 1e-3f;
+        float max_fd_err = 0.0f;
+        for (size_t i = 0u; i < 5u; ++i) {
+            float sp[5], sm[5];
+            memcpy(sp, s, sizeof(s));
+            memcpy(sm, s, sizeof(s));
+            sp[i] += eps;
+            sm[i] -= eps;
+            double fd = (phase_moe_logcosh_distill(t, sp, 5u, NULL) -
+                         phase_moe_logcosh_distill(t, sm, 5u, NULL)) / (2.0 * (double)eps);
+            float err = fabsf((float)fd - g[i]);
+            if (err > max_fd_err) max_fd_err = err;
+        }
+        assert(max_fd_err < 1e-4f);
+        printf("[PASS] moe_logcosh_distill: loss=%.6f big=%.4f max_fd_err=%.2e (sym+overflow+guards=OK)\n",
+               l_ts, l_big, max_fd_err);
+    }
     return 0;
 }
