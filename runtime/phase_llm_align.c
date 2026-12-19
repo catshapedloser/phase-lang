@@ -1,0 +1,128 @@
+#include "phase_llm_align.h"
+
+#include <math.h>
+#include <string.h>
+
+static const char *role_tag(phase_align_role_t role) {
+    switch (role) {
+        case PHASE_ROLE_SYSTEM:      return "<|system|>\n";
+        case PHASE_ROLE_USER:        return "<|user|>\n";
+        case PHASE_ROLE_ASSISTANT:   return "<|assistant|>\n";
+        case PHASE_ROLE_TOOL_CALL:   return "<|tool_call|>\n";
+        case PHASE_ROLE_TOOL_RESULT: return "<|tool_result|>\n";
+        default:                     return NULL;
+    }
+}
+
+static bool append_bytes(
+    char *out_buf,
+    uint8_t *out_loss_mask,
+    size_t out_cap,
+    size_t *pos,
+    const char *src,
+    size_t len,
+    uint8_t mask_val
+) {
+    if (*pos + len > out_cap) return false;
+    if (len > 0u) {
+        memcpy(out_buf + *pos, src, len);
+        if (out_loss_mask != NULL) {
+            memset(out_loss_mask + *pos, mask_val, len);
+        }
+        *pos += len;
+    }
+    return true;
+}
+
+int phase_align_format_chat(
+    const phase_align_turn_t *turns,
+    size_t num_turns,
+    char *out_buf,
+    uint8_t *out_loss_mask,
+    size_t out_cap
+) {
+    if (out_buf == NULL || (num_turns > 0u && turns == NULL)) return -1;
+    size_t pos = 0u;
+    const char *end_tag = "<|end|>\n";
+    const size_t end_len = 8u;
+
+    for (size_t i = 0u; i < num_turns; ++i) {
+        const char *tag = role_tag(turns[i].role);
+        if (tag == NULL) return -1;
+        size_t tag_len = strlen(tag);
+        if (turns[i].content == NULL && turns[i].content_len > 0u) return -1;
+
+        if (!append_bytes(out_buf, out_loss_mask, out_cap, &pos, tag, tag_len, 0u)) {
+            return -1;
+        }
+        uint8_t mask = (turns[i].role == PHASE_ROLE_ASSISTANT) ? 1u : 0u;
+        if (!append_bytes(out_buf, out_loss_mask, out_cap, &pos,
+                          turns[i].content, turns[i].content_len, mask)) {
+            return -1;
+        }
+        if (!append_bytes(out_buf, out_loss_mask, out_cap, &pos, end_tag, end_len, 0u)) {
+            return -1;
+        }
+    }
+    return (int)pos;
+}
+
+double phase_align_softplus_neg(double x) {
+    /* log(1 + exp(-x)) without overflow for large positive or negative x */
+    if (x >= 0.0) {
+        return log1p(exp(-x));
+    }
+    return -x + log1p(exp(x));
+}
+
+static double sigmoid_neg(double x) {
+    /* 1 / (1 + exp(x)) = sigmoid(-x), numerically stable */
+    if (x >= 0.0) {
+        double e = exp(-x);
+        return e / (1.0 + e);
+    }
+    return 1.0 / (1.0 + exp(x));
+}
+
+phase_align_pref_out_t phase_align_dpo_loss(
+    double logp_w,
+    double logp_l,
+    double ref_logp_w,
+    double ref_logp_l,
+    double beta
+) {
+    phase_align_pref_out_t out;
+    double delta = (logp_w - ref_logp_w) - (logp_l - ref_logp_l);
+    double z = beta * delta;
+    double sig_n = sigmoid_neg(z);
+    out.margin = z;
+    out.loss = phase_align_softplus_neg(z);
+    out.grad_logp_w = -beta * sig_n;
+    out.grad_logp_l =  beta * sig_n;
+    out.win = (z > 0.0);
+    return out;
+}
+
+phase_align_pref_out_t phase_align_simpo_loss(
+    double logp_w,
+    size_t len_w,
+    double logp_l,
+    size_t len_l,
+    double beta,
+    double gamma
+) {
+    phase_align_pref_out_t out;
+    memset(&out, 0, sizeof(out));
+    if (len_w == 0u || len_l == 0u) return out;
+    double inv_w = 1.0 / (double)len_w;
+    double inv_l = 1.0 / (double)len_l;
+    double delta = (logp_w * inv_w) - (logp_l * inv_l);
+    double z = beta * delta - gamma;
+    double sig_n = sigmoid_neg(z);
+    out.margin = z;
+    out.loss = phase_align_softplus_neg(z);
+    out.grad_logp_w = -beta * sig_n * inv_w;
+    out.grad_logp_l =  beta * sig_n * inv_l;
+    out.win = (z > 0.0);
+    return out;
+}

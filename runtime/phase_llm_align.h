@@ -1,0 +1,92 @@
+#ifndef PHASE_LLM_ALIGN_H
+#define PHASE_LLM_ALIGN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * Phase-Native LLM Chat Template, Response-Only SFT Loss Masking,
+ * and DPO / SimPO Preference Alignment Primitives (pure C11, zero deps).
+ */
+
+typedef enum phase_align_role {
+    PHASE_ROLE_SYSTEM      = 0,
+    PHASE_ROLE_USER        = 1,
+    PHASE_ROLE_ASSISTANT   = 2,
+    PHASE_ROLE_TOOL_CALL   = 3,
+    PHASE_ROLE_TOOL_RESULT = 4
+} phase_align_role_t;
+
+typedef struct phase_align_turn {
+    phase_align_role_t role;
+    const char *content;
+    size_t content_len;
+} phase_align_turn_t;
+
+typedef struct phase_align_pref_out {
+    double loss;
+    double margin;          /* beta * delta - gamma */
+    double grad_logp_w;     /* dL / d(logp_w) */
+    double grad_logp_l;     /* dL / d(logp_l) */
+    bool win;               /* margin > 0 */
+} phase_align_pref_out_t;
+
+/*
+ * Formats a multi-turn conversation using unified Phase chat tags:
+ *   <|system|>\n...<|end|>\n
+ *   <|user|>\n...<|end|>\n
+ *   <|assistant|>\n...<|end|>\n
+ *   <|tool_call|>\n...<|end|>\n
+ *   <|tool_result|>\n...<|end|>\n
+ *
+ * Sets out_loss_mask[i] = 1 ONLY on assistant content bytes (0 on system/user/tool/tags).
+ * Returns total bytes written, or -1 on invalid args / insufficient buffer.
+ */
+int phase_align_format_chat(
+    const phase_align_turn_t *turns,
+    size_t num_turns,
+    char *out_buf,
+    uint8_t *out_loss_mask,
+    size_t out_cap
+);
+
+/* Exact numerically stable softplus(-x) = log(1 + exp(-x)) */
+double phase_align_softplus_neg(double x);
+
+/*
+ * Direct Preference Optimization (DPO) loss + analytic gradients.
+ *   delta = (logp_w - ref_logp_w) - (logp_l - ref_logp_l)
+ *   loss  = softplus(-(beta * delta))
+ */
+phase_align_pref_out_t phase_align_dpo_loss(
+    double logp_w,
+    double logp_l,
+    double ref_logp_w,
+    double ref_logp_l,
+    double beta
+);
+
+/*
+ * Reference-free Simple Preference Optimization (SimPO) loss + analytic gradients.
+ *   delta = (logp_w / len_w) - (logp_l / len_l)
+ *   loss  = softplus(-(beta * delta - gamma))
+ */
+phase_align_pref_out_t phase_align_simpo_loss(
+    double logp_w,
+    size_t len_w,
+    double logp_l,
+    size_t len_l,
+    double beta,
+    double gamma
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PHASE_LLM_ALIGN_H */
