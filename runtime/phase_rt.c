@@ -8,12 +8,12 @@
 
 #ifdef __APPLE__
 #include <dispatch/dispatch.h>
+#include <pthread/qos.h>
 #include <sys/sysctl.h>
-#else
+#endif
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
-#endif
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -926,12 +926,24 @@ size_t phase_par_default_chunks(size_t total, size_t min_items_per_chunk) {
 }
 
 #ifdef __APPLE__
-static inline void phase_dispatch_apply(size_t count, void *ctx, void (*fn)(void *, size_t)) {
-    dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
-    dispatch_apply_f(count, q, ctx, fn);
+static int phase_use_gcd_env(void) {
+    static _Atomic int g_use_gcd = -1;
+    int v = atomic_load_explicit(&g_use_gcd, memory_order_relaxed);
+    if (v < 0) {
+        /* Evidence-driven Wave 36 default on Apple Silicon (M5 Pro 18c):
+         * Apple GCD dispatch_apply_f = 0.65 us/barrier (156.5x vs pthread_create)
+         * vs pthread spin pool = 47.58 us/barrier (2.12x). Keep GCD default on
+         * macOS; opt into persistent pthread pool with PHASE_USE_POOL=1. */
+        const char *env_pool = getenv("PHASE_USE_POOL");
+        int use_pool = (env_pool != NULL && env_pool[0] == '1' && env_pool[1] == '\0') ? 1 : 0;
+        v = use_pool ? 0 : 1;
+        atomic_store_explicit(&g_use_gcd, v, memory_order_relaxed);
+    }
+    return v;
 }
-#else
-#define PHASE_POOL_SPIN_ITERS 2048u
+#endif
+
+#define PHASE_POOL_SPIN_ITERS 4096u
 
 typedef struct {
     pthread_once_t init_once;
@@ -941,6 +953,7 @@ typedef struct {
 
     size_t nthreads;
     size_t num_workers;
+    size_t worker_ids[PHASE_POOL_MAX_WORKERS - 1u];
     pthread_t workers[PHASE_POOL_MAX_WORKERS - 1u];
 
     _Alignas(128) _Atomic uint64_t work_gen;
@@ -949,6 +962,7 @@ typedef struct {
     _Alignas(128) _Atomic size_t sleeping_workers;
 
     size_t count;
+    size_t batch_size;
     void *ctx;
     void (*fn)(void *, size_t);
     _Atomic int shutdown;
@@ -973,8 +987,40 @@ static inline void phase_cpu_relax(void) {
 #endif
 }
 
+static inline void phase_pool_execute(
+    size_t tid,
+    size_t count,
+    size_t batch,
+    void *ctx,
+    void (*fn)(void *, size_t)
+) {
+    /* Zero-atomic fast path: batch == 0 means count <= active_nthreads */
+    if (batch == 0u) {
+        if (tid < count) {
+            fn(ctx, tid);
+        }
+        return;
+    }
+
+    /* Batched work-stealing path: claim contiguous [start, end) ranges */
+    for (;;) {
+        size_t start = atomic_fetch_add_explicit(&g_phase_pool.next_idx, batch, memory_order_relaxed);
+        if (start >= count) {
+            break;
+        }
+        size_t rem = count - start;
+        size_t end = start + (rem < batch ? rem : batch);
+        for (size_t i = start; i < end; ++i) {
+            fn(ctx, i);
+        }
+    }
+}
+
 static void *phase_pool_worker_main(void *arg) {
-    (void)arg;
+#ifdef __APPLE__
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+    const size_t tid = *(const size_t *)arg;
     g_in_phase_worker = 1;
     uint64_t seen_gen = 0u;
 
@@ -1008,16 +1054,11 @@ static void *phase_pool_worker_main(void *arg) {
         seen_gen = gen;
 
         size_t count = g_phase_pool.count;
+        size_t batch = g_phase_pool.batch_size;
         void *ctx = g_phase_pool.ctx;
         void (*fn)(void *, size_t) = g_phase_pool.fn;
 
-        for (;;) {
-            size_t i = atomic_fetch_add_explicit(&g_phase_pool.next_idx, 1u, memory_order_relaxed);
-            if (i >= count) {
-                break;
-            }
-            fn(ctx, i);
-        }
+        phase_pool_execute(tid, count, batch, ctx, fn);
 
         atomic_fetch_add_explicit(&g_phase_pool.active_done, 1u, memory_order_release);
     }
@@ -1050,7 +1091,9 @@ static void phase_pool_init_once(void) {
 
     size_t spawned = 0u;
     for (size_t t = 0u; t + 1u < nthreads; ++t) {
-        if (pthread_create(&g_phase_pool.workers[spawned], NULL, phase_pool_worker_main, NULL) == 0) {
+        g_phase_pool.worker_ids[spawned] = spawned;
+        if (pthread_create(&g_phase_pool.workers[spawned], NULL, phase_pool_worker_main,
+                           &g_phase_pool.worker_ids[spawned]) == 0) {
             spawned++;
         }
     }
@@ -1068,6 +1111,13 @@ static void phase_dispatch_apply(size_t count, void *ctx, void (*fn)(void *, siz
         fn(ctx, 0u);
         return;
     }
+#ifdef __APPLE__
+    if (phase_use_gcd_env()) {
+        dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+        dispatch_apply_f(count, q, ctx, fn);
+        return;
+    }
+#endif
     /* Re-entrant call from inside a worker or active dispatch: run inline to prevent deadlock */
     if (g_in_phase_worker) {
         for (size_t i = 0u; i < count; ++i) {
@@ -1078,22 +1128,35 @@ static void phase_dispatch_apply(size_t count, void *ctx, void (*fn)(void *, siz
 
     pthread_once(&g_phase_pool.init_once, phase_pool_init_once);
 
-    if (g_phase_pool.num_workers == 0u) {
+    size_t active_workers = g_phase_pool.num_workers;
+    if (active_workers == 0u) {
         for (size_t i = 0u; i < count; ++i) {
             fn(ctx, i);
         }
         return;
     }
 
+    size_t active_nthreads = active_workers + 1u;
+    size_t batch = 0u;
+    if (count > active_nthreads) {
+        batch = count / (active_nthreads * 4u);
+        if (batch < 1u) {
+            batch = 1u;
+        }
+        if (batch > 64u) {
+            batch = 64u;
+        }
+    }
+
     pthread_mutex_lock(&g_phase_pool.caller_mu);
 
     g_phase_pool.count = count;
+    g_phase_pool.batch_size = batch;
     g_phase_pool.ctx = ctx;
     g_phase_pool.fn = fn;
     atomic_store_explicit(&g_phase_pool.next_idx, 0u, memory_order_relaxed);
     atomic_store_explicit(&g_phase_pool.active_done, 0u, memory_order_relaxed);
 
-    size_t active_workers = g_phase_pool.num_workers;
     uint64_t next_gen = atomic_load_explicit(&g_phase_pool.work_gen, memory_order_relaxed) + 1u;
     atomic_store_explicit(&g_phase_pool.work_gen, next_gen, memory_order_seq_cst);
 
@@ -1105,13 +1168,7 @@ static void phase_dispatch_apply(size_t count, void *ctx, void (*fn)(void *, siz
 
     int prev_in_worker = g_in_phase_worker;
     g_in_phase_worker = 1;
-    for (;;) {
-        size_t i = atomic_fetch_add_explicit(&g_phase_pool.next_idx, 1u, memory_order_relaxed);
-        if (i >= count) {
-            break;
-        }
-        fn(ctx, i);
-    }
+    phase_pool_execute(active_workers, count, batch, ctx, fn);
     g_in_phase_worker = prev_in_worker;
 
     while (atomic_load_explicit(&g_phase_pool.active_done, memory_order_acquire) < active_workers) {
@@ -1120,7 +1177,6 @@ static void phase_dispatch_apply(size_t count, void *ctx, void (*fn)(void *, siz
 
     pthread_mutex_unlock(&g_phase_pool.caller_mu);
 }
-#endif
 
 void phase_par_for(size_t count, void *ctx, void (*fn)(void *ctx, size_t idx)) {
     if (count == 0u) {
