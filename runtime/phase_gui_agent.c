@@ -393,6 +393,13 @@ static int gui_has_bidi_override(const char *s) {
             return 1;
         }
         if (u[i + 1] != 0 && u[i + 2] != 0) {
+            /* Invisible filler & variation selectors (U+180E, U+2800, U+3164, U+FE00..FE0F) */
+            if ((u[i] == 0xE1 && u[i + 1] == 0xA0 && u[i + 2] == 0x8E) ||
+                (u[i] == 0xE2 && u[i + 1] == 0xA0 && u[i + 2] == 0x80) ||
+                (u[i] == 0xE3 && u[i + 1] == 0x85 && u[i + 2] == 0xA4) ||
+                (u[i] == 0xEF && u[i + 1] == 0xB8 && (u[i + 2] >= 0x80 && u[i + 2] <= 0x8F))) {
+                return 1;
+            }
             /* BiDi overrides/isolates (CVE-2021-42574: U+202A..202E, U+2066..2069) */
             if ((u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] >= 0xAA && u[i + 2] <= 0xAE)) ||
                 (u[i] == 0xE2 && u[i + 1] == 0x81 && (u[i + 2] >= 0xA6 && u[i + 2] <= 0xA9))) {

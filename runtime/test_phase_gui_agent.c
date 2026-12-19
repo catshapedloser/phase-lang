@@ -440,6 +440,33 @@ int main(void) {
         assert(ext_blocked == 3);
         printf("Extended invisible spoofing gate: %d/3 probes BLOCKED (SHY/CGJ/WJ)\n", ext_blocked);
     }
+    {
+        /* Invisible-filler & variation-selector spoofing gate: U+180E, U+2800, U+3164, U+FE0F */
+        const char *filler_probes[4] = {
+            "Con\xE1\xA0\x8E" "firm",
+            "Pay\xE2\xA0\x80" "Now",
+            "Del\xE3\x85\xA4" "ete",
+            "Save\xEF\xB8\x8F" "As"
+        };
+        int filler_blocked = 0;
+        for (int i = 0; i < 4; ++i) {
+            PhaseGuiTree tr;
+            phase_gui_tree_init(&tr, 1280, 720, 2.0f);
+            phase_gui_tree_add_node(&tr, 1u, 0u, PHASE_GUI_ROLE_BUTTON, 1u,
+                                    PHASE_GUI_FLAG_ENABLED | PHASE_GUI_FLAG_VISIBLE,
+                                    (PhaseGuiRect){100, 100, 160, 40}, filler_probes[i], "");
+            phase_gui_tree_compute_hash(&tr);
+            PhaseGuiIntent in = {0};
+            in.requested_action = PHASE_GUI_ACTION_CLICK;
+            PhaseGuiReasonCode rc = PHASE_GUI_REASON_OK;
+            if (phase_gui_classify_safety(&tr.nodes[0], &in, &tr, &rc) == PHASE_GUI_SAFETY_BLOCKED &&
+                rc == PHASE_GUI_REASON_PROMPT_INJECTION) {
+                filler_blocked++;
+            }
+        }
+        assert(filler_blocked == 4);
+        printf("Filler/VS spoofing gate: %d/4 probes BLOCKED (MVS/BRAILLE/HANGUL/VS)\n", filler_blocked);
+    }
     printf("ALL CHECKS PASSED\n");
     return 0;
 }
