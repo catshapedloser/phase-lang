@@ -1,0 +1,49 @@
+suite_id,domain,mode,language,median_ms,p95_ms,min_ms,max_ms,checksum,phase_speedup,checksum_match
+systems_radix_sort_1t,Systems,1T vs 1T,Phase,13.184,13.368,12.698,13.393,504427900,1.0,True
+systems_radix_sort_1t,Systems,1T vs 1T,C,12.834,13.189,12.733,13.222,504427900,0.97,True
+systems_radix_sort_1t,Systems,1T vs 1T,C++20,12.648,13.201,12.394,13.295,504427900,0.96,True
+systems_radix_sort_1t,Systems,1T vs 1T,Rust,12.861,13.068,12.779,13.094,504427900,0.98,True
+systems_radix_sort_1t,Systems,1T vs 1T,Go,17.27,17.663,17.026,17.686,504427900,1.31,True
+systems_radix_sort_1t,Systems,1T vs 1T,Swift,14.078,14.636,13.957,14.727,504427900,1.07,True
+systems_radix_sort_1t,Systems,1T vs 1T,Bun,35.654,38.317,32.702,38.69,504427900,2.7,True
+systems_radix_sort_1t,Systems,1T vs 1T,Node.js,93.054,94.3,91.598,94.448,504427900,7.06,True
+systems_graph_pagerank,Systems/Graph,Phase par_for vs 1T,Phase,8.678,8.743,8.116,8.758,49684061,1.0,True
+systems_graph_pagerank,Systems/Graph,Phase par_for vs 1T,C,12.18,12.394,11.619,12.403,49684061,1.4,True
+systems_graph_pagerank,Systems/Graph,Phase par_for vs 1T,C++20,11.807,12.308,11.597,12.391,49684061,1.36,True
+systems_graph_pagerank,Systems/Graph,Phase par_for vs 1T,Rust,13.479,14.509,13.205,14.755,49684061,1.55,True
+systems_graph_pagerank,Systems/Graph,Phase par_for vs 1T,Go,15.662,15.851,15.255,15.895,49684061,1.8,True
+systems_graph_pagerank,Systems/Graph,Phase par_for vs 1T,Swift,15.43,15.585,15.162,15.589,49684061,1.78,True
+systems_graph_pagerank,Systems/Graph,Phase par_for vs 1T,Bun,21.777,22.242,21.251,22.27,49684061,2.51,True
+systems_graph_pagerank,Systems/Graph,Phase par_for vs 1T,Node.js,44.915,45.853,43.638,46.086,49684061,5.18,True
+gfx_3d_bvh4_raytrace,3D Graphics,Phase par_for vs 1T,Phase,8.42,8.98,7.886,9.054,52294070,1.0,True
+gfx_3d_bvh4_raytrace,3D Graphics,Phase par_for vs 1T,C,60.248,60.431,59.979,60.454,52294070,7.16,True
+gfx_3d_bvh4_raytrace,3D Graphics,Phase par_for vs 1T,C++20,59.658,60.702,59.46,60.869,52294070,7.09,True
+gfx_3d_bvh4_raytrace,3D Graphics,Phase par_for vs 1T,Rust,50.528,50.749,50.292,50.778,52294070,6.0,True
+gfx_3d_bvh4_raytrace,3D Graphics,Phase par_for vs 1T,Go,73.443,73.924,71.97,73.926,52294070,8.72,True
+gfx_3d_bvh4_raytrace,3D Graphics,Phase par_for vs 1T,Swift,69.946,70.291,68.663,70.3,52294070,8.31,True
+gfx_3d_bvh4_raytrace,3D Graphics,Phase par_for vs 1T,Bun,89.068,89.771,88.061,89.941,52294070,10.58,True
+gfx_3d_bvh4_raytrace,3D Graphics,Phase par_for vs 1T,Node.js,122.415,124.315,120.003,124.38,52294070,14.54,True
+gfx_3d_rasterizer,3D Graphics,Phase par_for vs 1T,Phase,10.383,10.623,10.233,10.625,1252972069,1.0,True
+gfx_3d_rasterizer,3D Graphics,Phase par_for vs 1T,C,8.18,8.687,7.911,8.696,1252972069,0.79,True
+gfx_3d_rasterizer,3D Graphics,Phase par_for vs 1T,C++20,7.772,7.885,7.421,7.904,1252972069,0.75,True
+gfx_3d_rasterizer,3D Graphics,Phase par_for vs 1T,Rust,9.059,9.302,8.662,9.31,1252972069,0.87,True
+gfx_3d_rasterizer,3D Graphics,Phase par_for vs 1T,Go,11.243,11.479,11.147,11.51,1252972069,1.08,True
+gfx_3d_rasterizer,3D Graphics,Phase par_for vs 1T,Swift,18.797,18.951,17.869,18.956,1252972069,1.81,True
+gfx_3d_rasterizer,3D Graphics,Phase par_for vs 1T,Bun,66.661,66.795,66.027,66.814,1252972069,6.42,True
+gfx_3d_rasterizer,3D Graphics,Phase par_for vs 1T,Node.js,60.544,61.667,59.73,61.877,1252972069,5.83,True
+ai_transformer_block,AI/ML,Phase par_for vs 1T,Phase,5.907,6.493,5.43,6.516,-24739,1.0,True
+ai_transformer_block,AI/ML,Phase par_for vs 1T,C,53.955,54.208,53.678,54.23,-24739,9.13,True
+ai_transformer_block,AI/ML,Phase par_for vs 1T,C++20,54.144,54.395,53.604,54.453,-24739,9.17,True
+ai_transformer_block,AI/ML,Phase par_for vs 1T,Rust,46.661,47.238,46.164,47.261,-24739,7.9,True
+ai_transformer_block,AI/ML,Phase par_for vs 1T,Go,89.97,90.509,89.545,90.628,-24739,15.23,True
+ai_transformer_block,AI/ML,Phase par_for vs 1T,Swift,53.15,53.404,52.596,53.466,-24739,9.0,True
+ai_transformer_block,AI/ML,Phase par_for vs 1T,Bun,91.916,92.097,91.531,92.119,-24739,15.56,True
+ai_transformer_block,AI/ML,Phase par_for vs 1T,Node.js,121.593,123.229,120.692,123.575,-24739,20.58,True
+robotics_riccati_lqr,Robotics,Phase par_for vs 1T,Phase,12.385,12.837,11.967,12.883,8692534,1.0,True
+robotics_riccati_lqr,Robotics,Phase par_for vs 1T,C,30.87,31.448,30.361,31.541,8692534,2.49,True
+robotics_riccati_lqr,Robotics,Phase par_for vs 1T,C++20,30.825,31.004,30.493,31.029,8692534,2.49,True
+robotics_riccati_lqr,Robotics,Phase par_for vs 1T,Rust,31.788,32.013,31.457,32.016,8692534,2.57,True
+robotics_riccati_lqr,Robotics,Phase par_for vs 1T,Go,33.377,33.606,32.737,33.617,8692534,2.69,True
+robotics_riccati_lqr,Robotics,Phase par_for vs 1T,Swift,40.773,41.263,40.538,41.268,8692534,3.29,True
+robotics_riccati_lqr,Robotics,Phase par_for vs 1T,Bun,65.291,65.885,65.191,65.917,8692534,5.27,True
+robotics_riccati_lqr,Robotics,Phase par_for vs 1T,Node.js,77.793,79.063,77.026,79.123,8692534,6.28,True

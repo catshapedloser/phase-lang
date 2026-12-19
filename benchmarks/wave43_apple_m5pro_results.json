@@ -1,0 +1,508 @@
+{
+  "wave": 43,
+  "date": "2026-12-18",
+  "hardware": {
+    "cpu": "Apple M5 Pro",
+    "cores": 18,
+    "mem_gb": 48.0,
+    "os": "macOS ARM64"
+  },
+  "toolchains": {
+    "Phase": "phasec 0.1.0",
+    "C": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "C++20": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+    "Rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "Go": "go version go1.27.1 darwin/arm64",
+    "Swift": "Apple Swift version 6.4.2 (swiftlang-6.4.2.1.9 clang-2100.4.1.1)",
+    "Bun": "bun 1.4.2",
+    "Node.js": "node v24.21.0"
+  },
+  "suites": [
+    {
+      "id": "systems_radix_sort_1t",
+      "domain": "Systems",
+      "mode": "1T vs 1T",
+      "results": {
+        "Phase": {
+          "status": "ok",
+          "median_ms": 13.184,
+          "p95_ms": 13.368,
+          "min_ms": 12.698,
+          "max_ms": 13.393,
+          "checksum": "504427900",
+          "phase_speedup": 1.0
+        },
+        "C": {
+          "status": "ok",
+          "median_ms": 12.834,
+          "p95_ms": 13.189,
+          "min_ms": 12.733,
+          "max_ms": 13.222,
+          "checksum": "504427900",
+          "phase_speedup": 0.97
+        },
+        "C++20": {
+          "status": "ok",
+          "median_ms": 12.648,
+          "p95_ms": 13.201,
+          "min_ms": 12.394,
+          "max_ms": 13.295,
+          "checksum": "504427900",
+          "phase_speedup": 0.96
+        },
+        "Rust": {
+          "status": "ok",
+          "median_ms": 12.861,
+          "p95_ms": 13.068,
+          "min_ms": 12.779,
+          "max_ms": 13.094,
+          "checksum": "504427900",
+          "phase_speedup": 0.98
+        },
+        "Go": {
+          "status": "ok",
+          "median_ms": 17.27,
+          "p95_ms": 17.663,
+          "min_ms": 17.026,
+          "max_ms": 17.686,
+          "checksum": "504427900",
+          "phase_speedup": 1.31
+        },
+        "Swift": {
+          "status": "ok",
+          "median_ms": 14.078,
+          "p95_ms": 14.636,
+          "min_ms": 13.957,
+          "max_ms": 14.727,
+          "checksum": "504427900",
+          "phase_speedup": 1.07
+        },
+        "Bun": {
+          "status": "ok",
+          "median_ms": 35.654,
+          "p95_ms": 38.317,
+          "min_ms": 32.702,
+          "max_ms": 38.69,
+          "checksum": "504427900",
+          "phase_speedup": 2.7
+        },
+        "Node.js": {
+          "status": "ok",
+          "median_ms": 93.054,
+          "p95_ms": 94.3,
+          "min_ms": 91.598,
+          "max_ms": 94.448,
+          "checksum": "504427900",
+          "phase_speedup": 7.06
+        }
+      },
+      "checksum_match": true,
+      "expected_checksum": "504427900"
+    },
+    {
+      "id": "systems_graph_pagerank",
+      "domain": "Systems/Graph",
+      "mode": "Phase par_for vs 1T",
+      "results": {
+        "Phase": {
+          "status": "ok",
+          "median_ms": 8.678,
+          "p95_ms": 8.743,
+          "min_ms": 8.116,
+          "max_ms": 8.758,
+          "checksum": "49684061",
+          "phase_speedup": 1.0
+        },
+        "C": {
+          "status": "ok",
+          "median_ms": 12.18,
+          "p95_ms": 12.394,
+          "min_ms": 11.619,
+          "max_ms": 12.403,
+          "checksum": "49684061",
+          "phase_speedup": 1.4
+        },
+        "C++20": {
+          "status": "ok",
+          "median_ms": 11.807,
+          "p95_ms": 12.308,
+          "min_ms": 11.597,
+          "max_ms": 12.391,
+          "checksum": "49684061",
+          "phase_speedup": 1.36
+        },
+        "Rust": {
+          "status": "ok",
+          "median_ms": 13.479,
+          "p95_ms": 14.509,
+          "min_ms": 13.205,
+          "max_ms": 14.755,
+          "checksum": "49684061",
+          "phase_speedup": 1.55
+        },
+        "Go": {
+          "status": "ok",
+          "median_ms": 15.662,
+          "p95_ms": 15.851,
+          "min_ms": 15.255,
+          "max_ms": 15.895,
+          "checksum": "49684061",
+          "phase_speedup": 1.8
+        },
+        "Swift": {
+          "status": "ok",
+          "median_ms": 15.43,
+          "p95_ms": 15.585,
+          "min_ms": 15.162,
+          "max_ms": 15.589,
+          "checksum": "49684061",
+          "phase_speedup": 1.78
+        },
+        "Bun": {
+          "status": "ok",
+          "median_ms": 21.777,
+          "p95_ms": 22.242,
+          "min_ms": 21.251,
+          "max_ms": 22.27,
+          "checksum": "49684061",
+          "phase_speedup": 2.51
+        },
+        "Node.js": {
+          "status": "ok",
+          "median_ms": 44.915,
+          "p95_ms": 45.853,
+          "min_ms": 43.638,
+          "max_ms": 46.086,
+          "checksum": "49684061",
+          "phase_speedup": 5.18
+        }
+      },
+      "checksum_match": true,
+      "expected_checksum": "49684061"
+    },
+    {
+      "id": "gfx_3d_bvh4_raytrace",
+      "domain": "3D Graphics",
+      "mode": "Phase par_for vs 1T",
+      "results": {
+        "Phase": {
+          "status": "ok",
+          "median_ms": 8.42,
+          "p95_ms": 8.98,
+          "min_ms": 7.886,
+          "max_ms": 9.054,
+          "checksum": "52294070",
+          "phase_speedup": 1.0
+        },
+        "C": {
+          "status": "ok",
+          "median_ms": 60.248,
+          "p95_ms": 60.431,
+          "min_ms": 59.979,
+          "max_ms": 60.454,
+          "checksum": "52294070",
+          "phase_speedup": 7.16
+        },
+        "C++20": {
+          "status": "ok",
+          "median_ms": 59.658,
+          "p95_ms": 60.702,
+          "min_ms": 59.46,
+          "max_ms": 60.869,
+          "checksum": "52294070",
+          "phase_speedup": 7.09
+        },
+        "Rust": {
+          "status": "ok",
+          "median_ms": 50.528,
+          "p95_ms": 50.749,
+          "min_ms": 50.292,
+          "max_ms": 50.778,
+          "checksum": "52294070",
+          "phase_speedup": 6.0
+        },
+        "Go": {
+          "status": "ok",
+          "median_ms": 73.443,
+          "p95_ms": 73.924,
+          "min_ms": 71.97,
+          "max_ms": 73.926,
+          "checksum": "52294070",
+          "phase_speedup": 8.72
+        },
+        "Swift": {
+          "status": "ok",
+          "median_ms": 69.946,
+          "p95_ms": 70.291,
+          "min_ms": 68.663,
+          "max_ms": 70.3,
+          "checksum": "52294070",
+          "phase_speedup": 8.31
+        },
+        "Bun": {
+          "status": "ok",
+          "median_ms": 89.068,
+          "p95_ms": 89.771,
+          "min_ms": 88.061,
+          "max_ms": 89.941,
+          "checksum": "52294070",
+          "phase_speedup": 10.58
+        },
+        "Node.js": {
+          "status": "ok",
+          "median_ms": 122.415,
+          "p95_ms": 124.315,
+          "min_ms": 120.003,
+          "max_ms": 124.38,
+          "checksum": "52294070",
+          "phase_speedup": 14.54
+        }
+      },
+      "checksum_match": true,
+      "expected_checksum": "52294070"
+    },
+    {
+      "id": "gfx_3d_rasterizer",
+      "domain": "3D Graphics",
+      "mode": "Phase par_for vs 1T",
+      "results": {
+        "Phase": {
+          "status": "ok",
+          "median_ms": 10.383,
+          "p95_ms": 10.623,
+          "min_ms": 10.233,
+          "max_ms": 10.625,
+          "checksum": "1252972069",
+          "phase_speedup": 1.0
+        },
+        "C": {
+          "status": "ok",
+          "median_ms": 8.18,
+          "p95_ms": 8.687,
+          "min_ms": 7.911,
+          "max_ms": 8.696,
+          "checksum": "1252972069",
+          "phase_speedup": 0.79
+        },
+        "C++20": {
+          "status": "ok",
+          "median_ms": 7.772,
+          "p95_ms": 7.885,
+          "min_ms": 7.421,
+          "max_ms": 7.904,
+          "checksum": "1252972069",
+          "phase_speedup": 0.75
+        },
+        "Rust": {
+          "status": "ok",
+          "median_ms": 9.059,
+          "p95_ms": 9.302,
+          "min_ms": 8.662,
+          "max_ms": 9.31,
+          "checksum": "1252972069",
+          "phase_speedup": 0.87
+        },
+        "Go": {
+          "status": "ok",
+          "median_ms": 11.243,
+          "p95_ms": 11.479,
+          "min_ms": 11.147,
+          "max_ms": 11.51,
+          "checksum": "1252972069",
+          "phase_speedup": 1.08
+        },
+        "Swift": {
+          "status": "ok",
+          "median_ms": 18.797,
+          "p95_ms": 18.951,
+          "min_ms": 17.869,
+          "max_ms": 18.956,
+          "checksum": "1252972069",
+          "phase_speedup": 1.81
+        },
+        "Bun": {
+          "status": "ok",
+          "median_ms": 66.661,
+          "p95_ms": 66.795,
+          "min_ms": 66.027,
+          "max_ms": 66.814,
+          "checksum": "1252972069",
+          "phase_speedup": 6.42
+        },
+        "Node.js": {
+          "status": "ok",
+          "median_ms": 60.544,
+          "p95_ms": 61.667,
+          "min_ms": 59.73,
+          "max_ms": 61.877,
+          "checksum": "1252972069",
+          "phase_speedup": 5.83
+        }
+      },
+      "checksum_match": true,
+      "expected_checksum": "1252972069"
+    },
+    {
+      "id": "ai_transformer_block",
+      "domain": "AI/ML",
+      "mode": "Phase par_for vs 1T",
+      "results": {
+        "Phase": {
+          "status": "ok",
+          "median_ms": 5.907,
+          "p95_ms": 6.493,
+          "min_ms": 5.43,
+          "max_ms": 6.516,
+          "checksum": "-24739",
+          "phase_speedup": 1.0
+        },
+        "C": {
+          "status": "ok",
+          "median_ms": 53.955,
+          "p95_ms": 54.208,
+          "min_ms": 53.678,
+          "max_ms": 54.23,
+          "checksum": "-24739",
+          "phase_speedup": 9.13
+        },
+        "C++20": {
+          "status": "ok",
+          "median_ms": 54.144,
+          "p95_ms": 54.395,
+          "min_ms": 53.604,
+          "max_ms": 54.453,
+          "checksum": "-24739",
+          "phase_speedup": 9.17
+        },
+        "Rust": {
+          "status": "ok",
+          "median_ms": 46.661,
+          "p95_ms": 47.238,
+          "min_ms": 46.164,
+          "max_ms": 47.261,
+          "checksum": "-24739",
+          "phase_speedup": 7.9
+        },
+        "Go": {
+          "status": "ok",
+          "median_ms": 89.97,
+          "p95_ms": 90.509,
+          "min_ms": 89.545,
+          "max_ms": 90.628,
+          "checksum": "-24739",
+          "phase_speedup": 15.23
+        },
+        "Swift": {
+          "status": "ok",
+          "median_ms": 53.15,
+          "p95_ms": 53.404,
+          "min_ms": 52.596,
+          "max_ms": 53.466,
+          "checksum": "-24739",
+          "phase_speedup": 9.0
+        },
+        "Bun": {
+          "status": "ok",
+          "median_ms": 91.916,
+          "p95_ms": 92.097,
+          "min_ms": 91.531,
+          "max_ms": 92.119,
+          "checksum": "-24739",
+          "phase_speedup": 15.56
+        },
+        "Node.js": {
+          "status": "ok",
+          "median_ms": 121.593,
+          "p95_ms": 123.229,
+          "min_ms": 120.692,
+          "max_ms": 123.575,
+          "checksum": "-24739",
+          "phase_speedup": 20.58
+        }
+      },
+      "checksum_match": true,
+      "expected_checksum": "-24739"
+    },
+    {
+      "id": "robotics_riccati_lqr",
+      "domain": "Robotics",
+      "mode": "Phase par_for vs 1T",
+      "results": {
+        "Phase": {
+          "status": "ok",
+          "median_ms": 12.385,
+          "p95_ms": 12.837,
+          "min_ms": 11.967,
+          "max_ms": 12.883,
+          "checksum": "8692534",
+          "phase_speedup": 1.0
+        },
+        "C": {
+          "status": "ok",
+          "median_ms": 30.87,
+          "p95_ms": 31.448,
+          "min_ms": 30.361,
+          "max_ms": 31.541,
+          "checksum": "8692534",
+          "phase_speedup": 2.49
+        },
+        "C++20": {
+          "status": "ok",
+          "median_ms": 30.825,
+          "p95_ms": 31.004,
+          "min_ms": 30.493,
+          "max_ms": 31.029,
+          "checksum": "8692534",
+          "phase_speedup": 2.49
+        },
+        "Rust": {
+          "status": "ok",
+          "median_ms": 31.788,
+          "p95_ms": 32.013,
+          "min_ms": 31.457,
+          "max_ms": 32.016,
+          "checksum": "8692534",
+          "phase_speedup": 2.57
+        },
+        "Go": {
+          "status": "ok",
+          "median_ms": 33.377,
+          "p95_ms": 33.606,
+          "min_ms": 32.737,
+          "max_ms": 33.617,
+          "checksum": "8692534",
+          "phase_speedup": 2.69
+        },
+        "Swift": {
+          "status": "ok",
+          "median_ms": 40.773,
+          "p95_ms": 41.263,
+          "min_ms": 40.538,
+          "max_ms": 41.268,
+          "checksum": "8692534",
+          "phase_speedup": 3.29
+        },
+        "Bun": {
+          "status": "ok",
+          "median_ms": 65.291,
+          "p95_ms": 65.885,
+          "min_ms": 65.191,
+          "max_ms": 65.917,
+          "checksum": "8692534",
+          "phase_speedup": 5.27
+        },
+        "Node.js": {
+          "status": "ok",
+          "median_ms": 77.793,
+          "p95_ms": 79.063,
+          "min_ms": 77.026,
+          "max_ms": 79.123,
+          "checksum": "8692534",
+          "phase_speedup": 6.28
+        }
+      },
+      "checksum_match": true,
+      "expected_checksum": "8692534"
+    }
+  ]
+}
