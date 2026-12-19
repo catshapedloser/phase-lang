@@ -121,6 +121,8 @@ def main() -> int:
         ("inline_borrow_alias", "fn f() -> i64 {\n  let mut x: i64 = 1\n  let r1 = &mut x\n  let r2 = &x\n  return *r1 + *r2\n}\n", "E_BORROW_ALIAS"),
         ("inline_region_escape", "fn f() -> &i64 {\n  region tmp {\n    let p = alloc<i64>(1) in tmp\n    return p\n  }\n}\n", "E_REGION_ESCAPE"),
         ("inline_quantum_shared", "fn f(q: qbit) -> i64 {\n  let r = &q\n  return 0\n}\n", "E_QUANTUM_SHARED_BORROW"),
+        ("inline_no_active_region", "fn f() -> i64 {\n  let p = alloc<i64>(1)\n  return 0\n}\n", "E_NO_ACTIVE_REGION"),
+        ("inline_missing_return", "fn f(x: i64) -> i64 {\n  let y: i64 = x + 1\n}\n", "E_TYPE_MISMATCH"),
     ]
     inline_ok = 0
     with tempfile.TemporaryDirectory() as td:
