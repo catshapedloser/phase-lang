@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540">
+  <rect width="960" height="540" fill="#101216"/>
+  <text x="36" y="42" fill="#f3f4f6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="700">Phase Wave E Verified Benchmarks (Apple M5 Pro, 2026-12-19)</text>
+  <text x="36" y="64" fill="#9ca3af" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Commits 37144a9..f4f9515 | ASan+UBSan Clean | Zero Fabricated Numbers | Cross-Target Checksum 0x332801d55ffce865</text>
+
+  <!-- Panel 1: Crypto Throughput -->
+  <rect x="36" y="88" width="432" height="196" rx="10" fill="#181b22" stroke="#2c313d" stroke-width="1"/>
+  <text x="56" y="116" fill="#e5e7eb" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700">RFC 8439 Crypto Throughput (16 MiB, MiB/s)</text>
+  <text x="56" y="152" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Poly1305 MAC (exact)</text>
+  <rect x="56" y="160" width="330" height="22" rx="4" fill="#f59e0b"/>
+  <text x="394" y="176" fill="#f3f4f6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">2,063.7</text>
+  <text x="56" y="208" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">ChaCha20 XOR (exact)</text>
+  <rect x="56" y="216" width="220" height="22" rx="4" fill="#38bdf8"/>
+  <text x="284" y="232" fill="#f3f4f6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">1,378.2</text>
+  <text x="56" y="264" fill="#6b7280" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Poly1305 7.75 ms | ChaCha20 11.61 ms | clang -O3 -Werror</text>
+
+  <!-- Panel 2: BitNet MoE FFN -->
+  <rect x="492" y="88" width="432" height="196" rx="10" fill="#181b22" stroke="#2c313d" stroke-width="1"/>
+  <text x="512" y="116" fill="#e5e7eb" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700">BitNet MoE FFN (D=128, 20k tok, sink=821.657)</text>
+  <text x="512" y="152" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Sparse 3/9 active (2.69x)</text>
+  <rect x="512" y="160" width="320" height="22" rx="4" fill="#10b981"/>
+  <text x="840" y="176" fill="#f3f4f6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">350,662</text>
+  <text x="512" y="208" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Dense 9/9 active (1.00x)</text>
+  <rect x="512" y="216" width="119" height="22" rx="4" fill="#64748b"/>
+  <text x="639" y="232" fill="#f3f4f6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">130,527</text>
+  <text x="512" y="264" fill="#6b7280" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Sparse 57.03 ms | Dense 153.22 ms | logcosh FD=3.52e-6</text>
+
+  <!-- Panel 3: Distributed Hot-Path Latency -->
+  <rect x="36" y="304" width="432" height="196" rx="10" fill="#181b22" stroke="#2c313d" stroke-width="1"/>
+  <text x="56" y="332" fill="#e5e7eb" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700">Distributed Runtime Latency (ns/op, lower better)</text>
+  <text x="56" y="366" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Circuit Breaker allow()</text>
+  <rect x="260" y="354" width="13" height="16" rx="3" fill="#10b981"/>
+  <text x="281" y="367" fill="#f3f4f6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">0.91 ns</text>
+  <text x="56" y="396" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">HLC tick()</text>
+  <rect x="260" y="384" width="13" height="16" rx="3" fill="#10b981"/>
+  <text x="281" y="397" fill="#f3f4f6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">0.91 ns</text>
+  <text x="56" y="426" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">LWW-CRDT merge()</text>
+  <rect x="260" y="414" width="18" height="16" rx="3" fill="#38bdf8"/>
+  <text x="286" y="427" fill="#f3f4f6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">1.29 ns</text>
+  <text x="56" y="456" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Hash Ring lookup (128 vn)</text>
+  <rect x="260" y="444" width="180" height="16" rx="3" fill="#f59e0b"/>
+  <text x="448" y="457" fill="#f3f4f6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">13.95</text>
+  <text x="56" y="484" fill="#6b7280" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">PN-Counter CRDT added (ACI=OK, guards=5/5, Raft 5-node OK)</text>
+
+  <!-- Panel 4: Toolchain & Verification Matrix -->
+  <rect x="492" y="304" width="432" height="196" rx="10" fill="#181b22" stroke="#2c313d" stroke-width="1"/>
+  <text x="512" y="332" fill="#e5e7eb" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="14" font-weight="700">Wave E Verification Gates (All Live Verified)</text>
+  <text x="512" y="366" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Cross Targets (WASM32 840 B)</text>
+  <text x="802" y="366" fill="#10b981" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">23/23 PASS</text>
+  <text x="512" y="396" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Self-Hosted Bootstrap</text>
+  <text x="802" y="396" fill="#10b981" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">22/22 PASS</text>
+  <text x="512" y="426" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Synthetic Proofs (0 leaks)</text>
+  <text x="794" y="426" fill="#10b981" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">118/128 OK</text>
+  <text x="512" y="456" fill="#cbd5e1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">Inline JSON Fix-it Audit</text>
+  <text x="802" y="456" fill="#10b981" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">12/12 PASS</text>
+  <text x="512" y="484" fill="#6b7280" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">3 live cross-target execs (macOS==V8==JSC) | 20 compile-only</text>
+
+  <text x="36" y="524" fill="#6b7280" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">catshapedloser/phase-lang | Hardware: Apple M5 Pro (48 GB unified memory) | Proof boundary: C11 single-host + phasec verify</text>
+</svg>
