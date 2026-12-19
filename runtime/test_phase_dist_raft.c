@@ -197,5 +197,49 @@ int main(void) {
         (void)sink;
         printf("[PASS] hlc: causal merge + backward-NTP monotonic + tick=%.2f ns/op\n", hns);
     }
+    {
+        /* LWW-Element-Register CRDT: ACI laws + tie-break + 10M-op merge bench */
+        phase_hlc_t ca, cb, cc;
+        phase_hlc_init(&ca, 1000u);
+        phase_hlc_init(&cb, 1000u);
+        phase_hlc_init(&cc, 1000u);
+        phase_lww_reg_t a, b, c;
+        phase_lww_init(&a, 1u, 111u, 1000u);
+        phase_lww_init(&b, 2u, 222u, 1000u);
+        phase_lww_init(&c, 3u, 333u, 1000u);
+        /* Equal HLC -> higher node_id wins deterministically */
+        phase_lww_write(&a, &ca, 11u, 1005u);
+        phase_lww_write(&b, &cb, 22u, 1005u);
+        phase_lww_write(&c, &cc, 33u, 1010u);
+
+        phase_lww_reg_t ab = a, ba = b;
+        assert(phase_lww_merge(&ab, &b) == true);
+        assert(phase_lww_merge(&ba, &a) == false);
+        /* Commutativity */
+        assert(ab.value == ba.value && ab.node_id == ba.node_id && phase_hlc_cmp(ab.ts, ba.ts) == 0);
+        assert(ab.value == 22u && ab.node_id == 2u);
+        /* Idempotency */
+        assert(phase_lww_merge(&ab, &ab) == false);
+        /* Associativity: ((a U b) U c) == (a U (b U c)) */
+        phase_lww_reg_t lhs = a, bc = b, rhs = a;
+        (void)phase_lww_merge(&lhs, &b);
+        (void)phase_lww_merge(&lhs, &c);
+        (void)phase_lww_merge(&bc, &c);
+        (void)phase_lww_merge(&rhs, &bc);
+        assert(lhs.value == rhs.value && lhs.node_id == rhs.node_id && phase_hlc_cmp(lhs.ts, rhs.ts) == 0);
+        assert(lhs.value == 33u && lhs.node_id == 3u);
+
+        struct timespec lt0, lt1;
+        volatile uint64_t sink = 0u;
+        phase_lww_reg_t dst = a;
+        clock_gettime(CLOCK_MONOTONIC, &lt0);
+        for (uint64_t i = 0; i < 10000000ULL; ++i) {
+            sink += (uint64_t)phase_lww_merge(&dst, &c);
+        }
+        clock_gettime(CLOCK_MONOTONIC, &lt1);
+        double ns_op = ((double)(lt1.tv_sec - lt0.tv_sec) * 1e9 + (double)(lt1.tv_nsec - lt0.tv_nsec)) / 10000000.0;
+        (void)sink;
+        printf("[PASS] lww_crdt: ACI=OK tie_break=OK merge=%.2f ns/op\n", ns_op);
+    }
     return 0;
 }

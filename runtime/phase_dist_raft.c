@@ -425,3 +425,31 @@ int phase_hlc_cmp(phase_hlc_t a, phase_hlc_t b) {
     if (a.logical > b.logical) return 1;
     return 0;
 }
+
+/* -------------------------------------------------------------------------
+ * 6. LWW-Element-Register CRDT (HLC causal order + node_id tie-breaker)
+ * ------------------------------------------------------------------------- */
+void phase_lww_init(phase_lww_reg_t *reg, uint32_t node_id, uint64_t init_val, uint64_t wall_pt) {
+    if (!reg) return;
+    reg->value = init_val;
+    phase_hlc_init(&reg->ts, wall_pt);
+    reg->node_id = node_id;
+}
+
+void phase_lww_write(phase_lww_reg_t *reg, phase_hlc_t *clk, uint64_t value, uint64_t wall_pt) {
+    if (!reg || !clk) return;
+    reg->ts = phase_hlc_tick(clk, wall_pt);
+    reg->value = value;
+}
+
+bool phase_lww_merge(phase_lww_reg_t *dst, const phase_lww_reg_t *remote) {
+    if (!dst || !remote) return false;
+    int cmp = phase_hlc_cmp(remote->ts, dst->ts);
+    if (cmp > 0 || (cmp == 0 && remote->node_id > dst->node_id)) {
+        dst->value = remote->value;
+        dst->ts = remote->ts;
+        dst->node_id = remote->node_id;
+        return true;
+    }
+    return false;
+}

@@ -166,6 +166,21 @@ phase_hlc_t phase_hlc_tick(phase_hlc_t *c, uint64_t wall_pt);
 phase_hlc_t phase_hlc_recv(phase_hlc_t *c, phase_hlc_t remote, uint64_t wall_pt);
 int  phase_hlc_cmp(phase_hlc_t a, phase_hlc_t b);
 
+
+/* -------------------------------------------------------------------------
+ * 6. LWW-Element-Register CRDT keyed by HLC + node_id tie-break (O(1), zero-alloc)
+ *    Satisfies commutativity, associativity, and idempotency (ACI).
+ * ------------------------------------------------------------------------- */
+typedef struct phase_lww_reg {
+    uint64_t    value;
+    phase_hlc_t ts;
+    uint32_t    node_id;
+} phase_lww_reg_t;
+
+void phase_lww_init(phase_lww_reg_t *reg, uint32_t node_id, uint64_t init_val, uint64_t wall_pt);
+void phase_lww_write(phase_lww_reg_t *reg, phase_hlc_t *clk, uint64_t value, uint64_t wall_pt);
+bool phase_lww_merge(phase_lww_reg_t *dst, const phase_lww_reg_t *remote);
+
 #ifdef __cplusplus
 }
 #endif
