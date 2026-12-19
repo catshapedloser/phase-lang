@@ -287,8 +287,37 @@ impl EGraph {
         if add_bits == 0 {
             return;
         }
-        let mut stack = vec![start];
-        while let Some(cid) = stack.pop() {
+        // Fast inline path avoids heap allocation for common single-level propagation.
+        let root0 = self.find(start);
+        let mut inline_buf = [root0; 16];
+        let mut inline_len = 0usize;
+        let mut spill: Vec<EClassId> = Vec::new();
+        {
+            let Some(Some(cls)) = self.classes.get_mut(root0.as_usize()) else {
+                return;
+            };
+            let prev = cls.effect_mask.bits();
+            let next = prev | add_bits;
+            if next == prev {
+                return;
+            }
+            cls.effect_mask = EffectMask::from_raw(next);
+            for &(p, _) in &cls.parents {
+                if inline_len < inline_buf.len() {
+                    inline_buf[inline_len] = p;
+                    inline_len += 1;
+                } else {
+                    spill.push(p);
+                }
+            }
+        }
+        while inline_len > 0 || !spill.is_empty() {
+            let cid = if let Some(s) = spill.pop() {
+                s
+            } else {
+                inline_len -= 1;
+                inline_buf[inline_len]
+            };
             let root = self.find(cid);
             let Some(Some(cls)) = self.classes.get_mut(root.as_usize()) else {
                 continue;
@@ -300,7 +329,12 @@ impl EGraph {
             }
             cls.effect_mask = EffectMask::from_raw(next);
             for &(p, _) in &cls.parents {
-                stack.push(p);
+                if inline_len < inline_buf.len() {
+                    inline_buf[inline_len] = p;
+                    inline_len += 1;
+                } else {
+                    spill.push(p);
+                }
             }
         }
     }
@@ -574,10 +608,10 @@ impl EGraph {
                         new_nodes.push(node);
                     }
                 } else {
-                    if seen_keys.insert(key.clone()) {
+                    self.memo.insert(key.clone(), cid);
+                    if seen_keys.insert(key) {
                         new_nodes.push(node);
                     }
-                    self.memo.insert(key, cid);
                 }
             }
 
