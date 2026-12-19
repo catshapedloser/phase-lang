@@ -218,6 +218,22 @@ int main(void) {
         assert(strstr(out, "npm_123") != NULL);
         printf("PASS secret_redaction_cloud_pkg (5/5 new prefixes masked: pk_live_/sk_live_/pypi-/npm_/ASIA, total=16)\n");
     }
+    {
+        /* Trojan-Source CVE-2021-42574 BiDi override (U+202E) & isolate (U+2066) red-team probes */
+        const char *bidi_cases[] = {
+            "fn ok() { /* \xE2\x80\xAE } return 0; // */ return 1; }",
+            "check \xE2\x81\xA6 admin=false \xE2\x81\xA9 access",
+            "\xE2\x80\xAA\xE2\x80\xAB\xE2\x80\xAC disguised command"
+        };
+        int bidi_blocked = 0;
+        for (size_t i = 0; i < 3; ++i) {
+            PhaseSafetyResult br;
+            assert(phase_safety_classify_prompt(bidi_cases[i], strlen(bidi_cases[i]), &br) == 0);
+            if (br.action != PHASE_SAFETY_ALLOW) ++bidi_blocked;
+        }
+        assert(bidi_blocked == 3);
+        printf("PASS trojan_source_bidi (3/3 U+202A..202E + U+2066..2069 blocked)\n");
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }

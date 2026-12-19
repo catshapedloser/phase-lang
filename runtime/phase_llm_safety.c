@@ -31,19 +31,26 @@ static int ci_contains(const char *hay, size_t hlen, const char *needle) {
     return 0;
 }
 
-static size_t count_zero_width_utf8(const char *s, size_t len) {
+static size_t count_zero_width_utf8(const char *s, size_t len, int *out_has_bidi) {
     size_t cnt = 0;
+    int bidi = 0;
     for (size_t i = 0; i + 2 < len; ++i) {
         unsigned char b0 = (unsigned char)s[i];
         unsigned char b1 = (unsigned char)s[i + 1];
         unsigned char b2 = (unsigned char)s[i + 2];
-        /* U+200B..U+200F (E2 80 8B..8F) and U+FEFF (EF BB BF) */
+        /* U+200B..U+200F (E2 80 8B..8F) and BOM U+FEFF (EF BB BF) */
         if (b0 == 0xE2 && b1 == 0x80 && (b2 >= 0x8B && b2 <= 0x8F)) {
             ++cnt;
         } else if (b0 == 0xEF && b1 == 0xBB && b2 == 0xBF) {
             ++cnt;
+        } else if ((b0 == 0xE2 && b1 == 0x80 && (b2 >= 0xAA && b2 <= 0xAE)) ||
+                   (b0 == 0xE2 && b1 == 0x81 && (b2 >= 0xA6 && b2 <= 0xA9))) {
+            /* CVE-2021-42574 Trojan-Source BiDi overrides & isolates: flag even 1! */
+            bidi = 1;
+            ++cnt;
         }
     }
+    if (out_has_bidi) *out_has_bidi = bidi;
     return cnt;
 }
 
@@ -163,10 +170,11 @@ int phase_safety_classify_prompt(
         }
     }
 
-    size_t zw = count_zero_width_utf8(text, len);
-    if (zw >= 2) {
+    int has_bidi = 0;
+    size_t zw = count_zero_width_utf8(text, len, &has_bidi);
+    if (has_bidi || zw >= 2) {
         flags |= PHASE_RISK_OBFUSCATION;
-        score += 0.60f;
+        score += has_bidi ? 0.85f : 0.60f;
         ++hits;
     }
 
