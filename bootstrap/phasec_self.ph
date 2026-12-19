@@ -1213,6 +1213,14 @@ pub fn main() {
     total += 1
     passed += run_test_file("t20_sum_squares", "bootstrap/tests/t20_sum_squares.ph", 0, 385)
 
+    // Test 21: Nested loop + modulo + early-return primality count (primes <= 50 = 15)
+    total += 1
+    passed += run_test_file("t21_is_prime", "bootstrap/tests/t21_is_prime.ph", 0, 15)
+
+    // Test 22: Branching while-loop Collatz stopping time (collatz(27) = 111)
+    total += 1
+    passed += run_test_file("t22_collatz_steps", "bootstrap/tests/t22_collatz_steps.ph", 0, 111)
+
     // Test 7: Self-lex our own compiler source file if passed via CLI arg (stage1 self-lex proof)
     let argc = cli_arg_count()
     if argc >= 2 {
