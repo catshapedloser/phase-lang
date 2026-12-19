@@ -815,3 +815,57 @@ PhaseMtpVerifyResult phase_mtp_verify_sampling(
     res.emitted_count = (uint32_t)(accepted + 1u);
     return res;
 }
+
+/* =========================================================================
+ * Packed Symmetric INT4 MLA Latent KV Codec (2 values/byte in [-7, +7])
+ * ========================================================================= */
+size_t phase_mla_int4_bytes_per_token(const PhaseMlaConfig *cfg) {
+    if (!cfg) return 0u;
+    size_t dim = cfg->d_latent + cfg->d_rope;
+    return ((dim + 1u) / 2u) + sizeof(float);
+}
+
+static inline uint8_t phase_mla_pack_i4(int v) {
+    if (v > 7) v = 7;
+    if (v < -7) v = -7;
+    return (uint8_t)(v & 0x0F);
+}
+
+static inline int phase_mla_unpack_i4(uint8_t nib) {
+    int v = (int)(nib & 0x0F);
+    return (v >= 8) ? (v - 16) : v;
+}
+
+void phase_mla_quantize_entry_i4(const float *src, size_t dim, uint8_t *dst_packed, float *out_scale) {
+    if (!src || !dst_packed || !out_scale || dim == 0u) return;
+    float max_abs = 0.0f;
+    for (size_t i = 0; i < dim; ++i) {
+        float a = fabsf(src[i]);
+        if (a > max_abs) max_abs = a;
+    }
+    if (max_abs < 1e-12f) {
+        *out_scale = 0.0f;
+        memset(dst_packed, 0, (dim + 1u) / 2u);
+        return;
+    }
+    float scale = max_abs / 7.0f;
+    float inv_scale = 1.0f / scale;
+    *out_scale = scale;
+    size_t nbytes = (dim + 1u) / 2u;
+    for (size_t b = 0; b < nbytes; ++b) {
+        size_t i0 = b * 2u;
+        size_t i1 = i0 + 1u;
+        int q0 = (int)lrintf(src[i0] * inv_scale);
+        int q1 = (i1 < dim) ? (int)lrintf(src[i1] * inv_scale) : 0;
+        dst_packed[b] = (uint8_t)(phase_mla_pack_i4(q0) | (uint8_t)(phase_mla_pack_i4(q1) << 4));
+    }
+}
+
+void phase_mla_dequantize_entry_i4(const uint8_t *src_packed, float scale, size_t dim, float *dst) {
+    if (!src_packed || !dst || dim == 0u) return;
+    for (size_t i = 0; i < dim; ++i) {
+        uint8_t byte = src_packed[i >> 1];
+        uint8_t nib = (i & 1u) ? (uint8_t)(byte >> 4) : (uint8_t)(byte & 0x0Fu);
+        dst[i] = (float)phase_mla_unpack_i4(nib) * scale;
+    }
+}

@@ -131,6 +131,12 @@ size_t phase_mla_int8_bytes_per_token(const PhaseMlaConfig *cfg);
 void phase_mla_quantize_entry_i8(const float *src, size_t dim, int8_t *dst_q, float *out_scale);
 void phase_mla_dequantize_entry_i8(const int8_t *src_q, float scale, size_t dim, float *dst);
 
+/* Packed symmetric INT4 MLA latent KV codec (2 nibbles/byte in [-7, +7] + float scale).
+ * Achieves ~93x compression vs standard MHA (e.g. 44 B/tok vs 4096 B/tok at d_latent=64, d_rope=16). */
+size_t phase_mla_int4_bytes_per_token(const PhaseMlaConfig *cfg);
+void phase_mla_quantize_entry_i4(const float *src, size_t dim, uint8_t *dst_packed, float *out_scale);
+void phase_mla_dequantize_entry_i4(const uint8_t *src_packed, float scale, size_t dim, float *dst);
+
 /*
  * Reference uncompressed MLA decode (single query token against paged latent KV).
  * Matrix layouts (row-major):

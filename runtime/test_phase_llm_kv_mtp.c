@@ -262,6 +262,39 @@ int main(void) {
     test_paged_kv_and_prefix_lru();
     test_mla_parity_and_bench();
     test_mtp_verify_and_speedup();
+    {
+        /* Packed symmetric INT4 MLA latent KV codec: 44 B/tok (93.09x vs MHA 4096 B/tok) */
+        PhaseMlaConfig cfg4 = { .num_heads = 8u, .head_dim = 64u, .d_latent = 64u, .d_rope = 16u };
+        size_t b_mha = phase_mla_mha_bytes_per_token(&cfg4);
+        size_t b_i4  = phase_mla_int4_bytes_per_token(&cfg4);
+        assert(b_mha == 4096u && b_i4 == 44u);
+        float src[80], rec[80], zeros[80] = {0}, scale = 0.0f;
+        uint8_t packed[40];
+        for (size_t i = 0; i < 80u; ++i) {
+            src[i] = sinf((float)i * 0.37f) * 1.4f;
+        }
+        phase_mla_quantize_entry_i4(src, 80u, packed, &scale);
+        phase_mla_dequantize_entry_i4(packed, scale, 80u, rec);
+        float max_err = 0.0f;
+        for (size_t i = 0; i < 80u; ++i) {
+            float e = fabsf(src[i] - rec[i]);
+            if (e > max_err) max_err = e;
+        }
+        /* Theoretical max quantization error is scale / 2 = max_abs / 14 ~= 0.10 */
+        assert(scale > 0.0f && max_err <= (scale * 0.51f + 1e-6f));
+        /* Zero-vector safety */
+        phase_mla_quantize_entry_i4(zeros, 80u, packed, &scale);
+        phase_mla_dequantize_entry_i4(packed, scale, 80u, rec);
+        assert(scale == 0.0f && rec[0] == 0.0f && rec[79] == 0.0f);
+        /* Odd-dimension safety */
+        float odd_src[5] = { -1.0f, -0.3f, 0.0f, 0.4f, 1.0f }, odd_rec[5];
+        uint8_t odd_p[3];
+        phase_mla_quantize_entry_i4(odd_src, 5u, odd_p, &scale);
+        phase_mla_dequantize_entry_i4(odd_p, scale, 5u, odd_rec);
+        assert(fabsf(odd_rec[0] - (-1.0f)) < 1e-5f && fabsf(odd_rec[4] - 1.0f) < 1e-5f);
+        printf("PASS mla_i4_codec (b_i4=%zu B/tok | %.2fx vs MHA | max_err=%.4f | zero+odd=OK)\n",
+               b_i4, (double)b_mha / (double)b_i4, max_err);
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }
