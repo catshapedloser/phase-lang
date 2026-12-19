@@ -1,3 +1,4 @@
+#include <assert.h>
 #include "phase_gpu_kernel_simd.h"
 
 #include <math.h>
@@ -32,6 +33,38 @@ static int cmp_double(const void *a, const void *b) {
     double da = *(const double *)a;
     double db = *(const double *)b;
     return (da > db) - (da < db);
+}
+
+
+static void bench_absmean_quant_i8(void) {
+    const size_t rows = 64u, cols = 65536u, n = rows * cols;
+    float *x = (float *)malloc(n * sizeof(float));
+    int8_t *qs = (int8_t *)malloc(n);
+    int8_t *qv = (int8_t *)malloc(n);
+    float *ss = (float *)malloc(rows * sizeof(float));
+    float *sv = (float *)malloc(rows * sizeof(float));
+    for (size_t i = 0u; i < n; ++i) {
+        x[i] = (float)((int)(i % 251u) - 125) * 0.02f;
+    }
+    double t0 = now_ms();
+    uint64_t cs = phase_gpu_absmean_quant_i8_scalar(x, qs, ss, rows, cols);
+    double ts = now_ms() - t0;
+
+    t0 = now_ms();
+    uint64_t cv = phase_gpu_absmean_quant_i8_simd(x, qv, sv, rows, cols);
+    double tv = now_ms() - t0;
+
+    int max_diff = 0;
+    for (size_t i = 0u; i < n; ++i) {
+        int d = abs((int)qs[i] - (int)qv[i]);
+        if (d > max_diff) max_diff = d;
+    }
+    double gbps = ((double)n * (sizeof(float) + 1.0)) / (tv * 1e6);
+    printf("BENCH absmean_quant_i8 64x65536 scalar=%.3fms simd=%.3fms (%.2fx, %.1f GB/s) max_i8_err=%d chk=%016llx\n",
+           ts, tv, ts / tv, gbps, max_diff, (unsigned long long)cv);
+    (void)cs;
+    assert(max_diff <= 1);
+    free(x); free(qs); free(qv); free(ss); free(sv);
 }
 
 int main(void) {
@@ -168,6 +201,7 @@ int main(void) {
            H, W, ts[3], tv[3], ts[3] / tv[3], tp[3], ts[3] / tp[3], (unsigned long long)schk1);
     free(ga); free(gb); free(gc);
 
+    bench_absmean_quant_i8();
     printf("ALL_TESTS=PASS\n");
     return 0;
 }

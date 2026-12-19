@@ -411,3 +411,94 @@ void phase_gpu_stencil2d_5pt_par(const float *src, float *dst, size_t h, size_t 
     phase_gpu_stencil2d_5pt_simd(src, dst, h, w);
 #endif
 }
+
+static uint64_t fnv_i8(const int8_t *q, size_t n) {
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0u; i < n; ++i) {
+        h ^= (uint64_t)(uint8_t)q[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+uint64_t phase_gpu_absmean_quant_i8_scalar(
+    const float *x, int8_t *q, float *inv_scales, size_t rows, size_t cols
+) {
+    for (size_t r = 0u; r < rows; ++r) {
+        const float *xr = x + r * cols;
+        int8_t *qr = q + r * cols;
+        double sum_abs = 0.0;
+        for (size_t i = 0u; i < cols; ++i) {
+            float v = xr[i];
+            if (isfinite(v)) sum_abs += (double)fabsf(v);
+        }
+        double mean_abs = (cols > 0u) ? (sum_abs / (double)cols) : 0.0;
+        float scale = (mean_abs > 1e-6) ? (float)(127.0 / mean_abs) : 0.0f;
+        inv_scales[r] = (scale > 0.0f) ? (1.0f / scale) : 0.0f;
+        for (size_t i = 0u; i < cols; ++i) {
+            float v = xr[i];
+            float s = isfinite(v) ? (v * scale) : 0.0f;
+            if (s > 127.0f) s = 127.0f;
+            if (s < -127.0f) s = -127.0f;
+            qr[i] = (int8_t)lrintf(s);
+        }
+    }
+    return fnv_i8(q, rows * cols);
+}
+
+uint64_t phase_gpu_absmean_quant_i8_simd(
+    const float *x, int8_t *q, float *inv_scales, size_t rows, size_t cols
+) {
+    for (size_t r = 0u; r < rows; ++r) {
+        const float *xr = x + r * cols;
+        int8_t *qr = q + r * cols;
+        float sum_abs = 0.0f;
+        size_t i = 0u;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        float32x4_t a0 = vdupq_n_f32(0.0f);
+        float32x4_t a1 = vdupq_n_f32(0.0f);
+        for (; i + 8u <= cols; i += 8u) {
+            a0 = vaddq_f32(a0, vabsq_f32(vld1q_f32(xr + i)));
+            a1 = vaddq_f32(a1, vabsq_f32(vld1q_f32(xr + i + 4u)));
+        }
+        sum_abs = vaddvq_f32(vaddq_f32(a0, a1));
+#endif
+        for (; i < cols; ++i) {
+            float v = xr[i];
+            if (isfinite(v)) sum_abs += fabsf(v);
+        }
+        float mean_abs = (cols > 0u) ? (sum_abs / (float)cols) : 0.0f;
+        /* Fallback to exact scalar if NaN/Inf tainted vector reduction */
+        if (!isfinite(mean_abs)) {
+            double ds = 0.0;
+            for (size_t k = 0u; k < cols; ++k) {
+                if (isfinite(xr[k])) ds += (double)fabsf(xr[k]);
+            }
+            mean_abs = (cols > 0u) ? (float)(ds / (double)cols) : 0.0f;
+        }
+        float scale = (mean_abs > 1e-6f) ? (127.0f / mean_abs) : 0.0f;
+        inv_scales[r] = (scale > 0.0f) ? (1.0f / scale) : 0.0f;
+        i = 0u;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        float32x4_t vscale = vdupq_n_f32(scale);
+        float32x4_t vlo = vdupq_n_f32(-127.0f);
+        float32x4_t vhi = vdupq_n_f32(127.0f);
+        for (; i + 8u <= cols; i += 8u) {
+            float32x4_t s0 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(xr + i), vscale), vlo), vhi);
+            float32x4_t s1 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(xr + i + 4u), vscale), vlo), vhi);
+            int32x4_t i0 = vcvtnq_s32_f32(s0);
+            int32x4_t i1 = vcvtnq_s32_f32(s1);
+            int16x8_t i16 = vcombine_s16(vqmovn_s32(i0), vqmovn_s32(i1));
+            vst1_s8(qr + i, vqmovn_s16(i16));
+        }
+#endif
+        for (; i < cols; ++i) {
+            float v = xr[i];
+            float s = isfinite(v) ? (v * scale) : 0.0f;
+            if (s > 127.0f) s = 127.0f;
+            if (s < -127.0f) s = -127.0f;
+            qr[i] = (int8_t)lrintf(s);
+        }
+    }
+    return fnv_i8(q, rows * cols);
+}

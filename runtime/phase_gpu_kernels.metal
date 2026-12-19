@@ -100,3 +100,36 @@ kernel void phase_kernel_stencil_2d_5pt(
     float nbr = src[idx - w] + src[idx + w] + src[idx - 1] + src[idx + 1];
     dst[idx] = fma(0.5f, center, 0.125f * nbr);
 }
+
+// Fused BitNet b1.58 per-row absmean quantization: FP32 -> int8 [-127, 127]
+kernel void phase_fused_absmean_quant_i8(
+    device const float* x       [[buffer(0)]],
+    device char*        q       [[buffer(1)]],
+    device float*       scales  [[buffer(2)]],
+    constant uint&      cols    [[buffer(3)]],
+    uint2               gid     [[thread_position_in_grid]]
+) {
+    uint row = gid.y;
+    uint base = row * cols;
+    threadgroup float shared_abs[256];
+    uint tid = gid.x % 256u;
+    float local_sum = 0.0f;
+    for (uint c = tid; c < cols; c += 256u) {
+        float v = x[base + c];
+        if (isfinite(v)) local_sum += fabs(v);
+    }
+    shared_abs[tid] = local_sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (tid < s) shared_abs[tid] += shared_abs[tid + s];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    float mean_abs = (cols > 0u) ? (shared_abs[0] / float(cols)) : 0.0f;
+    float scale = (mean_abs > 1e-6f) ? (127.0f / mean_abs) : 0.0f;
+    if (tid == 0u) scales[row] = (scale > 0.0f) ? (1.0f / scale) : 0.0f;
+    for (uint c = tid; c < cols; c += 256u) {
+        float v = x[base + c];
+        float s = isfinite(v) ? clamp(rint(v * scale), -127.0f, 127.0f) : 0.0f;
+        q[base + c] = char(s);
+    }
+}

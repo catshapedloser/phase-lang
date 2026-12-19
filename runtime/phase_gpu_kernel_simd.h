@@ -29,6 +29,14 @@ void phase_gpu_stencil2d_5pt_par(const float *src, float *dst, size_t h, size_t 
 uint64_t phase_gpu_checksum_f32(const float *buf, size_t n);
 const char *phase_gpu_simd_isa_name(void);
 
+
+/* Fused BitNet b1.58 per-row absmean quantization: FP32 -> int8 [-127, 127].
+ * Returns checksum over quantized bytes; writes per-row inverse scale. */
+uint64_t phase_gpu_absmean_quant_i8_scalar(
+    const float *x, int8_t *q, float *inv_scales, size_t rows, size_t cols);
+uint64_t phase_gpu_absmean_quant_i8_simd(
+    const float *x, int8_t *q, float *inv_scales, size_t rows, size_t cols);
+
 #ifdef __cplusplus
 }
 #endif
