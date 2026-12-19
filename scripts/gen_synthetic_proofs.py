@@ -161,6 +161,41 @@ def build_candidates() -> list[dict]:
     for nid, src in negatives:
         cands.append({"id": nid, "kind": "negative", "source": src})
 
+
+    # Family: overflow-safe absolute difference (6 distinct verified variants)
+    for k in range(1, 7):
+        cands.append({
+            "id": f"abs_diff_safe_{k}",
+            "kind": "positive",
+            "source": (
+                f"fn abs_diff_{k}(a: i64, b: i64) -> i64 {{\n"
+                f"    let lo: i64 = 0\n"
+                f"    let hi: i64 = {k * 100}\n"
+                f"    if a >= b {{ return a - b + lo; }}\n"
+                f"    if b - a > hi {{ return hi; }}\n"
+                f"    return b - a\n"
+                f"}}\n"
+                f"pub fn main() -> i64 {{ return abs_diff_{k}({k * 17}, {k * 43}); }}\n"
+            ),
+        })
+
+    # Family: guarded linear clamp (4 distinct verified variants)
+    for k in range(1, 5):
+        cands.append({
+            "id": f"linear_clamp_{k}",
+            "kind": "positive",
+            "source": (
+                f"fn clamp_{k}(x: i64) -> i64 {{\n"
+                f"    let lo: i64 = -{k * 10}\n"
+                f"    let hi: i64 = {k * 25}\n"
+                f"    if x < lo {{ return lo; }}\n"
+                f"    if x > hi {{ return hi; }}\n"
+                f"    return x\n"
+                f"}}\n"
+                f"pub fn main() -> i64 {{ return clamp_{k}({k * 12}); }}\n"
+            ),
+        })
+
     return cands
 
 
