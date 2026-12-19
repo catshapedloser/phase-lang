@@ -85,6 +85,46 @@ def build_candidates() -> list[dict]:
             ),
         })
 
+    # 2c. Parametric safe-division contracts (discharges div-by-zero traps)
+    for k in range(1, 13):
+        cands.append({
+            "id": f"contract_safe_div_{k}",
+            "kind": "positive",
+            "source": (
+                f"fn safe_div_{k}(a: i64, d: i64) -> i64\n"
+                f"    requires a >= 0\n"
+                f"    requires a <= 10000\n"
+                f"    requires d >= 1\n"
+                f"    requires d <= 100\n"
+                f"{{\n"
+                f"    return a / d + {k}\n"
+                f"}}\n"
+                f"fn main() -> i64 {{\n"
+                f"    return safe_div_{k}({k * 100}, {k + 1})\n"
+                f"}}\n"
+            ),
+        })
+
+    # 2d. Parametric bounded-product contracts (discharges mul overflow)
+    for k in range(1, 13):
+        cands.append({
+            "id": f"contract_bounded_mul_{k}",
+            "kind": "positive",
+            "source": (
+                f"fn bounded_mul_{k}(a: i64, b: i64) -> i64\n"
+                f"    requires a >= 0\n"
+                f"    requires a <= 1000\n"
+                f"    requires b >= 0\n"
+                f"    requires b <= 1000\n"
+                f"{{\n"
+                f"    return a * b + {k}\n"
+                f"}}\n"
+                f"fn main() -> i64 {{\n"
+                f"    return bounded_mul_{k}({k * 5}, {k * 7})\n"
+                f"}}\n"
+            ),
+        })
+
     # 3. Exact duplicate of arith_linear_1 (must be deduplicated)
     cands.append({
         "id": "dup_arith_linear_1",
