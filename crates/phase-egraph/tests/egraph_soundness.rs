@@ -1269,3 +1269,23 @@ fn test_wave26_bittwiddle_coalesce_factor_twos_comp_and_neg_pow2_strength_reduct
     let d_n3 = extract_collective_amortized(&eg, mul_neg3, &model, KernelHints::default()).unwrap();
     assert_eq!(d_n3.nodes[d_n3.root_index].op, PhaseOp::Mul);
 }
+
+#[test]
+fn test_int_neg_sub_swap_soundness_and_cost_drop() {
+    let mut eg = EGraph::new();
+    let i64_ty = ValueType::Int { signed: true, bits: 64 };
+    let a = eg.add(ENode::new(PhaseOp::Var("a".into()), vec![], i64_ty));
+    let b = eg.add(ENode::new(PhaseOp::Var("b".into()), vec![], i64_ty));
+    let sub = eg.add(ENode::new(PhaseOp::Sub, vec![a, b], i64_ty));
+    let neg_sub = eg.add(ENode::new(PhaseOp::Neg, vec![sub], i64_ty));
+
+    let stats = saturate(&mut eg, &default_sound_rewrites(), SaturationConfig::default());
+    assert!(
+        stats.records.iter().any(|r| r.rule_name == "int_neg_sub_swap"),
+        "expected int_neg_sub_swap rule to fire"
+    );
+    let model = CostModel::default();
+    let dag = extract_collective_amortized(&eg, neg_sub, &model, KernelHints::default()).unwrap();
+    assert_eq!(dag.nodes[dag.root_index].op, PhaseOp::Sub);
+    assert_eq!(dag.total_cost, 3); // Sub(1) + b(1) + a(1) vs Neg(1)+Sub(1)+a(1)+b(1)=4
+}

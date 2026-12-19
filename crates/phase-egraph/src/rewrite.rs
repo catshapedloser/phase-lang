@@ -51,6 +51,7 @@ pub fn default_sound_rewrites() -> Vec<Box<dyn RewriteRule>> {
         Box::new(FmaFusion),
         Box::new(AssociativeReassoc),
         Box::new(MatMulBiasReluFusion),
+        Box::new(IntNegSubSwap),
     ]
 }
 
@@ -3140,6 +3141,72 @@ impl RewriteRule for MatMulBiasReluFusion {
         for (cid, fused_node, hir_node, detail) in to_add {
             let fused_id = eg.add(fused_node);
             let (merged, did) = eg.union_sound(cid, fused_id);
+            if did {
+                records.push(RewriteRecord {
+                    rule_name: self.name().into(),
+                    target_class: merged,
+                    hir_node,
+                    detail,
+                });
+            }
+        }
+        records
+    }
+}
+
+/// Sound two's-complement integer rewrite: `-(a - b) -> b - a` (pure, non-trapping, cost -1).
+/// Strictly exact for wrapping signed/unsigned integers (since -(a - b) == b - a mod 2^w).
+pub struct IntNegSubSwap;
+
+impl RewriteRule for IntNegSubSwap {
+    fn name(&self) -> &'static str {
+        "int_neg_sub_swap"
+    }
+
+    fn apply(&self, eg: &mut EGraph) -> Vec<RewriteRecord> {
+        let mut to_add: Vec<(EClassId, ENode, Option<phase_hir::NodeId>, String)> = Vec::new();
+        for (cid, cls) in eg.canonical_classes_iter() {
+            if !class_is_reorderable_pure(eg, cid) {
+                continue;
+            }
+            for node in &cls.nodes {
+                if node.op != PhaseOp::Neg || node.children.len() != 1 {
+                    continue;
+                }
+                let child_id = node.children[0];
+                if !class_is_reorderable_pure(eg, child_id) {
+                    continue;
+                }
+                let Some(child_cls) = eg.class(child_id) else { continue; };
+                for sub in &child_cls.nodes {
+                    if sub.op != PhaseOp::Sub || sub.children.len() != 2 {
+                        continue;
+                    }
+                    if !matches!(sub.ty, ValueType::Int { .. }) {
+                        continue;
+                    }
+                    if sub.effect_mask.is_barrier() || sub.effect_mask.may_trap() {
+                        continue;
+                    }
+                    let a = sub.children[0];
+                    let b = sub.children[1];
+                    let mut swapped = ENode::new(PhaseOp::Sub, vec![b, a], node.ty)
+                        .with_effect(node.effect_mask.union(sub.effect_mask));
+                    swapped.mem_epoch = node.mem_epoch.max(sub.mem_epoch);
+                    swapped.hir_node = node.hir_node.or(sub.hir_node);
+                    to_add.push((
+                        cid,
+                        swapped,
+                        node.hir_node.or(sub.hir_node),
+                        "-(a - b) -> b - a (2s-complement swap)".into(),
+                    ));
+                }
+            }
+        }
+        let mut records = Vec::new();
+        for (cid, swapped, hir_node, detail) in to_add {
+            let sid = eg.add(swapped);
+            let (merged, did) = eg.union_sound(cid, sid);
             if did {
                 records.push(RewriteRecord {
                     rule_name: self.name().into(),
