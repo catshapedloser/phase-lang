@@ -1,0 +1,62 @@
+#ifndef PHASE_EMBEDDED_RTOS_H
+#define PHASE_EMBEDDED_RTOS_H
+
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * Phase Bare-Metal Embedded, RTOS & Safe Driver Primitives
+ * Pure C11, zero heap allocation, zero external deps, deterministic O(1) WCET.
+ *   1. 32-level static priority bitmap scheduler (O(1) pick via ctz)
+ *   2. Bounds- and alignment-checked MMIO register accessors
+ *   3. Lock-free SPSC ISR-safe byte ring buffer (C11 acquire/release atomics)
+ */
+
+/* 1. O(1) Static Priority Bitmap Scheduler (priority 0 = highest, 31 = lowest) */
+typedef struct phase_rtos_sched {
+    uint32_t ready_bitmap;
+    uint32_t task_mask[32]; /* optional active task count/flags per level */
+} phase_rtos_sched_t;
+
+void phase_rtos_sched_init(phase_rtos_sched_t *s);
+bool phase_rtos_set_ready(phase_rtos_sched_t *s, uint32_t prio);
+bool phase_rtos_clear_ready(phase_rtos_sched_t *s, uint32_t prio);
+int  phase_rtos_pick_highest(const phase_rtos_sched_t *s); /* -1 if idle */
+
+/* 2. Bounds- & Alignment-Checked MMIO Region */
+typedef struct phase_mmio_region {
+    volatile uint8_t *base;
+    size_t size_bytes;
+    uint64_t rejected_accesses;
+} phase_mmio_region_t;
+
+void phase_mmio_init(phase_mmio_region_t *r, volatile void *base, size_t size_bytes);
+bool phase_mmio_read32(phase_mmio_region_t *r, size_t offset, uint32_t *out_val);
+bool phase_mmio_write32(phase_mmio_region_t *r, size_t offset, uint32_t val);
+bool phase_mmio_modify32(phase_mmio_region_t *r, size_t offset, uint32_t clear_mask, uint32_t set_mask);
+
+/* 3. Lock-Free SPSC ISR-Safe Byte Ring Buffer (power-of-two capacity) */
+typedef struct phase_isr_ring {
+    uint8_t *buf;
+    size_t mask; /* cap - 1 */
+    _Atomic size_t head;
+    _Atomic size_t tail;
+    _Atomic uint64_t drops;
+} phase_isr_ring_t;
+
+bool phase_isr_ring_init(phase_isr_ring_t *q, uint8_t *backing, size_t cap_pow2);
+bool phase_isr_ring_push(phase_isr_ring_t *q, uint8_t byte);
+bool phase_isr_ring_pop(phase_isr_ring_t *q, uint8_t *out_byte);
+size_t phase_isr_ring_len(const phase_isr_ring_t *q);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PHASE_EMBEDDED_RTOS_H */
