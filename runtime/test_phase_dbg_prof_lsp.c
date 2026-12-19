@@ -325,5 +325,27 @@ int main(void) {
         printf("PASS lsp_definition_frame (frame=%d B, trunc_guard=OK, parse_rt=OK, avg=%.3f us/req)\n", dn, avg_us);
     }
     printf("ALL_TESTS=PASS\n");
+    {
+        /* LSP 3.18 textDocument/documentSymbol frame + Content-Length round-trip + guards */
+        char frame[640];
+        PhaseLspPos s0 = {10u, 0u};
+        PhaseLspPos s1 = {24u, 1u};
+        int n = phase_lsp_format_document_symbol_frame(9u, "matmul_fused", 12u, s0, s1, frame, sizeof(frame));
+        assert(n > 0);
+        const char *sep = strstr(frame, "\r\n\r\n");
+        assert(sep != NULL);
+        int declared = 0;
+        assert(sscanf(frame, "Content-Length: %d", &declared) == 1);
+        assert((int)strlen(sep + 4) == declared);
+        assert(strstr(sep + 4, "\"name\":\"matmul_fused\"") != NULL);
+        assert(strstr(sep + 4, "\"kind\":12") != NULL);
+        assert(strstr(sep + 4, "\"selectionRange\":") != NULL);
+        /* 4 guards: NULL name, empty name, NULL buf, truncation */
+        assert(phase_lsp_format_document_symbol_frame(9u, NULL, 12u, s0, s1, frame, sizeof(frame)) == -1);
+        assert(phase_lsp_format_document_symbol_frame(9u, "", 12u, s0, s1, frame, sizeof(frame)) == -1);
+        assert(phase_lsp_format_document_symbol_frame(9u, "f", 12u, s0, s1, NULL, sizeof(frame)) == -1);
+        assert(phase_lsp_format_document_symbol_frame(9u, "f", 12u, s0, s1, frame, 32u) == -1);
+        printf("[PASS] lsp_document_symbol: frame=%d B (body=%d B, round_trip=OK, guards=4/4)\n", n, declared);
+    }
     return 0;
 }

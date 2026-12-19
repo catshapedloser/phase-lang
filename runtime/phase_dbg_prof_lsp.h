@@ -249,6 +249,20 @@ int phase_lsp_format_definition_frame(
     size_t out_cap
 );
 
+
+/* Formats a zero-alloc LSP 3.18 textDocument/documentSymbol JSON-RPC frame
+ * containing one symbol (e.g., kind=12 Function, 23 Struct, 10 Enum).
+ * Returns total bytes written (excluding NUL), or -1 on invalid args / truncation. */
+int phase_lsp_format_document_symbol_frame(
+    uint32_t req_id,
+    const char *sym_name,
+    uint32_t lsp_kind,
+    PhaseLspPos start,
+    PhaseLspPos end,
+    char *out_buf,
+    size_t out_cap
+);
+
 #ifdef __cplusplus
 }
 #endif

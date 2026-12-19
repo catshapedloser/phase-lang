@@ -612,3 +612,38 @@ int phase_lsp_format_definition_frame(
     if (total < 0 || (size_t)total >= out_cap) return -1;
     return total;
 }
+
+int phase_lsp_format_document_symbol_frame(
+    uint32_t req_id,
+    const char *sym_name,
+    uint32_t lsp_kind,
+    PhaseLspPos start,
+    PhaseLspPos end,
+    char *out_buf,
+    size_t out_cap
+) {
+    if (!sym_name || sym_name[0] == '\0' || !out_buf || out_cap == 0u) return -1;
+    char body[512];
+    int body_len = snprintf(
+        body,
+        sizeof(body),
+        "{\"jsonrpc\":\"2.0\",\"id\":%u,\"result\":[{\"name\":\"%s\",\"kind\":%u,"
+        "\"range\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{\"line\":%u,\"character\":%u}},"
+        "\"selectionRange\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{\"line\":%u,\"character\":%u}}}]}",
+        req_id,
+        sym_name,
+        lsp_kind,
+        start.line, start.character, end.line, end.character,
+        start.line, start.character, end.line, end.character
+    );
+    if (body_len < 0 || (size_t)body_len >= sizeof(body)) return -1;
+    int total = snprintf(
+        out_buf,
+        out_cap,
+        "Content-Length: %d\r\n\r\n%s",
+        body_len,
+        body
+    );
+    if (total < 0 || (size_t)total >= out_cap) return -1;
+    return total;
+}
