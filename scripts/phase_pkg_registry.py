@@ -311,6 +311,24 @@ def run_selftest():
         tampered_ver["packages"][0]["version"] = "9.9.9"
         results["lock_version_tamper_detected"] = (not verify_lockfile_integrity(tampered_ver))
 
+        # 16. Strict caret boundary: ^1.2.0 MUST reject 2.0.0 (no silent major jump)
+        major_reg = {
+            "core": [
+                {"version": "1.1.0", "deps": {}, "sha256": "c110"},
+                {"version": "2.0.0", "deps": {}, "sha256": "c200"},
+            ]
+        }
+        try:
+            resolve_deps(major_reg, {"core": "^1.2.0"})
+            results["caret_major_jump_blocked"] = False
+        except RuntimeError as e:
+            results["caret_major_jump_blocked"] = ("unsatisfiable" in str(e))
+
+        # 17. Lockfile tamper on package sha256 (with version intact) MUST fail verify_lock
+        tampered_sha = json.loads(json.dumps(lock))
+        tampered_sha["packages"][0]["sha256"] = "0" * 64
+        results["lock_sha256_tamper_detected"] = (not verify_lockfile_integrity(tampered_sha))
+
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     passed = sum(1 for v in results.values() if v)
     total = len(results)
