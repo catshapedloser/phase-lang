@@ -96,13 +96,17 @@ bool phase_hft_spsc_init(phase_hft_spsc_t *q, uint64_t *backing, size_t cap_pow2
     q->mask = cap_pow2 - 1u;
     atomic_init(&q->head, 0u);
     atomic_init(&q->tail, 0u);
+    q->head_cache = 0u;
+    q->tail_cache = 0u;
     return true;
 }
 
 bool phase_hft_spsc_push(phase_hft_spsc_t *q, uint64_t val) {
     size_t tail = atomic_load_explicit(&q->tail, memory_order_relaxed);
-    size_t head = atomic_load_explicit(&q->head, memory_order_acquire);
-    if (tail - head > q->mask) return false;
+    if (tail - q->head_cache > q->mask) {
+        q->head_cache = atomic_load_explicit(&q->head, memory_order_acquire);
+        if (tail - q->head_cache > q->mask) return false;
+    }
     q->buf[tail & q->mask] = val;
     atomic_store_explicit(&q->tail, tail + 1u, memory_order_release);
     return true;
@@ -110,8 +114,10 @@ bool phase_hft_spsc_push(phase_hft_spsc_t *q, uint64_t val) {
 
 bool phase_hft_spsc_pop(phase_hft_spsc_t *q, uint64_t *out) {
     size_t head = atomic_load_explicit(&q->head, memory_order_relaxed);
-    size_t tail = atomic_load_explicit(&q->tail, memory_order_acquire);
-    if (head == tail) return false;
+    if (head == q->tail_cache) {
+        q->tail_cache = atomic_load_explicit(&q->tail, memory_order_acquire);
+        if (head == q->tail_cache) return false;
+    }
     *out = q->buf[head & q->mask];
     atomic_store_explicit(&q->head, head + 1u, memory_order_release);
     return true;

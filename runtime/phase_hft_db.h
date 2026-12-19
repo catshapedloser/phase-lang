@@ -39,7 +39,9 @@ int32_t phase_lob_spread(const phase_lob_t *lob);
 /* Cache-line padded SPSC ring buffer for fixed-size 64-bit order messages */
 typedef struct phase_hft_spsc {
     _Alignas(64) _Atomic size_t head;
+    size_t tail_cache;
     _Alignas(64) _Atomic size_t tail;
+    size_t head_cache;
     _Alignas(64) uint64_t *buf;
     size_t mask;
 } phase_hft_spsc_t;
