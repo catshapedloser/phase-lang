@@ -57,6 +57,7 @@ pub fn default_sound_rewrites() -> Vec<Box<dyn RewriteRule>> {
         Box::new(IntAddNegRight),
         Box::new(IntNegNegCancel),
         Box::new(IntNegMulNegCancel),
+        Box::new(IntSubZeroLeft),
     ]
 }
 
@@ -3544,6 +3545,70 @@ impl RewriteRule for IntNegMulNegCancel {
                         folded,
                         node.hir_node.or(ln.hir_node).or(rn.hir_node),
                         "(-a) * (-b) -> a * b (2s-complement double-neg mul cancel)".to_string(),
+                    ));
+                }
+            }
+        }
+        let mut records = Vec::new();
+        for (cid, folded, hir_node, detail) in to_add {
+            let fid = eg.add(folded);
+            let (merged, did) = eg.union_sound(cid, fid);
+            if did {
+                records.push(RewriteRecord {
+                    rule_name: self.name().into(),
+                    target_class: merged,
+                    hir_node,
+                    detail,
+                });
+            }
+        }
+        records
+    }
+}
+
+/// Pure 2s-complement zero-minus-operand fold: `0 - a -> -a`.
+/// Sound for every signed/unsigned integer bit pattern in Z/2^N Z (including `MIN`).
+pub struct IntSubZeroLeft;
+
+impl RewriteRule for IntSubZeroLeft {
+    fn name(&self) -> &'static str {
+        "int-sub-zero-left"
+    }
+
+    fn apply(&self, eg: &mut EGraph) -> Vec<RewriteRecord> {
+        let mut to_add = Vec::new();
+        for (cid, cls) in eg.canonical_classes_iter() {
+            for node in &cls.nodes {
+                if node.op != PhaseOp::Sub || node.children.len() != 2 {
+                    continue;
+                }
+                if !matches!(node.ty, ValueType::Int { .. }) {
+                    continue;
+                }
+                if node.effect_mask.is_barrier() || node.effect_mask.may_trap() {
+                    continue;
+                }
+                let lhs_id = node.children[0];
+                let rhs_id = node.children[1];
+                if !class_is_reorderable_pure(eg, lhs_id) || !class_is_reorderable_pure(eg, rhs_id) {
+                    continue;
+                }
+                let Some(lcls) = eg.class(lhs_id) else { continue; };
+                let ln = lcls.nodes.iter().find(|n| {
+                    matches!(n.op, PhaseOp::ConstInt { value: 0, .. })
+                        && !n.effect_mask.is_barrier()
+                        && !n.effect_mask.may_trap()
+                });
+                if let Some(ln) = ln {
+                    let mut folded = node.clone();
+                    folded.op = PhaseOp::Neg;
+                    folded.children = vec![rhs_id];
+                    folded.effect_mask = node.effect_mask.union(ln.effect_mask);
+                    to_add.push((
+                        cid,
+                        folded,
+                        node.hir_node.or(ln.hir_node),
+                        "0 - a -> -a (2s-complement zero-sub fold)".to_string(),
                     ));
                 }
             }
