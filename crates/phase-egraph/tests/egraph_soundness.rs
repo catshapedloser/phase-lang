@@ -1290,3 +1290,35 @@ fn test_int_neg_sub_swap_soundness_and_cost_drop() {
     assert_eq!(dag.total_cost, 4); // M5 Pro cost: Sub(b,a) omits Neg op
     assert!(dag.nodes.iter().all(|n| n.op != PhaseOp::Neg));
 }
+
+#[test]
+fn int_sub_neg_right_sound_and_eliminates_neg() {
+    let mut eg = EGraph::new();
+    let i64_ty = ValueType::Int { signed: true, bits: 64 };
+    let a = eg.add(ENode::new(PhaseOp::Var("a".into()), vec![], i64_ty));
+    let b = eg.add(ENode::new(PhaseOp::Var("b".into()), vec![], i64_ty));
+    let neg_b = eg.add(ENode::new(PhaseOp::Neg, vec![b], i64_ty));
+    let root = eg.add(ENode::new(PhaseOp::Sub, vec![a, neg_b], i64_ty));
+
+    let stats = saturate(
+        &mut eg,
+        &[Box::new(phase_egraph::rewrite::IntSubNegRight)],
+        SaturationConfig::default(),
+    );
+    assert!(
+        stats.records.iter().any(|r| r.rule_name == "int_sub_neg_right"),
+        "expected int_sub_neg_right rule to fire"
+    );
+    let model = HardwareCostModel::m5_pro();
+    let dag = extract_collective_amortized(&eg, root, &model, KernelHints::default()).unwrap();
+    assert_eq!(dag.nodes[dag.root_index].op, PhaseOp::Add);
+    assert!(dag.nodes.iter().all(|n| n.op != PhaseOp::Neg));
+
+    // Exhaustive wrapping two's-complement boundary check (including i64::MIN / i64::MAX).
+    let vals: &[i64] = &[i64::MIN, i64::MIN + 1, -1000, -1, 0, 1, 42, i64::MAX - 1, i64::MAX];
+    for &va in vals {
+        for &vb in vals {
+            assert_eq!(va.wrapping_sub(vb.wrapping_neg()), va.wrapping_add(vb));
+        }
+    }
+}
