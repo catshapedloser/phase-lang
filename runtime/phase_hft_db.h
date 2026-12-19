@@ -85,6 +85,20 @@ uint64_t phase_lob_match_ioc(
  */
 bool phase_itch5_dispatch(phase_lob_t *lob, const uint8_t *msg, size_t len, uint64_t *out_notional);
 
+
+/* O(occupied levels) multi-level VWAP & depth-sweep estimator (zero empty-tick scan).
+ * Walks bid_map (descending via clzll) or ask_map (ascending via ctzll) up to target_qty.
+ * Returns false on NULL, target_qty == 0, or empty book side. */
+bool phase_lob_vwap_depth(
+    const phase_lob_t *lob,
+    bool is_bid,
+    uint64_t target_qty,
+    uint64_t *out_filled_qty,
+    uint64_t *out_notional,
+    uint32_t *out_levels_touched,
+    double *out_vwap
+);
+
 #ifdef __cplusplus
 }
 #endif

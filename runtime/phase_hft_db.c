@@ -326,3 +326,64 @@ bool phase_itch5_dispatch(phase_lob_t *lob, const uint8_t *msg, size_t len, uint
     }
     return false;
 }
+
+bool phase_lob_vwap_depth(
+    const phase_lob_t *lob,
+    bool is_bid,
+    uint64_t target_qty,
+    uint64_t *out_filled_qty,
+    uint64_t *out_notional,
+    uint32_t *out_levels_touched,
+    double *out_vwap
+) {
+    if (!lob || target_qty == 0u) return false;
+    const uint64_t *qty = is_bid ? lob->bid_qty : lob->ask_qty;
+    const uint64_t *map = is_bid ? lob->bid_map : lob->ask_map;
+    uint64_t rem = target_qty;
+    uint64_t filled = 0u;
+    uint64_t notional = 0u;
+    uint32_t levels = 0u;
+    if (is_bid) {
+        if (lob->best_bid < 0) return false;
+        int w_start = lob->best_bid / 64;
+        for (int w = w_start; w >= 0 && rem > 0u; --w) {
+            uint64_t word = map[w];
+            while (word != 0u && rem > 0u) {
+                uint32_t b = 63u - (uint32_t)__builtin_clzll(word);
+                word &= ~(1ull << b);
+                uint32_t tick = (uint32_t)(w * 64) + b;
+                uint64_t avail = qty[tick];
+                if (avail == 0u) continue;
+                uint64_t take = (avail < rem) ? avail : rem;
+                filled += take;
+                notional += take * (uint64_t)tick;
+                rem -= take;
+                levels++;
+            }
+        }
+    } else {
+        if (lob->best_ask < 0) return false;
+        int w_start = lob->best_ask / 64;
+        for (int w = w_start; w < (int)PHASE_LOB_WORDS && rem > 0u; ++w) {
+            uint64_t word = map[w];
+            while (word != 0u && rem > 0u) {
+                uint32_t b = (uint32_t)__builtin_ctzll(word);
+                word &= (word - 1u);
+                uint32_t tick = (uint32_t)(w * 64) + b;
+                uint64_t avail = qty[tick];
+                if (avail == 0u) continue;
+                uint64_t take = (avail < rem) ? avail : rem;
+                filled += take;
+                notional += take * (uint64_t)tick;
+                rem -= take;
+                levels++;
+            }
+        }
+    }
+    if (filled == 0u) return false;
+    if (out_filled_qty) *out_filled_qty = filled;
+    if (out_notional) *out_notional = notional;
+    if (out_levels_touched) *out_levels_touched = levels;
+    if (out_vwap) *out_vwap = (double)notional / (double)filled;
+    return true;
+}

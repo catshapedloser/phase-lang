@@ -231,5 +231,40 @@ int main(void) {
         printf("[PASS] lob_match_ioc_bench (1M ops): %.2f ms (%.2f ns/op, %.1f M_fills/s, book_empty=OK)\n",
                mms, (mms * 1e6) / (double)N_OPS, ((double)N_OPS / (mms * 1e-3)) / 1e6);
     }
+    {
+        /* Multi-level VWAP & depth-sweep estimator (clzll/ctzll occupied-only scan) */
+        phase_lob_t book;
+        phase_lob_init(&book);
+        uint64_t f = 0u, n = 0u;
+        uint32_t lv = 0u;
+        double vwap = 0.0;
+        assert(!phase_lob_vwap_depth(&book, true, 100u, &f, &n, &lv, &vwap));
+        assert(!phase_lob_vwap_depth(&book, false, 0u, &f, &n, &lv, &vwap));
+        assert(phase_lob_add(&book, true, 100u, 50u));
+        assert(phase_lob_add(&book, true, 98u, 150u));
+        assert(phase_lob_add(&book, false, 102u, 40u));
+        assert(phase_lob_add(&book, false, 105u, 60u));
+        /* Bid sweep for 150: 50@100 + 100@98 = 14800 / 150 = 98.666667 */
+        assert(phase_lob_vwap_depth(&book, true, 150u, &f, &n, &lv, &vwap));
+        assert(f == 150u && n == 14800u && lv == 2u && fabs(vwap - (14800.0 / 150.0)) < 1e-9);
+        /* Ask sweep exceeding total depth (200 > 100): 40@102 + 60@105 = 10380 */
+        assert(phase_lob_vwap_depth(&book, false, 200u, &f, &n, &lv, &vwap));
+        assert(f == 100u && n == 10380u && lv == 2u && fabs(vwap - 103.8) < 1e-9);
+
+        /* 1M-op VWAP sweep benchmark */
+        const uint64_t iters = 1000000ull;
+        double sink = 0.0;
+        struct timespec ts0, ts1;
+        clock_gettime(CLOCK_MONOTONIC, &ts0);
+        for (uint64_t i = 0u; i < iters; ++i) {
+            phase_lob_vwap_depth(&book, (i & 1u) != 0u, 80u, &f, &n, &lv, &vwap);
+            sink += vwap;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &ts1);
+        double ms = (double)(ts1.tv_sec - ts0.tv_sec) * 1e3 + (double)(ts1.tv_nsec - ts0.tv_nsec) * 1e-6;
+        assert(sink > 0.0);
+        printf("[PASS] lob_vwap_depth (1M sweeps): %.2f ms (%.2f ns/op, %.1f M/s, guards=OK)\n",
+               ms, (ms * 1e6) / (double)iters, (double)iters / (ms * 1e3));
+    }
     return 0;
 }
