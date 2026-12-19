@@ -1,0 +1,49 @@
+{
+  "hardware": "Apple MacBook Pro M5 Pro (18 cores, 48 GB RAM)",
+  "workload": "32-voice polyphonic synth + 4 cascaded stereo biquads + tanh limiter, 48 kHz / 64-sample buffer x 2000 blocks",
+  "runs_per_lang": 5,
+  "results": [
+    {
+      "lang": "Phase (ARM64-NEON)",
+      "median_ms": 2.268,
+      "min_ms": 2.181,
+      "max_ms": 2.287,
+      "checksum": "0x3df28bdac3cbccaa"
+    },
+    {
+      "lang": "C (clang -O3)",
+      "median_ms": 4.182,
+      "min_ms": 4.114,
+      "max_ms": 4.346,
+      "checksum": "0xa02a71f84c4cbd3e"
+    },
+    {
+      "lang": "C++20 (clang++ -O3)",
+      "median_ms": 4.038,
+      "min_ms": 3.985,
+      "max_ms": 4.119,
+      "checksum": "0xa02a71f84c4cbd3e"
+    },
+    {
+      "lang": "Rust (rustc -O3)",
+      "median_ms": 2.5172,
+      "min_ms": 2.4597,
+      "max_ms": 2.5298,
+      "checksum": "0x1b20d7483c7372d5"
+    },
+    {
+      "lang": "Swift (swiftc -O)",
+      "median_ms": 24.8078,
+      "min_ms": 24.5003,
+      "max_ms": 25.0002,
+      "checksum": "0x82e66d50f3c43df2"
+    },
+    {
+      "lang": "Go (go build)",
+      "median_ms": 8.6533,
+      "min_ms": 8.2233,
+      "max_ms": 8.8318,
+      "checksum": "0xb01a43a693438e74"
+    }
+  ]
+}
