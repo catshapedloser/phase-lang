@@ -869,3 +869,78 @@ void phase_mla_dequantize_entry_i4(const uint8_t *src_packed, float scale, size_
         dst[i] = (float)phase_mla_unpack_i4(nib) * scale;
     }
 }
+
+int phase_mla_decode_absorbed_i4(
+    const PhaseMlaConfig *cfg,
+    const uint8_t *kv_packed,
+    const float *kv_scale,
+    uint32_t seq_len,
+    const float *q_nope,
+    const float *q_rope,
+    const float *w_uk,
+    const float *w_uv,
+    float *out,
+    float *scratch,
+    size_t scratch_len
+) {
+    if (!cfg || !kv_packed || !kv_scale || seq_len == 0u || !q_nope || !q_rope || !w_uk || !w_uv || !out) {
+        return -1;
+    }
+    size_t H = cfg->num_heads, D = cfg->head_dim, L = cfg->d_latent, R = cfg->d_rope;
+    size_t dim = L + R;
+    size_t packed_stride = (dim + 1u) / 2u;
+    size_t need = 3u * L + 2u * R;
+    int own_scratch = 0;
+    float *buf = scratch;
+    if (!buf || scratch_len < need) {
+        buf = (float *)malloc(need * sizeof(float));
+        if (!buf) return -1;
+        own_scratch = 1;
+    }
+    float *q_abs = buf;
+    float *o_lat = q_abs + L;
+    float *q_rope_sc = o_lat + L;
+    float *kv_tmp = q_rope_sc + R; /* dim = L + R */
+    float inv_sqrt = 1.0f / sqrtf((float)(D + R));
+
+    for (size_t h = 0; h < H; h++) {
+        const float *qh_nope = q_nope + h * D;
+        const float *qh_rope = q_rope + h * R;
+        const float *wk_h = w_uk + h * D * L;
+        const float *wv_h = w_uv + h * D * L;
+
+        memset(q_abs, 0, L * sizeof(float));
+        for (size_t d = 0; d < D; d++) {
+            phase_axpy_f32(q_abs, wk_h + d * L, qh_nope[d] * inv_sqrt, L);
+        }
+        for (size_t r = 0; r < R; r++) {
+            q_rope_sc[r] = qh_rope[r] * inv_sqrt;
+        }
+
+        /* 1-pass online softmax FlashDecoding */
+        float m_prev = -1e30f;
+        float denom = 0.0f;
+        memset(o_lat, 0, L * sizeof(float));
+        for (uint32_t t = 0; t < seq_len; t++) {
+            phase_mla_dequantize_entry_i4(kv_packed + (size_t)t * packed_stride, kv_scale[t], dim, kv_tmp);
+            float score = phase_dot_f32(q_abs, kv_tmp, L) + phase_dot_f32(q_rope_sc, kv_tmp + L, R);
+            float m_new = (score > m_prev) ? score : m_prev;
+            float alpha = expf(m_prev - m_new);
+            float p = expf(score - m_new);
+            denom = denom * alpha + p;
+            for (size_t l = 0; l < L; l++) {
+                o_lat[l] = o_lat[l] * alpha + p * kv_tmp[l];
+            }
+            m_prev = m_new;
+        }
+        float inv_denom = (denom > 0.0f) ? (1.0f / denom) : 0.0f;
+        for (size_t l = 0; l < L; l++) o_lat[l] *= inv_denom;
+
+        float *out_h = out + h * D;
+        for (size_t d = 0; d < D; d++) {
+            out_h[d] = phase_dot_f32(o_lat, wv_h + d * L, L);
+        }
+    }
+    if (own_scratch) free(buf);
+    return 0;
+}

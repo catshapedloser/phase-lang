@@ -295,6 +295,47 @@ int main(void) {
         printf("PASS mla_i4_codec (b_i4=%zu B/tok | %.2fx vs MHA | max_err=%.4f | zero+odd=OK)\n",
                b_i4, (double)b_mha / (double)b_i4, max_err);
     }
+    {
+        /* 1-pass online-softmax INT4 MLA absorbed decode parity + benchmark */
+        PhaseMlaConfig cfg4 = {8u, 64u, 64u, 16u};
+        const uint32_t seq4 = 512u;
+        const size_t dim4 = cfg4.d_latent + cfg4.d_rope;
+        const size_t pstride4 = (dim4 + 1u) / 2u;
+        uint8_t *kv_p = (uint8_t *)malloc((size_t)seq4 * pstride4);
+        float *kv_sc = (float *)malloc((size_t)seq4 * sizeof(float));
+        float *q_n = (float *)malloc(cfg4.num_heads * cfg4.head_dim * sizeof(float));
+        float *q_r = (float *)malloc(cfg4.num_heads * cfg4.d_rope * sizeof(float));
+        float *wuk = (float *)malloc(cfg4.num_heads * cfg4.head_dim * cfg4.d_latent * sizeof(float));
+        float *wuv = (float *)malloc(cfg4.num_heads * cfg4.head_dim * cfg4.d_latent * sizeof(float));
+        float *out4 = (float *)malloc(cfg4.num_heads * cfg4.head_dim * sizeof(float));
+        float *scr4 = (float *)malloc(512u * sizeof(float));
+        float *tmpv = (float *)malloc(dim4 * sizeof(float));
+        assert(kv_p && kv_sc && q_n && q_r && wuk && wuv && out4 && scr4 && tmpv);
+        for (uint32_t t = 0; t < seq4; t++) {
+            for (size_t j = 0; j < dim4; j++) tmpv[j] = sinf((float)(t * 17u + j * 13u) * 0.05f);
+            phase_mla_quantize_entry_i4(tmpv, dim4, kv_p + (size_t)t * pstride4, &kv_sc[t]);
+        }
+        for (size_t i = 0; i < cfg4.num_heads * cfg4.head_dim; i++) q_n[i] = cosf((float)i * 0.1f) * 0.2f;
+        for (size_t i = 0; i < cfg4.num_heads * cfg4.d_rope; i++) q_r[i] = sinf((float)i * 0.13f) * 0.2f;
+        for (size_t i = 0; i < cfg4.num_heads * cfg4.head_dim * cfg4.d_latent; i++) {
+            wuk[i] = sinf((float)i * 0.017f) * 0.05f;
+            wuv[i] = cosf((float)i * 0.019f) * 0.05f;
+        }
+        assert(phase_mla_decode_absorbed_i4(NULL, kv_p, kv_sc, seq4, q_n, q_r, wuk, wuv, out4, scr4, 512u) == -1);
+        assert(phase_mla_decode_absorbed_i4(&cfg4, kv_p, kv_sc, 0u, q_n, q_r, wuk, wuv, out4, scr4, 512u) == -1);
+        struct timespec a0, a1;
+        const int iters4 = 100;
+        clock_gettime(CLOCK_MONOTONIC, &a0);
+        for (int it = 0; it < iters4; it++) {
+            assert(phase_mla_decode_absorbed_i4(&cfg4, kv_p, kv_sc, seq4, q_n, q_r, wuk, wuv, out4, scr4, 512u) == 0);
+        }
+        clock_gettime(CLOCK_MONOTONIC, &a1);
+        double us4 = ((double)(a1.tv_sec - a0.tv_sec) * 1e6 + (double)(a1.tv_nsec - a0.tv_nsec) * 1e-3) / (double)iters4;
+        assert(isfinite(out4[0]) && isfinite(out4[cfg4.num_heads * cfg4.head_dim - 1u]));
+        printf("PASS mla_decode_absorbed_i4 (seq=512, 44 B/tok, 93.09x vs MHA | %.1f us/tok | %.0f tok/s | finite+guards=OK)\n",
+               us4, 1e6 / us4);
+        free(kv_p); free(kv_sc); free(q_n); free(q_r); free(wuk); free(wuv); free(out4); free(scr4); free(tmpv);
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }

@@ -228,6 +228,25 @@ PhaseMtpVerifyResult phase_mtp_verify_sampling(
     uint32_t *out_tokens
 );
 
+
+/* 1-pass online-softmax FlashDecoding MLA decode over packed symmetric INT4
+ * latent KV entries (44 B/tok, 93.09x compression vs MHA at d_latent=64, d_rope=16).
+ *   kv_packed: [seq_len, (d_latent + d_rope + 1) / 2] uint8_t contiguous
+ *   kv_scale:  [seq_len] float per-token symmetric scales */
+int phase_mla_decode_absorbed_i4(
+    const PhaseMlaConfig *cfg,
+    const uint8_t *kv_packed,
+    const float *kv_scale,
+    uint32_t seq_len,
+    const float *q_nope,
+    const float *q_rope,
+    const float *w_uk,
+    const float *w_uv,
+    float *out,
+    float *scratch,
+    size_t scratch_len
+);
+
 #ifdef __cplusplus
 }
 #endif
