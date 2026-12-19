@@ -257,6 +257,25 @@ def build_candidates() -> list[dict]:
                 f"pub fn main() -> i64 {{ return bscalediv_{k}({k * 200}, {k * 5}); }}\n"
             ),
         })
+    # 10 bounded multiply-add + positive divisor requires-contract proofs
+    for k in range(1, 11):
+        cands.append({
+            "id": f"bmadiv_{k}",
+            "kind": "positive",
+            "source": (
+                f"pub fn bmadiv_{k}(x: i64, y: i64, d: i64) -> i64\n"
+                f"    requires x >= 0\n"
+                f"    requires x <= {k * 1000}\n"
+                f"    requires y >= 0\n"
+                f"    requires y <= {k * 500}\n"
+                f"    requires d >= 1\n"
+                f"    requires d <= 100\n"
+                f"{{\n"
+                f"    return (x + y * {k}) / d\n"
+                f"}}\n"
+                f"pub fn main() -> i64 {{ return bmadiv_{k}({k * 100}, {k * 50}, {k * 10}); }}\n"
+            ),
+        })
     return cands
 
 
