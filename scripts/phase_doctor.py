@@ -36,6 +36,7 @@ def run_cmd(cmd: list[str], cwd: Path | None = None) -> tuple[int, str, float]:
 
 def main() -> int:
     as_json = "--json" in sys.argv[1:]
+    do_fix = "--fix" in sys.argv[1:]
     repo_root = Path(__file__).resolve().parent.parent
     expected_bin = repo_root / "target" / "release" / "phasec"
 
@@ -73,6 +74,21 @@ def main() -> int:
     _, git_status, _ = run_cmd(["git", "status", "--short"], cwd=repo_root)
     dirty_files = [line for line in git_status.splitlines() if line.strip()]
 
+    applied_fixes: list[str] = []
+    if do_fix and expected_bin.exists() and (not which_phasec or not symlink_ok):
+        link_dst = Path(which_phasec) if which_phasec else (Path.home() / ".local" / "bin" / "phasec")
+        link_dst.parent.mkdir(parents=True, exist_ok=True)
+        if link_dst.is_symlink() or link_dst.exists():
+            link_dst.unlink()
+        link_dst.symlink_to(expected_bin)
+        which_phasec = str(link_dst)
+        resolved_phasec = str(link_dst.resolve())
+        symlink_ok = (resolved_phasec == expected_resolved)
+        ver_rc, ver_out, ver_ms = run_cmd([which_phasec, "--version"])
+        spec_rc, spec_out, spec_ms = run_cmd([which_phasec, "agent-spec"])
+        spec_bytes = len(spec_out.encode("utf-8")) if spec_rc == 0 else 0
+        applied_fixes.append(f"symlinked {link_dst} -> {expected_bin}")
+
     issues: list[dict[str, str]] = []
     if not which_phasec:
         issues.append({
@@ -106,6 +122,7 @@ def main() -> int:
             "smoke_check_ms": round(smoke_ms, 2),
         },
         "toolchains": toolchains,
+        "applied_fixes": applied_fixes,
         "issues": issues,
     }
 
@@ -119,6 +136,8 @@ def main() -> int:
         avail = [k for k, v in toolchains.items() if v]
         miss = [k for k, v in toolchains.items() if not v]
         print(f"  tools   : present={','.join(avail)} | missing={','.join(miss)}")
+        for af in applied_fixes:
+            print(f"  APPLIED : {af}")
         for iss in issues:
             print(f"  FIX [{iss['code']}]: {iss['fix']}")
     return 0 if report["ok"] else 1
