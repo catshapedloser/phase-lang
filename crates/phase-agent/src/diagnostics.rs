@@ -238,6 +238,11 @@ fn suggest_parse_fix(code: &str, message: &str) -> Option<String> {
         "E_PARSE_EXTERN" => Some("specify an ABI string literal such as `extern \"C\"`".to_string()),
         "E_PARSE_REDUCE" => Some("use a valid reduction operator (+, *, &, |, ^, or identifier) in `par reduce(op, init)`".to_string()),
         "E_PARSE_SOA_LOCALITY" => Some("annotate soa table columns with `@cold` or `@hot` (or omit for default hot)".to_string()),
+        "E_PARSE_EXPR" => Some("replace the unexpected token with a valid expression (literal, identifier, call, block, or parenthesized expr)".to_string()),
+        "E_PARSE_ITEM" => Some("top-level items must start with `fn`, `struct`, `enum`, `soa`, `extern`, `type`, `qkernel`, or an attribute `#...`".to_string()),
+        "E_PARSE_PATTERN" => Some("use a valid pattern (identifier, `_`, literal, tuple, or enum variant constructor)".to_string()),
+        "E_PARSE_STMT" => Some("start statements with `let`, `return`, `region`, `par for`, `if`, `match`, `while`, `for`, or an expression".to_string()),
+        "E_PARSE_UNEXPECTED" => Some("remove the unexpected token or insert the delimiter expected at this span".to_string()),
         _ => {
             if message.contains("expected '}'") {
                 Some("insert missing closing '}'".to_string())
@@ -269,6 +274,20 @@ fn suggest_hir_fix(code: &str, message: &str) -> Option<String> {
         "E_SOA_COLUMN_TYPE" => Some("use zero-initializable Copy/POD column types (scalars, b1, t2, Copy POD structs/arrays) in soa table declarations".to_string()),
         "E_UNKNOWN_METHOD" => Some("use a valid built-in method for the receiver type or a declared callable struct field".to_string()),
         "E_NOT_CALLABLE" => Some("access the struct field as a value rather than invoking it with `(...)`".to_string()),
+        "E_ARG_COUNT" => Some("adjust the call arguments to match the callee parameter count and signature".to_string()),
+        "E_DEREF_NON_PTR" => Some("remove the `*` dereference or ensure the operand has a reference/pointer type (`&T`, `&mut T`, or `*T`)".to_string()),
+        "E_IMMUT_ASSIGN" => Some("declare the binding with `let mut` (or take `&mut`) before assigning to it".to_string()),
+        "E_IMMUT_BORROW" => Some("declare the binding with `let mut` before taking a mutable borrow `&mut`".to_string()),
+        "E_INT_LITERAL_OVERFLOW" => Some("use a smaller literal value or widen the integer type suffix (e.g. `i64`/`u64`)".to_string()),
+        "E_INVALID_ATTR" => Some("use a recognized Phase attribute (e.g. `#test`, `#repr(C)`, `#kernel`) with valid arguments".to_string()),
+        "E_INVALID_LITERAL_SUFFIX" => Some("use a supported numeric suffix (`i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64`)".to_string()),
+        "E_LIN_IN_REGION_ALLOC" => Some("do not allocate linear values (`qbit`, `qreg`, `lin struct`) inside a region slab; bind them directly in scope".to_string()),
+        "E_NOT_DUP" => Some("avoid calling `dup(...)` on non-`Dup` or linear values; move ownership or pass a borrow instead".to_string()),
+        "E_PAR_IMPURE" => Some("move I/O, barriers, or side-effecting calls outside `par for`/`par reduce` loop bodies".to_string()),
+        "E_TYPE_MISMATCH" => Some("convert, annotate, or replace the expression so its type matches the expected type stated in `message`".to_string()),
+        "E_UNBOUND_VAR" => Some("declare the binding with `let` in an enclosing scope or fix the variable spelling".to_string()),
+        "E_UNRESOLVED" => Some("declare or import the missing symbol before referencing it".to_string()),
+        "E_UNSUPPORTED_GENERIC_SOA" => Some("replace generic type parameters in `soa` table declarations with concrete Copy/POD column types".to_string()),
         _ => {
             if message.contains("undefined") || message.contains("unresolved") {
                 Some("declare or import the missing symbol before use".to_string())

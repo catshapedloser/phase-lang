@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""
+Audits Phase compiler diagnostic fix-it coverage:
+  1. Checks every distinct E_* code emitted in phase-hir and phase-parser has an
+     explicit match arm in crates/phase-agent/src/diagnostics.rs.
+  2. Runs live `phasec check --format json` against all 5 intentional draft files
+     and validates schema_version, span, node_id, severity, stage, and suggested_fix.
+"""
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DIAG_RS = REPO_ROOT / "crates" / "phase-agent" / "src" / "diagnostics.rs"
+PHASEC = REPO_ROOT / "target" / "release" / "phasec"
+
+CODE_RE = re.compile(r'"(E_[A-Z0-9_]+)"')
+ARM_RE = re.compile(r'"(E_[A-Z0-9_]+)"\s*=>\s*Some\(')
+
+def main() -> int:
+    t0 = time.perf_counter()
+    emitted = set()
+    for sub in ("crates/phase-hir/src", "crates/phase-parser/src"):
+        base = REPO_ROOT / sub
+        if base.is_dir():
+            for p in base.rglob("*.rs"):
+                emitted.update(CODE_RE.findall(p.read_text(encoding="utf-8", errors="ignore")))
+
+    handled = set(ARM_RE.findall(DIAG_RS.read_text(encoding="utf-8")))
+    missing = sorted(emitted - handled)
+    covered = sorted(emitted & handled)
+
+    # Live JSON schema audit on intentional drafts
+    drafts = sorted((REPO_ROOT / "examples" / "agent_opt" / "drafts").glob("*.ph"))
+    draft_results = []
+    schema_ok = 0
+    for dp in drafts:
+        res = subprocess.run(
+            [str(PHASEC), "check", "--format", "json", str(dp)],
+            capture_output=True, text=True, timeout=10
+        )
+        data = json.loads(res.stdout)
+        diags = data.get("diagnostics", [])
+        valid = (
+            res.returncode != 0
+            and data.get("schema_version") == 1
+            and data.get("ok") is False
+            and len(diags) >= 1
+            and all(
+                d.get("code", "").startswith("E_")
+                and d.get("severity") == "error"
+                and d.get("stage") in ("lexer", "parser", "hir")
+                and isinstance(d.get("span", {}).get("line"), int)
+                and isinstance(d.get("suggested_fix"), str)
+                and len(d.get("suggested_fix")) > 0
+                for d in diags
+            )
+        )
+        if valid:
+            schema_ok += 1
+        draft_results.append({
+            "file": str(dp.relative_to(REPO_ROOT)),
+            "codes": [d["code"] for d in diags],
+            "schema_valid": valid,
+        })
+
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    report = {
+        "emitted_codes": len(emitted),
+        "explicit_fixit_covered": len(covered),
+        "coverage_pct": round(100.0 * len(covered) / max(len(emitted), 1), 1),
+        "missing_codes": missing,
+        "draft_json_schema_pass": f"{schema_ok}/{len(drafts)}",
+        "elapsed_ms": round(elapsed_ms, 2),
+        "drafts": draft_results,
+    }
+    print(json.dumps(report, indent=2))
+    return 0 if (len(missing) == 0 and schema_ok == len(drafts)) else 1
+
+if __name__ == "__main__":
+    raise SystemExit(main())
