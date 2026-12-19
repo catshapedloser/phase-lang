@@ -22,13 +22,18 @@ ARM_RE = re.compile(r'"(E_[A-Z0-9_]+)"\s*=>\s*Some\(')
 def main() -> int:
     t0 = time.perf_counter()
     emitted = set()
-    for sub in ("crates/phase-hir/src", "crates/phase-parser/src"):
-        base = REPO_ROOT / sub
-        if base.is_dir():
-            for p in base.rglob("*.rs"):
-                emitted.update(CODE_RE.findall(p.read_text(encoding="utf-8", errors="ignore")))
+    scanned_crates = set()
+    for p in sorted((REPO_ROOT / "crates").glob("*/src/**/*.rs")):
+        crate = p.relative_to(REPO_ROOT).parts[1]
+        if crate == "phase-agent":
+            continue
+        scanned_crates.add(crate)
+        emitted.update(CODE_RE.findall(p.read_text(encoding="utf-8", errors="ignore")))
 
-    handled = set(ARM_RE.findall(DIAG_RS.read_text(encoding="utf-8")))
+    raw_arms = ARM_RE.findall(DIAG_RS.read_text(encoding="utf-8"))
+    seen_arms = set()
+    dup_arms = sorted({a for a in raw_arms if a in seen_arms or seen_arms.add(a)})
+    handled = seen_arms
     missing = sorted(emitted - handled)
     covered = sorted(emitted & handled)
 
@@ -53,6 +58,7 @@ def main() -> int:
                 and d.get("severity") == "error"
                 and d.get("stage") in ("lexer", "parser", "hir")
                 and isinstance(d.get("span", {}).get("line"), int)
+                and isinstance(d.get("span", {}).get("col"), int)
                 and isinstance(d.get("suggested_fix"), str)
                 and len(d.get("suggested_fix")) > 0
                 for d in diags
@@ -68,8 +74,10 @@ def main() -> int:
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     report = {
+        "scanned_crates": len(scanned_crates),
         "emitted_codes": len(emitted),
         "explicit_fixit_covered": len(covered),
+        "duplicate_fixit_arms": dup_arms,
         "coverage_pct": round(100.0 * len(covered) / max(len(emitted), 1), 1),
         "missing_codes": missing,
         "draft_json_schema_pass": f"{schema_ok}/{len(drafts)}",
@@ -77,7 +85,7 @@ def main() -> int:
         "drafts": draft_results,
     }
     print(json.dumps(report, indent=2))
-    return 0 if (len(missing) == 0 and schema_ok == len(drafts)) else 1
+    return 0 if (len(missing) == 0 and len(dup_arms) == 0 and schema_ok == len(drafts)) else 1
 
 if __name__ == "__main__":
     raise SystemExit(main())
