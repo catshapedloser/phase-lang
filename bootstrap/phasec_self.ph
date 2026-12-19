@@ -1205,6 +1205,14 @@ pub fn main() {
     total += 1
     passed += run_test_file("t18_digit_sum", "bootstrap/tests/t18_digit_sum.ph", 0, 39)
 
+    // Test 19: Branching range clamp (clamp(99,10,42)-clamp(5,10,42)+10 = 42)
+    total += 1
+    passed += run_test_file("t19_clamp_range", "bootstrap/tests/t19_clamp_range.ph", 0, 42)
+
+    // Test 20: Iterative sum of squares (1^2 + ... + 10^2 = 385)
+    total += 1
+    passed += run_test_file("t20_sum_squares", "bootstrap/tests/t20_sum_squares.ph", 0, 385)
+
     // Test 7: Self-lex our own compiler source file if passed via CLI arg (stage1 self-lex proof)
     let argc = cli_arg_count()
     if argc >= 2 {
