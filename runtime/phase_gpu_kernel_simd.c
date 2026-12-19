@@ -421,6 +421,15 @@ static uint64_t fnv_i8(const int8_t *q, size_t n) {
     return h;
 }
 
+static uint64_t fold_row_hashes(const uint64_t *rh, size_t rows) {
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t r = 0u; r < rows; ++r) {
+        h ^= rh[r];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
 uint64_t phase_gpu_absmean_quant_i8_scalar(
     const float *x, int8_t *q, float *inv_scales, size_t rows, size_t cols
 ) {
@@ -443,7 +452,12 @@ uint64_t phase_gpu_absmean_quant_i8_scalar(
             qr[i] = (int8_t)lrintf(s);
         }
     }
-    return fnv_i8(q, rows * cols);
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t r = 0u; r < rows; ++r) {
+        h ^= fnv_i8(q + r * cols, cols);
+        h *= 1099511628211ULL;
+    }
+    return h;
 }
 
 uint64_t phase_gpu_absmean_quant_i8_simd(
@@ -515,13 +529,19 @@ uint64_t phase_gpu_absmean_quant_i8_simd(
             qr[i] = (int8_t)lrintf(s);
         }
     }
-    return fnv_i8(q, rows * cols);
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t r = 0u; r < rows; ++r) {
+        h ^= fnv_i8(q + r * cols, cols);
+        h *= 1099511628211ULL;
+    }
+    return h;
 }
 
 typedef struct {
     const float *x;
     int8_t *q;
     float *inv_scales;
+    uint64_t *row_hashes;
     size_t cols;
 } AbsmeanCtx;
 
@@ -594,11 +614,13 @@ static void absmean_quant_i8_row_simd(
 
 static void absmean_worker(void *raw, size_t r) {
     AbsmeanCtx *ctx = (AbsmeanCtx *)raw;
+    int8_t *qr = ctx->q + r * ctx->cols;
     absmean_quant_i8_row_simd(
         ctx->x + r * ctx->cols,
-        ctx->q + r * ctx->cols,
+        qr,
         ctx->inv_scales + r,
         ctx->cols);
+    ctx->row_hashes[r] = fnv_i8(qr, ctx->cols);
 }
 #endif
 
@@ -609,13 +631,18 @@ uint64_t phase_gpu_absmean_quant_i8_par(
     if (rows < 8u || rows * cols < 65536u) {
         return phase_gpu_absmean_quant_i8_simd(x, q, inv_scales, rows, cols);
     }
-    AbsmeanCtx ctx = { x, q, inv_scales, cols };
+    uint64_t stack_rh[128];
+    uint64_t *rh = (rows <= 128u) ? stack_rh : (uint64_t *)malloc(rows * sizeof(uint64_t));
+    if (!rh) return phase_gpu_absmean_quant_i8_simd(x, q, inv_scales, rows, cols);
+    AbsmeanCtx ctx = { x, q, inv_scales, rh, cols };
     dispatch_apply_f(
         rows,
         dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0),
         &ctx,
         absmean_worker);
-    return fnv_i8(q, rows * cols);
+    uint64_t h = fold_row_hashes(rh, rows);
+    if (rh != stack_rh) free(rh);
+    return h;
 #else
     return phase_gpu_absmean_quant_i8_simd(x, q, inv_scales, rows, cols);
 #endif
