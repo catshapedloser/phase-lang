@@ -291,7 +291,7 @@ int main(void) {
         double dt = (double)(now_ns() - t0) / 1e6;
         assert(acc > 0.0);
         printf("[PASS] lob_mid_spread_bps (1M ops): %.2f ms (%.2f ns/op, mid=%.1f sp=%d bps=%.1f, guards=OK)\n",
-               dt, dt * 1000.0 / 1000000.0, mid, sp, bps);
+               dt, dt * 1000000.0 / 1000000.0, mid, sp, bps);
     }
     return 0;
 }
