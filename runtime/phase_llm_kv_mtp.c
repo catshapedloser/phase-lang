@@ -627,7 +627,10 @@ int phase_mla_decode_absorbed_i8(
     }
     size_t H = cfg->num_heads, D = cfg->head_dim, L = cfg->d_latent, R = cfg->d_rope;
     size_t stride = L + R;
-    size_t need = (size_t)seq_len + 2u * L;
+    /* 1-pass online softmax FlashDecoding + pre-scaled q_abs/q_rope_sc:
+     * eliminates scores[seq_len] buffer traffic, 2 extra kv_q passes,
+     * and per-token inv_sqrt scaling while keeping exact numerical parity. */
+    size_t need = 2u * L + R;
     int own_scratch = 0;
     float *buf = scratch;
     if (!buf || scratch_len < need) {
@@ -635,9 +638,9 @@ int phase_mla_decode_absorbed_i8(
         if (!buf) return -1;
         own_scratch = 1;
     }
-    float *scores = buf;
-    float *q_abs = scores + seq_len;
+    float *q_abs = buf;
     float *o_lat = q_abs + L;
+    float *q_rope_sc = o_lat + L;
     float inv_sqrt = 1.0f / sqrtf((float)(D + R));
 
     for (size_t h = 0; h < H; h++) {
@@ -648,30 +651,33 @@ int phase_mla_decode_absorbed_i8(
 
         memset(q_abs, 0, L * sizeof(float));
         for (size_t d = 0; d < D; d++) {
-            phase_axpy_f32(q_abs, wk_h + d * L, qh_nope[d], L);
+            phase_axpy_f32(q_abs, wk_h + d * L, qh_nope[d] * inv_sqrt, L);
+        }
+        for (size_t r = 0; r < R; r++) {
+            q_rope_sc[r] = qh_rope[r] * inv_sqrt;
         }
 
         float max_s = -FLT_MAX;
-        for (uint32_t t = 0u; t < seq_len; t++) {
-            const int8_t *row = kv_q + (size_t)t * stride;
-            float sc = kv_scale[t];
-            float s = (phase_dot_f32_i8(q_abs, row, L) + phase_dot_f32_i8(qh_rope, row + L, R)) * sc * inv_sqrt;
-            scores[t] = s;
-            if (s > max_s) max_s = s;
-        }
-
         float sum_e = 0.0f;
-        for (uint32_t t = 0u; t < seq_len; t++) {
-            scores[t] = expf(scores[t] - max_s);
-            sum_e += scores[t];
-        }
-        float inv_sum = 1.0f / sum_e;
-
         memset(o_lat, 0, L * sizeof(float));
         for (uint32_t t = 0u; t < seq_len; t++) {
             const int8_t *row = kv_q + (size_t)t * stride;
-            phase_axpy_i8_f32(o_lat, row, (scores[t] * inv_sum) * kv_scale[t], L);
+            float sc = kv_scale[t];
+            float s = (phase_dot_f32_i8(q_abs, row, L) + phase_dot_f32_i8(q_rope_sc, row + L, R)) * sc;
+            if (s > max_s) {
+                float alpha = (t == 0u) ? 0.0f : expf(max_s - s);
+                max_s = s;
+                sum_e = sum_e * alpha + 1.0f;
+                for (size_t l = 0; l < L; l++) o_lat[l] *= alpha;
+                phase_axpy_i8_f32(o_lat, row, sc, L);
+            } else {
+                float w = expf(s - max_s);
+                sum_e += w;
+                phase_axpy_i8_f32(o_lat, row, w * sc, L);
+            }
         }
+        float inv_sum = 1.0f / sum_e;
+        for (size_t l = 0; l < L; l++) o_lat[l] *= inv_sum;
 
         float *oh = out + h * D;
         for (size_t d = 0; d < D; d++) {
