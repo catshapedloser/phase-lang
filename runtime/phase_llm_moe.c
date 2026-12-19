@@ -393,3 +393,40 @@ double phase_moe_jsd_distill(
     }
     return 0.5 * (kl_tm + kl_sm) * t2;
 }
+
+double phase_moe_cosine_distill(
+    const float *teacher_hidden,
+    const float *student_hidden,
+    size_t n,
+    float *out_grad_student
+) {
+    if (!teacher_hidden || !student_hidden || n == 0u) return 0.0;
+    double dot = 0.0, nt2 = 0.0, ns2 = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        double t = (double)teacher_hidden[i];
+        double s = (double)student_hidden[i];
+        dot += t * s;
+        nt2 += t * t;
+        ns2 += s * s;
+    }
+    if (nt2 < 1e-24 || ns2 < 1e-24) {
+        if (out_grad_student) {
+            for (size_t i = 0; i < n; ++i) out_grad_student[i] = 0.0f;
+        }
+        return 0.0;
+    }
+    double inv_nt = 1.0 / sqrt(nt2);
+    double inv_ns = 1.0 / sqrt(ns2);
+    double cos_sim = dot * inv_nt * inv_ns;
+    if (cos_sim > 1.0) cos_sim = 1.0;
+    if (cos_sim < -1.0) cos_sim = -1.0;
+    if (out_grad_student) {
+        double c_ns = cos_sim * inv_ns;
+        for (size_t i = 0; i < n; ++i) {
+            double t_hat = (double)teacher_hidden[i] * inv_nt;
+            double s_hat = (double)student_hidden[i] * inv_ns;
+            out_grad_student[i] = (float)(c_ns * s_hat - inv_ns * t_hat);
+        }
+    }
+    return 1.0 - cos_sim;
+}

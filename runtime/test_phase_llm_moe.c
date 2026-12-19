@@ -193,5 +193,42 @@ int main(void) {
     if (getenv("PHASE_SKIP_BENCH") == NULL) {
         bench_sparse_vs_dense();
     }
+    {
+        /* Cosine hidden-state distillation: scale invariance, zero-norm safety, analytic vs FD grad */
+        const float ht[8] = { 1.2f, -0.5f, 0.8f, 0.3f, -1.1f, 0.6f, 0.9f, -0.4f };
+        float hs[8]       = { 0.4f, -0.9f, 1.3f, -0.2f, -0.7f, 1.1f, 0.2f, 0.5f };
+        float grad[8];
+        double loss = phase_moe_cosine_distill(ht, hs, 8u, grad);
+        assert(loss > 0.0 && loss < 2.0);
+        /* Scale invariance: 7.5 * hs has identical loss */
+        float hs_scaled[8];
+        for (size_t i = 0; i < 8u; ++i) hs_scaled[i] = hs[i] * 7.5f;
+        double loss_s = phase_moe_cosine_distill(ht, hs_scaled, 8u, NULL);
+        assert(fabs(loss - loss_s) < 1e-6);
+        /* Identical -> 0.0, opposite -> 2.0, zero -> 0.0 (no NaN) */
+        assert(fabs(phase_moe_cosine_distill(ht, ht, 8u, NULL)) < 1e-12);
+        float ht_neg[8], zeros[8] = {0};
+        for (size_t i = 0; i < 8u; ++i) ht_neg[i] = -ht[i];
+        assert(fabs(phase_moe_cosine_distill(ht, ht_neg, 8u, NULL) - 2.0) < 1e-12);
+        double zloss = phase_moe_cosine_distill(zeros, hs, 8u, grad);
+        assert(zloss == 0.0 && grad[0] == 0.0f && isfinite(zloss));
+        /* Central finite-difference gradient check */
+        double max_err = 0.0;
+        const float eps = 1e-3f;
+        (void)phase_moe_cosine_distill(ht, hs, 8u, grad);
+        for (size_t i = 0; i < 8u; ++i) {
+            float orig = hs[i];
+            hs[i] = orig + eps;
+            double lp = phase_moe_cosine_distill(ht, hs, 8u, NULL);
+            hs[i] = orig - eps;
+            double lm = phase_moe_cosine_distill(ht, hs, 8u, NULL);
+            hs[i] = orig;
+            double fd = (lp - lm) / (2.0 * (double)eps);
+            double err = fabs((double)grad[i] - fd);
+            if (err > max_err) max_err = err;
+        }
+        assert(max_err < 5e-4);
+        printf("[PASS] cosine_distill: loss=%.6f scale_inv=OK zero_safe=OK max|a-fd|=%.2e\n", loss, max_err);
+    }
     return 0;
 }

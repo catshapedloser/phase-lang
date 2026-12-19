@@ -119,6 +119,18 @@ double phase_moe_jsd_distill(
     float *out_grad_student
 );
 
+
+/* Scale-invariant Cosine-Similarity hidden-state distillation loss:
+ *   L = 1 - dot(t, s) / (||t||_2 * ||s||_2) in [0, 2]
+ * Zero-norm safe (returns 0.0 and zeros grad when either norm < 1e-12).
+ * Optionally writes exact analytic gradient wrt student_hidden. */
+double phase_moe_cosine_distill(
+    const float *teacher_hidden,
+    const float *student_hidden,
+    size_t n,
+    float *out_grad_student
+);
+
 #ifdef __cplusplus
 }
 #endif
