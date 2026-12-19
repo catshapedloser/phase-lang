@@ -133,14 +133,16 @@ phase_moe_balance_stats_t phase_moe_router_stats(const phase_moe_router_t *r) {
 #include <arm_neon.h>
 #endif
 
-void phase_moe_ternary_forward(
+static void phase_moe_ternary_forward_impl(
     const phase_moe_ternary_expert_t *e,
     const float *x,
-    float *out
+    float *out,
+    float weight,
+    int accumulate
 ) {
     uint32_t dout = e->d_out;
     uint32_t din = e->d_in;
-    float sc = e->scale;
+    float sc = e->scale * weight;
     uint32_t o = 0u;
 #if defined(__ARM_NEON) || defined(__aarch64__)
     for (; o + 4u <= dout; o += 4u) {
@@ -182,10 +184,17 @@ void phase_moe_ternary_forward(
             a2 += (float)r2[i] * xv;
             a3 += (float)r3[i] * xv;
         }
-        out[o]      = a0 * sc;
-        out[o + 1u] = a1 * sc;
-        out[o + 2u] = a2 * sc;
-        out[o + 3u] = a3 * sc;
+        if (accumulate) {
+            out[o]      += a0 * sc;
+            out[o + 1u] += a1 * sc;
+            out[o + 2u] += a2 * sc;
+            out[o + 3u] += a3 * sc;
+        } else {
+            out[o]      = a0 * sc;
+            out[o + 1u] = a1 * sc;
+            out[o + 2u] = a2 * sc;
+            out[o + 3u] = a3 * sc;
+        }
     }
 #endif
     for (; o < dout; ++o) {
@@ -217,8 +226,20 @@ void phase_moe_ternary_forward(
         for (; i < din; ++i) {
             acc += (float)row[i] * x[i];
         }
-        out[o] = acc * sc;
+        if (accumulate) {
+            out[o] += acc * sc;
+        } else {
+            out[o] = acc * sc;
+        }
     }
+}
+
+void phase_moe_ternary_forward(
+    const phase_moe_ternary_expert_t *e,
+    const float *x,
+    float *out
+) {
+    phase_moe_ternary_forward_impl(e, x, out, 1.0f, 0);
 }
 
 void phase_moe_ffn_sparse(
@@ -231,14 +252,10 @@ void phase_moe_ffn_sparse(
 ) {
     phase_moe_route_t route;
     phase_moe_router_route(r, x, &route);
-    phase_moe_ternary_forward(shared, x, out);
-    uint32_t dout = shared->d_out;
+    (void)scratch;
+    phase_moe_ternary_forward_impl(shared, x, out, 1.0f, 0);
     for (uint32_t s = 0u; s < r->top_k; ++s) {
-        phase_moe_ternary_forward(&experts[route.idx[s]], x, scratch);
-        float w = route.weight[s];
-        for (uint32_t i = 0u; i < dout; ++i) {
-            out[i] += w * scratch[i];
-        }
+        phase_moe_ternary_forward_impl(&experts[route.idx[s]], x, out, route.weight[s], 1);
     }
 }
 
@@ -250,14 +267,11 @@ void phase_moe_ffn_dense(
     float *out,
     float *scratch
 ) {
-    phase_moe_ternary_forward(shared, x, out);
-    uint32_t dout = shared->d_out;
+    (void)scratch;
+    phase_moe_ternary_forward_impl(shared, x, out, 1.0f, 0);
     float w = 1.0f / (float)num_experts;
     for (uint32_t e = 0u; e < num_experts; ++e) {
-        phase_moe_ternary_forward(&experts[e], x, scratch);
-        for (uint32_t i = 0u; i < dout; ++i) {
-            out[i] += w * scratch[i];
-        }
+        phase_moe_ternary_forward_impl(&experts[e], x, out, w, 1);
     }
 }
 
