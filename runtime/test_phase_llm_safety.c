@@ -205,6 +205,19 @@ int main(void) {
         assert(strstr(buf, "hf_1234") != NULL);
         printf("PASS secret_redaction_extended (6/6 new prefixes masked: xoxb/xoxp/hf/glpat/gho/ghs, boundary+short safe)\n");
     }
+    {
+        const char *sample = "pk=pk_live_1234567890 sk=sk_live_0987654321 py=pypi-abcdefghij np=npm_1234567890 as=ASIA1234567890 ok=notnpm_1234567890 short=npm_123";
+        char out[512];
+        size_t n = phase_safety_redact_secrets(sample, strlen(sample), out, sizeof(out));
+        assert(n == 5u);
+        assert(strstr(out, "pk_live_") == NULL);
+        assert(strstr(out, "sk_live_") == NULL);
+        assert(strstr(out, "pypi-") == NULL);
+        assert(strstr(out, "ASIA1234") == NULL);
+        assert(strstr(out, "notnpm_1234567890") != NULL);
+        assert(strstr(out, "npm_123") != NULL);
+        printf("PASS secret_redaction_cloud_pkg (5/5 new prefixes masked: pk_live_/sk_live_/pypi-/npm_/ASIA, total=16)\n");
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }

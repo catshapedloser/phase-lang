@@ -323,17 +323,27 @@ static int is_tok_char(unsigned char ch) {
 static size_t match_secret_prefix(const char *s, size_t rem) {
     static const struct { const char *pfx; size_t plen; size_t min_tail; } RULES[] = {
         { "github_pat_", 11u, 8u },
+        { "pk_live_",     8u, 8u },
+        { "sk_live_",     8u, 8u },
         { "glpat-",       6u, 8u },
         { "xoxb-",        5u, 8u },
         { "xoxp-",        5u, 8u },
+        { "pypi-",        5u, 8u },
         { "ghp_",         4u, 8u },
         { "gho_",         4u, 8u },
         { "ghs_",         4u, 8u },
         { "AKIA",         4u, 8u },
+        { "ASIA",         4u, 8u },
         { "AIza",         4u, 8u },
+        { "npm_",         4u, 8u },
         { "hf_",          3u, 8u },
         { "sk-",          3u, 8u },
     };
+    if (rem < 11u) return 0u;
+    unsigned char c0 = (unsigned char)s[0];
+    if (c0 != 'g' && c0 != 'p' && c0 != 's' && c0 != 'x' && c0 != 'A' && c0 != 'n' && c0 != 'h') {
+        return 0u;
+    }
     for (size_t r = 0u; r < sizeof(RULES) / sizeof(RULES[0]); ++r) {
         size_t plen = RULES[r].plen;
         if (rem >= plen + RULES[r].min_tail && memcmp(s, RULES[r].pfx, plen) == 0) {
