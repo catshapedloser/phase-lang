@@ -281,3 +281,48 @@ uint64_t phase_lob_match_ioc(
     if (out_notional) *out_notional = notional;
     return filled;
 }
+
+static inline uint32_t phase_be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) |
+           ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8)  |
+           ((uint32_t)p[3]);
+}
+
+bool phase_itch5_dispatch(phase_lob_t *lob, const uint8_t *msg, size_t len, uint64_t *out_notional) {
+    if (out_notional) *out_notional = 0u;
+    if (!lob || !msg || len < 1u) return false;
+    uint8_t type = msg[0];
+    if (type == 'A') {
+        /* Add Order (36 B): [0]='A', [19]='B'|'S', [20..23]=shares BE, [32..35]=tick BE */
+        if (len < 36u) return false;
+        uint8_t side = msg[19];
+        if (side != 'B' && side != 'S') return false;
+        uint32_t shares = phase_be32(msg + 20);
+        uint32_t tick = phase_be32(msg + 32);
+        if (shares == 0u || tick >= PHASE_LOB_TICKS) return false;
+        return phase_lob_add(lob, side == 'B', tick, (uint64_t)shares);
+    }
+    if (type == 'X') {
+        /* Cancel Order (23 B stateless L2 layout): [0]='X', [11]='B'|'S', [12..15]=shares BE, [19..22]=tick BE */
+        if (len < 23u) return false;
+        uint8_t side = msg[11];
+        if (side != 'B' && side != 'S') return false;
+        uint32_t shares = phase_be32(msg + 12);
+        uint32_t tick = phase_be32(msg + 19);
+        if (shares == 0u || tick >= PHASE_LOB_TICKS) return false;
+        return phase_lob_cancel(lob, side == 'B', tick, (uint64_t)shares);
+    }
+    if (type == 'E') {
+        /* Aggressive Execute / IOC (31 B stateless L2 layout): [0]='E', [11]='B'|'S', [12..15]=shares BE, [27..30]=limit_tick BE */
+        if (len < 31u) return false;
+        uint8_t side = msg[11];
+        if (side != 'B' && side != 'S') return false;
+        uint32_t shares = phase_be32(msg + 12);
+        uint32_t limit_tick = phase_be32(msg + 27);
+        if (shares == 0u || limit_tick >= PHASE_LOB_TICKS) return false;
+        uint64_t filled = phase_lob_match_ioc(lob, side == 'B', limit_tick, (uint64_t)shares, out_notional);
+        return filled > 0u;
+    }
+    return false;
+}

@@ -73,6 +73,18 @@ uint64_t phase_lob_match_ioc(
     uint64_t *out_notional
 );
 
+
+/* Zero-alloc Nasdaq ITCH 5.0 binary decoder -> direct L2 orderbook dispatch.
+ * Supports:
+ *   'A' (36 B): Add Order (side @ 19, shares @ 20..23 BE, price_tick @ 32..35 BE)
+ *   'X' (23 B): Order Cancel (side @ 19, shares @ 11..14 BE? No: pass explicit tick/side for stateless L2)
+ *   'E' (31 B): Aggressive IOC Fill / Executed ('B'/'S' side @ 19, shares @ 19..22 BE, tick @ 27..30 BE)
+ * Note: For stateless L2 without an OrderID hash table, 'A' adds liquidity,
+ *       'X' cancels at encoded tick, and 'E' triggers aggressive IOC matching.
+ * Returns false on NULL, truncated buffer, zero qty, or out-of-range tick/type.
+ */
+bool phase_itch5_dispatch(phase_lob_t *lob, const uint8_t *msg, size_t len, uint64_t *out_notional);
+
 #ifdef __cplusplus
 }
 #endif

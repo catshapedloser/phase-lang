@@ -1,3 +1,4 @@
+#include <string.h>
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE 1
 #endif
@@ -151,6 +152,84 @@ int main(void) {
         printf("[PASS] lob_match_ioc: mp=%.2f imb=%+.2f buy_fill=%llu(not=%llu) sell_fill=%llu(not=%llu)\n",
                mp, imb, (unsigned long long)f, (unsigned long long)notional,
                (unsigned long long)sf, (unsigned long long)snot);
+    }
+    {
+        /* Zero-alloc ITCH 5.0 binary decoder + 1M-op IOC & ITCH throughput benchmarks */
+        phase_lob_t book;
+        phase_lob_init(&book);
+        uint8_t msg_a[36];
+        memset(msg_a, 0, sizeof(msg_a));
+        msg_a[0] = 'A'; msg_a[19] = 'S';
+        msg_a[23] = 100u; /* shares = 100 */
+        msg_a[35] = 105u; /* tick = 105 */
+        assert(phase_itch5_dispatch(&book, msg_a, sizeof(msg_a), NULL));
+        assert(book.best_ask == 105 && book.ask_qty[105] == 100u);
+        /* Truncated & invalid message guards */
+        assert(!phase_itch5_dispatch(&book, msg_a, 20u, NULL));
+        uint8_t msg_bad[36];
+        memcpy(msg_bad, msg_a, sizeof(msg_bad));
+        msg_bad[0] = 'Z';
+        assert(!phase_itch5_dispatch(&book, msg_bad, sizeof(msg_bad), NULL));
+        /* Cancel 40@105 via 'X' */
+        uint8_t msg_x[23];
+        memset(msg_x, 0, sizeof(msg_x));
+        msg_x[0] = 'X'; msg_x[11] = 'S';
+        msg_x[15] = 40u; msg_x[22] = 105u;
+        assert(phase_itch5_dispatch(&book, msg_x, sizeof(msg_x), NULL));
+        assert(book.ask_qty[105] == 60u);
+        /* Execute Buy 50 IOC up to 105 via 'E' */
+        uint8_t msg_e[31];
+        memset(msg_e, 0, sizeof(msg_e));
+        msg_e[0] = 'E'; msg_e[11] = 'B';
+        msg_e[15] = 50u; msg_e[30] = 105u;
+        uint64_t enot = 0u;
+        assert(phase_itch5_dispatch(&book, msg_e, sizeof(msg_e), &enot));
+        assert(enot == 5250u && book.ask_qty[105] == 10u);
+
+        /* 1M-op ITCH 5.0 add+cancel round-trip + 1M-op IOC match benchmarks */
+        const size_t N_OPS = 1000000u;
+        phase_lob_init(&book);
+        struct timespec it0, it1;
+        clock_gettime(CLOCK_MONOTONIC, &it0);
+        uint64_t ichk = 0u;
+        for (size_t i = 0; i < N_OPS; ++i) {
+            uint32_t tk = 100u + (uint32_t)(i & 1023u);
+            msg_a[0] = 'A'; msg_a[19] = 'S';
+            msg_a[20] = 0; msg_a[21] = 0; msg_a[22] = 0; msg_a[23] = 10u;
+            msg_a[32] = (uint8_t)(tk >> 24); msg_a[33] = (uint8_t)(tk >> 16);
+            msg_a[34] = (uint8_t)(tk >> 8);  msg_a[35] = (uint8_t)(tk);
+            (void)phase_itch5_dispatch(&book, msg_a, sizeof(msg_a), NULL);
+            msg_e[0] = 'E'; msg_e[11] = 'B';
+            msg_e[12] = 0; msg_e[13] = 0; msg_e[14] = 0; msg_e[15] = 10u;
+            msg_e[27] = (uint8_t)(tk >> 24); msg_e[28] = (uint8_t)(tk >> 16);
+            msg_e[29] = (uint8_t)(tk >> 8);  msg_e[30] = (uint8_t)(tk);
+            uint64_t n = 0u;
+            (void)phase_itch5_dispatch(&book, msg_e, sizeof(msg_e), &n);
+            ichk += n;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &it1);
+        double ims = (double)(it1.tv_sec - it0.tv_sec) * 1e3 + (double)(it1.tv_nsec - it0.tv_nsec) * 1e-6;
+        uint64_t expected_chk = 0u;
+        for (size_t i = 0; i < N_OPS; ++i) expected_chk += 10u * (100u + (uint64_t)(i & 1023u));
+        assert(ichk == expected_chk);
+
+        /* Pure 1M-op phase_lob_match_ioc() benchmark (pre-seeded single level) */
+        phase_lob_init(&book);
+        assert(phase_lob_add(&book, false, 200u, (uint64_t)N_OPS));
+        struct timespec mt0, mt1;
+        clock_gettime(CLOCK_MONOTONIC, &mt0);
+        uint64_t mchk = 0u;
+        for (size_t i = 0; i < N_OPS; ++i) {
+            uint64_t n = 0u;
+            mchk += phase_lob_match_ioc(&book, true, 200u, 1u, &n);
+        }
+        clock_gettime(CLOCK_MONOTONIC, &mt1);
+        double mms = (double)(mt1.tv_sec - mt0.tv_sec) * 1e3 + (double)(mt1.tv_nsec - mt0.tv_nsec) * 1e-6;
+        assert(mchk == (uint64_t)N_OPS && book.best_ask == -1);
+        printf("[PASS] itch5_dispatch (1M A+E rt): %.2f ms (%.2f ns/rt, %.1f M_msgs/s, guards=OK, chk=OK)\n",
+               ims, (ims * 1e6) / (double)N_OPS, (2.0 * (double)N_OPS / (ims * 1e-3)) / 1e6);
+        printf("[PASS] lob_match_ioc_bench (1M ops): %.2f ms (%.2f ns/op, %.1f M_fills/s, book_empty=OK)\n",
+               mms, (mms * 1e6) / (double)N_OPS, ((double)N_OPS / (mms * 1e-3)) / 1e6);
     }
     return 0;
 }
