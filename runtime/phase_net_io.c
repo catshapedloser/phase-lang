@@ -944,3 +944,16 @@ PhaseNetStatus phase_h2_parse_continuation_payload(
     out_view->header_fragment_len = payload_len;
     return PHASE_NET_OK;
 }
+
+PhaseNetStatus phase_h2_validate_connection_preface(const uint8_t *buf, size_t buf_len) {
+    static const uint8_t k_preface[PHASE_H2_PREFACE_LEN] = {
+        'P','R','I',' ','*',' ','H','T','T','P','/','2','.','0','\r','\n','\r','\n','S','M','\r','\n','\r','\n'
+    };
+    if (!buf) return PHASE_NET_ERR_ARGS;
+    if (buf_len < PHASE_H2_PREFACE_LEN) return PHASE_NET_ERR_BOUNDS;
+    uint8_t diff = 0u;
+    for (size_t i = 0u; i < PHASE_H2_PREFACE_LEN; ++i) {
+        diff |= (uint8_t)(buf[i] ^ k_preface[i]);
+    }
+    return (diff == 0u) ? PHASE_NET_OK : PHASE_NET_ERR_PROTO;
+}

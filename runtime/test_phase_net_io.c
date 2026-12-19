@@ -204,6 +204,20 @@ static int send_all_nb(PhaseReactor *r, int fd, const uint8_t *buf, size_t len) 
             return -1;
         }
     }
+    {
+        /* RFC 9113 s3.4 constant-time 24-byte connection preface validator + guards */
+        const uint8_t good[29] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\nDATA";
+        uint8_t bad[24];
+        memcpy(bad, good, 24u);
+        bad[23] ^= 0x01u;
+        assert(phase_h2_validate_connection_preface(good, 24u) == PHASE_NET_OK);
+        assert(phase_h2_validate_connection_preface(good, 28u) == PHASE_NET_OK);
+        assert(phase_h2_validate_connection_preface(good, 23u) == PHASE_NET_ERR_BOUNDS);
+        assert(phase_h2_validate_connection_preface(good, 0u) == PHASE_NET_ERR_BOUNDS);
+        assert(phase_h2_validate_connection_preface(bad, 24u) == PHASE_NET_ERR_PROTO);
+        assert(phase_h2_validate_connection_preface(NULL, 24u) == PHASE_NET_ERR_ARGS);
+        printf("[PASS] h2_connection_preface (RFC 9113 s3.4): valid/trailing/short/bad/NULL=6/6 OK\n");
+    }
     return 0;
 }
 

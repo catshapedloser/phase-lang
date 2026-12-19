@@ -349,6 +349,12 @@ PhaseNetStatus phase_h2_parse_continuation_payload(
     PhaseH2ContinuationView *out_view
 );
 
+
+/* RFC 9113 s3.4 HTTP/2 client connection preface ("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", 24 bytes). */
+#define PHASE_H2_PREFACE_LEN 24u
+
+PhaseNetStatus phase_h2_validate_connection_preface(const uint8_t *buf, size_t buf_len);
+
 #ifdef __cplusplus
 }
 #endif
