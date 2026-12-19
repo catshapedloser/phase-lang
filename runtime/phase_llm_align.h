@@ -101,6 +101,25 @@ phase_align_pref_out_t phase_align_ipo_loss(
     double beta
 );
 
+
+/*
+ * Kahneman-Tversky Optimization (KTO) unpaired binary preference loss + gradient.
+ * Works directly on standalone `phasec check` / `phasec verify` pass (desirable=1)
+ * or fail (desirable=0) outputs with zero matched-pair requirement:
+ *   r = logp - ref_logp
+ *   z = is_desirable ? beta * (r - z_ref) : beta * (z_ref - r)
+ *   loss = lambda * (1 - sigmoid(z))
+ *   grad_logp = (is_desirable ? -lambda * beta : +lambda * beta) * sig * (1 - sig)
+ */
+phase_align_pref_out_t phase_align_kto_loss(
+    double logp,
+    double ref_logp,
+    double z_ref,
+    double beta,
+    double lambda,
+    bool is_desirable
+);
+
 #ifdef __cplusplus
 }
 #endif

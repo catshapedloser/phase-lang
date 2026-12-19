@@ -145,6 +145,41 @@ int main(void) {
         assert(isfinite(sink));
         printf("[PASS] ipo_bench (1M ops): ipo=%.2f ns/op (zero-exp quadratic)\n", ins);
     }
+    {
+        double lp = -1.4, rp = -1.8, zref = 0.1, beta = 0.5, lam = 1.0, eps = 1e-6;
+        /* Desirable (phasec PASS) */
+        phase_align_pref_out_t od = phase_align_kto_loss(lp, rp, zref, beta, lam, true);
+        double fd_d = (phase_align_kto_loss(lp + eps, rp, zref, beta, lam, true).loss -
+                       phase_align_kto_loss(lp - eps, rp, zref, beta, lam, true).loss) / (2.0 * eps);
+        double err_d = fabs(od.grad_logp_w - fd_d);
+        assert(od.win && err_d < 1e-9);
+        /* Undesirable (phasec FAIL) */
+        double lp_u = -2.1, rp_u = -1.5;
+        phase_align_pref_out_t ou = phase_align_kto_loss(lp_u, rp_u, zref, beta, lam, false);
+        double fd_u = (phase_align_kto_loss(lp_u + eps, rp_u, zref, beta, lam, false).loss -
+                       phase_align_kto_loss(lp_u - eps, rp_u, zref, beta, lam, false).loss) / (2.0 * eps);
+        double err_u = fabs(ou.grad_logp_l - fd_u);
+        assert(ou.win && err_u < 1e-9);
+        /* Extreme margins remain finite */
+        phase_align_pref_out_t ox = phase_align_kto_loss(1e4, 0.0, 0.0, 1.0, 1.0, true);
+        phase_align_pref_out_t on = phase_align_kto_loss(-1e4, 0.0, 0.0, 1.0, 1.0, false);
+        assert(isfinite(ox.loss) && isfinite(ox.grad_logp_w) && isfinite(on.loss) && isfinite(on.grad_logp_l));
+        double max_err = (err_d > err_u) ? err_d : err_u;
+        printf("[PASS] kto_loss_grad: d_loss=%.6f u_loss=%.6f max|a-fd|=%.2e (unpaired, extreme_finite=OK)\n",
+               od.loss, ou.loss, max_err);
+        /* 1M-op timing */
+        volatile double sink = 0.0;
+        struct timespec kt0, kt1;
+        clock_gettime(CLOCK_MONOTONIC, &kt0);
+        for (int k = 0; k < 1000000; ++k) {
+            phase_align_pref_out_t r = phase_align_kto_loss(lp + 1e-7 * (double)(k & 7), rp, zref, beta, lam, (k & 1) == 0);
+            sink += r.loss;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &kt1);
+        double kns = ((double)(kt1.tv_sec - kt0.tv_sec) * 1e9 + (double)(kt1.tv_nsec - kt0.tv_nsec)) / 1e6;
+        assert(isfinite(sink));
+        printf("[PASS] kto_bench (1M ops): kto=%.2f ns/op (unpaired binary)\n", kns);
+    }
     printf("ALL_ALIGN_TESTS=PASS\n");
     return 0;
 }

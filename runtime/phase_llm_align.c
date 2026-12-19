@@ -150,3 +150,36 @@ phase_align_pref_out_t phase_align_ipo_loss(
     out.win = (delta > 0.0);
     return out;
 }
+
+phase_align_pref_out_t phase_align_kto_loss(
+    double logp,
+    double ref_logp,
+    double z_ref,
+    double beta,
+    double lambda,
+    bool is_desirable
+) {
+    phase_align_pref_out_t out;
+    out.loss = 0.0;
+    out.margin = 0.0;
+    out.grad_logp_w = 0.0;
+    out.grad_logp_l = 0.0;
+    out.win = false;
+    if (!(beta > 0.0) || !(lambda >= 0.0)) return out;
+    double r = logp - ref_logp;
+    double z = is_desirable ? (beta * (r - z_ref)) : (beta * (z_ref - r));
+    double sig_n = sigmoid_neg(z);   /* 1 - sigmoid(z), overflow-safe */
+    double sig = 1.0 - sig_n;        /* sigmoid(z) */
+    double grad = lambda * beta * sig * sig_n;
+    out.margin = z;
+    out.loss = lambda * sig_n;
+    if (is_desirable) {
+        out.grad_logp_w = -grad;
+        out.grad_logp_l = 0.0;
+    } else {
+        out.grad_logp_w = 0.0;
+        out.grad_logp_l = grad;
+    }
+    out.win = (z > 0.0);
+    return out;
+}
