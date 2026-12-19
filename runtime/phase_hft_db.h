@@ -56,6 +56,23 @@ size_t phase_hft_spsc_pop_batch(phase_hft_spsc_t *q, uint64_t *out, size_t max_n
 double phase_col_filter_sum_scalar(const float *price, const float *qty, size_t n, float thresh);
 double phase_col_filter_sum_simd(const float *price, const float *qty, size_t n, float thresh);
 
+
+/* Top-of-book HFT microstructure signals: microprice and imbalance in [-1, +1]. */
+bool phase_lob_microprice_imbalance(
+    const phase_lob_t *lob,
+    double *out_microprice,
+    double *out_imbalance
+);
+
+/* Immediate-Or-Cancel (IOC) aggressive matcher sweeping occupied levels via O(1) best_bid/best_ask. */
+uint64_t phase_lob_match_ioc(
+    phase_lob_t *lob,
+    bool is_buy,
+    uint32_t limit_tick,
+    uint64_t qty,
+    uint64_t *out_notional
+);
+
 #ifdef __cplusplus
 }
 #endif

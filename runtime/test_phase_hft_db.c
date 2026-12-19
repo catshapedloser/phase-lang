@@ -127,5 +127,30 @@ int main(void) {
         printf("[PASS] hft_spsc_batch (64-msg): %llu msgs in %.2f ms (%.3f ns/msg, %.1f M/s, wrap=OK, exact_chk=OK)\n",
                (unsigned long long)msgs, bms, (bms * 1e6) / (double)msgs, ((double)msgs / (bms * 1e-3)) / 1e6);
     }
+    {
+        /* Microprice + Imbalance + IOC aggressive matcher across multi-level book */
+        phase_lob_t book;
+        phase_lob_init(&book);
+        assert(phase_lob_add(&book, true,  100u, 300u));
+        assert(phase_lob_add(&book, true,   99u, 200u));
+        assert(phase_lob_add(&book, false, 102u, 100u));
+        assert(phase_lob_add(&book, false, 103u, 150u));
+        double mp = 0.0, imb = 0.0;
+        assert(phase_lob_microprice_imbalance(&book, &mp, &imb));
+        /* microprice = (100*100 + 102*300)/400 = 101.5, imbalance = (300-100)/400 = +0.5 */
+        assert(fabs(mp - 101.5) < 1e-12 && fabs(imb - 0.5) < 1e-12);
+        uint64_t notional = 0u;
+        /* Buy 180 IOC up to 103 -> fills 100@102 + 80@103 = 18440, leaves 70@103 */
+        uint64_t f = phase_lob_match_ioc(&book, true, 103u, 180u, &notional);
+        assert(f == 180u && notional == 18440u);
+        assert(book.best_ask == 103 && book.ask_qty[103] == 70u && book.ask_qty[102] == 0u);
+        /* Sell 350 IOC down to 100 -> fills only 300@100 = 30000, leaves 200@99 */
+        uint64_t snot = 0u;
+        uint64_t sf = phase_lob_match_ioc(&book, false, 100u, 350u, &snot);
+        assert(sf == 300u && snot == 30000u && book.best_bid == 99 && book.bid_qty[99] == 200u);
+        printf("[PASS] lob_match_ioc: mp=%.2f imb=%+.2f buy_fill=%llu(not=%llu) sell_fill=%llu(not=%llu)\n",
+               mp, imb, (unsigned long long)f, (unsigned long long)notional,
+               (unsigned long long)sf, (unsigned long long)snot);
+    }
     return 0;
 }

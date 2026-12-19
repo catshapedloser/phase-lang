@@ -221,3 +221,63 @@ double phase_col_filter_sum_simd(const float *price, const float *qty, size_t n,
     }
     return acc;
 }
+
+bool phase_lob_microprice_imbalance(
+    const phase_lob_t *lob,
+    double *out_microprice,
+    double *out_imbalance
+) {
+    if (!lob || lob->best_bid < 0 || lob->best_ask < 0) return false;
+    uint64_t bq = lob->bid_qty[lob->best_bid];
+    uint64_t aq = lob->ask_qty[lob->best_ask];
+    uint64_t total = bq + aq;
+    if (total == 0u) return false;
+    double dt = (double)total;
+    if (out_microprice) {
+        *out_microprice = ((double)lob->best_bid * (double)aq +
+                           (double)lob->best_ask * (double)bq) / dt;
+    }
+    if (out_imbalance) {
+        *out_imbalance = ((double)bq - (double)aq) / dt;
+    }
+    return true;
+}
+
+uint64_t phase_lob_match_ioc(
+    phase_lob_t *lob,
+    bool is_buy,
+    uint32_t limit_tick,
+    uint64_t qty,
+    uint64_t *out_notional
+) {
+    uint64_t filled = 0u;
+    uint64_t notional = 0u;
+    if (!lob || qty == 0u) {
+        if (out_notional) *out_notional = 0u;
+        return 0u;
+    }
+    uint64_t rem = qty;
+    if (is_buy) {
+        while (rem > 0u && lob->best_ask >= 0 && (uint32_t)lob->best_ask <= limit_tick) {
+            uint32_t tk = (uint32_t)lob->best_ask;
+            uint64_t avail = lob->ask_qty[tk];
+            uint64_t take = (rem < avail) ? rem : avail;
+            phase_lob_cancel(lob, false, tk, take);
+            filled += take;
+            notional += take * (uint64_t)tk;
+            rem -= take;
+        }
+    } else {
+        while (rem > 0u && lob->best_bid >= 0 && (uint32_t)lob->best_bid >= limit_tick) {
+            uint32_t tk = (uint32_t)lob->best_bid;
+            uint64_t avail = lob->bid_qty[tk];
+            uint64_t take = (rem < avail) ? rem : avail;
+            phase_lob_cancel(lob, true, tk, take);
+            filled += take;
+            notional += take * (uint64_t)tk;
+            rem -= take;
+        }
+    }
+    if (out_notional) *out_notional = notional;
+    return filled;
+}
