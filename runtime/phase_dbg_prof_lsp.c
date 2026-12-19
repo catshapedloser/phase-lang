@@ -433,3 +433,44 @@ int phase_dap_lookup_source(
     *out_col = dap->lines[best_idx].column;
     return 0;
 }
+
+int phase_dap_format_stack_trace(
+    const PhaseDapState *dap,
+    const uint64_t *pc_offsets,
+    size_t num_frames,
+    const char *source_name,
+    char *out_buf,
+    size_t out_cap
+) {
+    if (!dap || (!pc_offsets && num_frames > 0u) || !out_buf || out_cap == 0u) {
+        return -1;
+    }
+    const char *src = (source_name && source_name[0] != '\0') ? source_name : "unknown.ph";
+    int n = snprintf(out_buf, out_cap, "{\"stackFrames\":[");
+    if (n < 0 || (size_t)n >= out_cap) return -1;
+    size_t off = (size_t)n;
+    for (size_t i = 0u; i < num_frames; i++) {
+        uint64_t fh = 0ULL;
+        uint32_t line = 0u, col = 0u;
+        int ok = phase_dap_lookup_source(dap, pc_offsets[i], &fh, &line, &col);
+        if (ok != 0) { fh = 0ULL; line = 0u; col = 0u; }
+        n = snprintf(
+            out_buf + off,
+            out_cap - off,
+            "%s{\"id\":%zu,\"pc\":%llu,\"fileHash\":%llu,\"source\":\"%s\",\"line\":%u,\"column\":%u}",
+            (i == 0u) ? "" : ",",
+            i + 1u,
+            (unsigned long long)pc_offsets[i],
+            (unsigned long long)fh,
+            src,
+            line,
+            col
+        );
+        if (n < 0 || (size_t)n >= out_cap - off) return -1;
+        off += (size_t)n;
+    }
+    n = snprintf(out_buf + off, out_cap - off, "],\"totalFrames\":%zu}", num_frames);
+    if (n < 0 || (size_t)n >= out_cap - off) return -1;
+    off += (size_t)n;
+    return (int)off;
+}

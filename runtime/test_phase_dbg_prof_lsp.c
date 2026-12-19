@@ -191,6 +191,24 @@ int main(void) {
         assert(phase_dap_lookup_source(&rev, 0x1020u, &out_fh, &ln, &col) == 0 && out_fh == fh && ln == 14u && col == 8u);
         printf("PASS dap_reverse_symbolize (4/4: empty/before/exact/interior_snap)\n");
     }
+    {
+        PhaseDapState sdap;
+        phase_dap_init(&sdap);
+        assert(phase_dap_add_line_map(&sdap, 0xCAFEu, 12u, 3u, 0x100u) == 0);
+        assert(phase_dap_add_line_map(&sdap, 0xCAFEu, 28u, 7u, 0x140u) == 0);
+        uint64_t pcs[3] = { 0x148u, 0x100u, 0x050u }; /* interior snap, exact, before-map */
+        char jbuf[512];
+        int jn = phase_dap_format_stack_trace(&sdap, pcs, 3u, "main.ph", jbuf, sizeof(jbuf));
+        assert(jn > 0);
+        assert(strstr(jbuf, "\"line\":28,\"column\":7") != NULL);
+        assert(strstr(jbuf, "\"line\":12,\"column\":3") != NULL);
+        assert(strstr(jbuf, "\"line\":0,\"column\":0") != NULL);
+        assert(strstr(jbuf, "\"totalFrames\":3") != NULL);
+        /* Truncation guard */
+        char tiny[32];
+        assert(phase_dap_format_stack_trace(&sdap, pcs, 3u, "main.ph", tiny, sizeof(tiny)) == -1);
+        printf("PASS dap_stack_trace_json (3 frames symbolized, trunc_guard=OK, json=%d B)\n", jn);
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }

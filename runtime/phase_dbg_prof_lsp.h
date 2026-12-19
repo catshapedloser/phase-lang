@@ -184,6 +184,18 @@ int  phase_dap_clear_breakpoint(PhaseDapState *dap, uint32_t bp_id);
 int  phase_dap_should_stop(const PhaseDapState *dap, uint64_t pc_offset, uint32_t *out_bp_id, uint32_t *out_line);
 int  phase_dap_format_stopped_event(uint32_t thread_id, uint32_t bp_id, uint32_t line, char *out_buf, size_t out_cap);
 
+
+/* Formats a zero-alloc DAP stackTrace JSON body by reverse-symbolizing pc_offsets[]
+ * through the DWARF-lite line table. Returns bytes written, or -1 on truncation/args. */
+int  phase_dap_format_stack_trace(
+    const PhaseDapState *dap,
+    const uint64_t *pc_offsets,
+    size_t num_frames,
+    const char *source_name,
+    char *out_buf,
+    size_t out_cap
+);
+
 #ifdef __cplusplus
 }
 #endif
