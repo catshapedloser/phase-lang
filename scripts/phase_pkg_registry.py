@@ -23,6 +23,15 @@ def parse_semver(ver: str):
 
 def _matches_single(v: tuple, r: str) -> bool:
     r = r.strip()
+    if r == "*":
+        return True
+    if r.endswith(".*"):
+        parts = r[:-2].split(".")
+        if len(parts) == 1 and parts[0].isdigit():
+            return v[0] == int(parts[0])
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            return v[0] == int(parts[0]) and v[1] == int(parts[1])
+        raise ValueError(f"invalid_wildcard:{r}")
     if r.startswith(">="):
         return v >= parse_semver(r[2:])
     if r.startswith("<="):
@@ -107,7 +116,7 @@ def resolve_deps(registry: dict, root_deps: dict):
             return
         cands = [
             meta for meta in registry[pkg]
-            if matches_constraint(meta["version"], req)
+            if matches_constraint(meta["version"], req) and not meta.get("yanked", False)
         ]
         if not cands:
             raise RuntimeError(f"unsatisfiable:{pkg}:{req}")
@@ -229,6 +238,27 @@ def run_selftest():
             results["missing_package_rejected"] = False
         except KeyError as e:
             results["missing_package_rejected"] = "missing_package" in str(e)
+
+        # 10. Wildcard constraints (*, 1.*, 1.2.*)
+        results["wildcard_constraints"] = (
+            matches_constraint("1.2.3", "*")
+            and matches_constraint("1.2.3", "1.*")
+            and not matches_constraint("2.0.0", "1.*")
+            and matches_constraint("1.2.9", "1.2.*")
+            and not matches_constraint("1.3.0", "1.2.*")
+        )
+
+        # 11. Yanked version supply-chain guard skips yanked release
+        reg_yank = json.loads(json.dumps(reg))
+        for meta in reg_yank["phase-math"]:
+            if meta["version"] == "1.2.3":
+                meta["yanked"] = True
+        try:
+            lock_y = resolve_deps(reg_yank, {"phase-math": "^1.0.0"})
+            picked_y = next(x for x in lock_y["packages"] if x["name"] == "phase-math")
+            results["yanked_version_skipped"] = (picked_y["version"] != "1.2.3")
+        except RuntimeError as e:
+            results["yanked_version_skipped"] = ("unsatisfiable" in str(e))
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     passed = sum(1 for v in results.values() if v)
