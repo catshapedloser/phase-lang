@@ -52,8 +52,22 @@ def main() -> int:
     )
     spec_bytes = len(spec_out.encode("utf-8")) if spec_rc == 0 else 0
 
-    tools = ["clang", "clang++", "rustc", "swiftc", "go", "dotnet", "zig", "dart", "python3"]
+    tools = ["clang", "clang++", "rustc", "cargo", "swiftc", "go", "dotnet", "node", "bun", "zig", "dart", "python3", "gh"]
     toolchains = {t: (shutil.which(t) is not None) for t in tools}
+    colab_path = Path.home() / ".local" / "bin" / "colab"
+    toolchains["colab"] = (shutil.which("colab") is not None) or colab_path.exists()
+
+    smoke_file = repo_root / "examples" / "agent_opt" / "01_gamedev_rollback_physics.ph"
+    smoke_ok = False
+    smoke_ms = 0.0
+    if which_phasec and smoke_file.exists():
+        s_rc, s_out, smoke_ms = run_cmd([which_phasec, "check", "--format", "json", str(smoke_file)])
+        if s_rc == 0:
+            try:
+                sd = json.loads(s_out)
+                smoke_ok = (sd.get("schema_version") == 1 and sd.get("ok") is True and sd.get("diagnostics") == [])
+            except Exception:
+                smoke_ok = False
 
     git_rc, git_head, _ = run_cmd(["git", "rev-parse", "--short", "HEAD"], cwd=repo_root)
     _, git_status, _ = run_cmd(["git", "status", "--short"], cwd=repo_root)
@@ -74,7 +88,7 @@ def main() -> int:
         })
 
     report = {
-        "ok": len(issues) == 0 and ver_rc == 0,
+        "ok": len(issues) == 0 and ver_rc == 0 and (smoke_ok or not smoke_file.exists()),
         "repo_root": str(repo_root),
         "git_head": git_head if git_rc == 0 else None,
         "dirty_file_count": len(dirty_files),
@@ -88,6 +102,8 @@ def main() -> int:
             "agent_spec_ok": spec_rc == 0,
             "agent_spec_bytes": spec_bytes,
             "agent_spec_ms": round(spec_ms, 2),
+            "smoke_check_ok": smoke_ok,
+            "smoke_check_ms": round(smoke_ms, 2),
         },
         "toolchains": toolchains,
         "issues": issues,
@@ -99,7 +115,7 @@ def main() -> int:
         status = "OK" if report["ok"] else "ISSUES_FOUND"
         print(f"phase_doctor: {status} (HEAD={report['git_head']}, dirty={report['dirty_file_count']})")
         print(f"  phasec  : {report['phasec']['resolved']} (fresh={symlink_ok}, {report['phasec']['version']})")
-        print(f"  ax-spec : ok={report['phasec']['agent_spec_ok']} ({spec_bytes} B, {report['phasec']['agent_spec_ms']} ms)")
+        print(f"  ax-spec : ok={report['phasec']['agent_spec_ok']} ({spec_bytes} B, {report['phasec']['agent_spec_ms']} ms) | smoke={smoke_ok} ({report['phasec']['smoke_check_ms']} ms)")
         avail = [k for k, v in toolchains.items() if v]
         miss = [k for k, v in toolchains.items() if not v]
         print(f"  tools   : present={','.join(avail)} | missing={','.join(miss)}")
