@@ -1,0 +1,181 @@
+#define _POSIX_C_SOURCE 200809L
+#include "phase_dbg_prof_lsp.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static double now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1e9 + (double)ts.tv_nsec;
+}
+
+static int cmp_double(const void *a, const void *b) {
+    double da = *(const double *)a;
+    double db = *(const double *)b;
+    return (da > db) - (da < db);
+}
+
+static void test_profiler_and_flamegraph(void) {
+    PhaseProfiler prof;
+    phase_prof_init(&prof, 1);
+    phase_prof_enter(&prof, "main");
+    phase_prof_record_alloc(&prof, 4096u);
+    for (int i = 0; i < 10; i++) {
+        phase_prof_enter(&prof, "compile_fn");
+        phase_prof_record_alloc(&prof, 1024u);
+        phase_prof_enter(&prof, "bce_pass");
+        volatile uint64_t s = 0u;
+        for (int k = 0; k < 200; k++) s += (uint64_t)k;
+        (void)s;
+        phase_prof_exit(&prof);
+        phase_prof_record_free(&prof, 1024u);
+        phase_prof_exit(&prof);
+    }
+    phase_prof_record_free(&prof, 4096u);
+    phase_prof_exit(&prof);
+
+    assert(prof.depth == 0u);
+    assert(prof.live_bytes == 0u);
+    assert(prof.peak_bytes == 5120u);
+    assert(prof.total_alloc_bytes == 14336u);
+    assert(prof.num_entries == 3u);
+
+    char folded[1024];
+    int n = phase_prof_export_folded(&prof, folded, sizeof(folded));
+    assert(n > 0);
+    assert(strstr(folded, "main;compile_fn;bce_pass ") != NULL);
+
+    /* Disabled overhead benchmark */
+    PhaseProfiler off;
+    phase_prof_init(&off, 0);
+    const int iters = 1000000;
+    double t0 = now_ns();
+    for (int i = 0; i < iters; i++) {
+        phase_prof_enter(&off, "hot");
+        phase_prof_exit(&off);
+    }
+    double disabled_ns = (now_ns() - t0) / (double)iters;
+
+    /* Enabled enter/exit overhead benchmark */
+    phase_prof_init(&prof, 1);
+    const int en_iters = 50000;
+    t0 = now_ns();
+    for (int i = 0; i < en_iters; i++) {
+        phase_prof_enter(&prof, "hot");
+        phase_prof_exit(&prof);
+    }
+    double enabled_ns = (now_ns() - t0) / (double)en_iters;
+
+    printf("PASS profiler_flamegraph (entries=%u, peak=%llu B, live=%llu B | disabled=%.2f ns/pair | enabled=%.1f ns/pair)\n",
+           prof.num_entries, (unsigned long long)prof.peak_bytes,
+           (unsigned long long)prof.live_bytes, disabled_ns, enabled_ns);
+}
+
+static void test_lsp_incremental_and_latency(void) {
+    PhaseLspStore store;
+    phase_lsp_store_init(&store);
+
+    const char *src = "fn main() -> Int {\n    let x: Int = 42;\n    let y: Int = x + 1;\n    return y;\n}\n";
+    size_t slen = strlen(src);
+    uint32_t idx = 0u;
+    assert(phase_lsp_doc_sync(&store, "file:///main.ph", 1u, src, slen, &idx) == 1);
+    assert(store.docs[idx].num_lines == 6u);
+
+    /* O(1) unchanged content skip */
+    assert(phase_lsp_doc_sync(&store, "file:///main.ph", 2u, src, slen, &idx) == 0);
+    assert(store.docs[idx].unchanged_skips == 1u);
+
+    /* Line/col round-trip */
+    PhaseLspPos pos;
+    assert(phase_lsp_offset_to_pos(&store.docs[idx], 33u, &pos) == 0);
+    size_t rt_off = 0u;
+    assert(phase_lsp_pos_to_offset(&store.docs[idx], pos, &rt_off) == 0);
+    assert(rt_off == 33u);
+
+    /* Format & parse LSP diagnostic frame with quickfix */
+    PhaseLspDiag d;
+    memset(&d, 0, sizeof(d));
+    d.severity = 1u;
+    d.start.line = 1u; d.start.character = 17u;
+    d.end.line = 1u; d.end.character = 19u;
+    snprintf(d.code, sizeof(d.code), "E_TYPE_MISMATCH");
+    snprintf(d.message, sizeof(d.message), "expected Int, found Str");
+    snprintf(d.fix_title, sizeof(d.fix_title), "Convert to Int");
+    snprintf(d.fix_new_text, sizeof(d.fix_new_text), "42");
+    d.has_fix = 1;
+
+    char frame[2048];
+    int flen = phase_lsp_format_diagnostics_frame("file:///main.ph", 2u, &d, 1u, frame, sizeof(frame));
+    assert(flen > 0);
+    const char *body = NULL;
+    size_t blen = 0u;
+    assert(phase_lsp_parse_frame(frame, (size_t)flen, &body, &blen) == 0);
+    assert(blen > 50u && body[0] == '{');
+
+    /* Latency distribution across 10,000 incremental sync + format + parse cycles */
+    enum { N = 10000 };
+    double *lat_skip = (double *)malloc(N * sizeof(double));
+    double *lat_diag = (double *)malloc(N * sizeof(double));
+    assert(lat_skip && lat_diag);
+
+    for (int i = 0; i < N; i++) {
+        double t0 = now_ns();
+        (void)phase_lsp_doc_sync(&store, "file:///main.ph", (uint32_t)(i + 3), src, slen, &idx);
+        lat_skip[i] = (now_ns() - t0) / 1000.0; /* us */
+
+        t0 = now_ns();
+        int n = phase_lsp_format_diagnostics_frame("file:///main.ph", (uint32_t)(i + 3), &d, 1u, frame, sizeof(frame));
+        (void)phase_lsp_parse_frame(frame, (size_t)n, &body, &blen);
+        lat_diag[i] = (now_ns() - t0) / 1000.0; /* us */
+    }
+    qsort(lat_skip, N, sizeof(double), cmp_double);
+    qsort(lat_diag, N, sizeof(double), cmp_double);
+
+    printf("PASS lsp_incremental (skip p50=%.3f us p95=%.3f us p99=%.3f us | diag+parse p50=%.3f us p95=%.3f us p99=%.3f us | frame=%d B)\n",
+           lat_skip[N / 2], lat_skip[(N * 95) / 100], lat_skip[(N * 99) / 100],
+           lat_diag[N / 2], lat_diag[(N * 95) / 100], lat_diag[(N * 99) / 100],
+           flen);
+    free(lat_skip);
+    free(lat_diag);
+}
+
+static void test_dap_line_table_and_breakpoints(void) {
+    PhaseDapState dap;
+    phase_dap_init(&dap);
+
+    uint64_t fh = 0xabcdef1234567890ULL;
+    assert(phase_dap_add_line_map(&dap, fh, 10u, 4u, 0x1040ULL) == 0);
+    assert(phase_dap_add_line_map(&dap, fh, 11u, 4u, 0x1058ULL) == 0);
+    assert(phase_dap_add_line_map(&dap, fh, 12u, 4u, 0x1070ULL) == 0);
+
+    uint32_t bp_id = 0u;
+    uint64_t pc = 0u;
+    assert(phase_dap_set_breakpoint(&dap, fh, 11u, &bp_id, &pc) == 0);
+    assert(bp_id == 1u && pc == 0x1058ULL);
+
+    uint32_t hit_bp = 0u, hit_line = 0u;
+    assert(phase_dap_should_stop(&dap, 0x1040ULL, &hit_bp, &hit_line) == 0);
+    assert(phase_dap_should_stop(&dap, 0x1058ULL, &hit_bp, &hit_line) == 1);
+    assert(hit_bp == 1u && hit_line == 11u);
+
+    char ev[256];
+    int n = phase_dap_format_stopped_event(7u, hit_bp, hit_line, ev, sizeof(ev));
+    assert(n > 0 && strstr(ev, "\"event\":\"stopped\"") != NULL);
+
+    assert(phase_dap_clear_breakpoint(&dap, bp_id) == 0);
+    assert(phase_dap_should_stop(&dap, 0x1058ULL, &hit_bp, &hit_line) == 0);
+
+    printf("PASS dap_line_table_and_breakpoints (event=%d B)\n", n);
+}
+
+int main(void) {
+    test_profiler_and_flamegraph();
+    test_lsp_incremental_and_latency();
+    test_dap_line_table_and_breakpoints();
+    printf("ALL_TESTS=PASS\n");
+    return 0;
+}
