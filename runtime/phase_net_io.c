@@ -265,6 +265,40 @@ PhaseNetStatus phase_h2_stream_step(
     }
 }
 
+PhaseNetStatus phase_h2_encode_window_update(
+    uint8_t *out,
+    size_t out_cap,
+    uint32_t stream_id,
+    uint32_t increment,
+    size_t *out_written) {
+    if (!out || !out_written) return PHASE_NET_ERR_ARGS;
+    if (increment == 0u || (increment & 0x80000000u) != 0u) return PHASE_NET_ERR_PROTO;
+    uint8_t payload[4];
+    payload[0] = (uint8_t)((increment >> 24) & 0x7Fu);
+    payload[1] = (uint8_t)((increment >> 16) & 0xFFu);
+    payload[2] = (uint8_t)((increment >> 8) & 0xFFu);
+    payload[3] = (uint8_t)(increment & 0xFFu);
+    return phase_h2_encode_frame(
+        out, out_cap, (uint8_t)PHASE_H2_WINDOW_UPDATE, 0u,
+        stream_id, payload, 4u, PHASE_H2_DEFAULT_MAX_FRAME_SIZE, out_written);
+}
+
+PhaseNetStatus phase_h2_decode_window_update(
+    const PhaseH2Frame *frame,
+    uint32_t *out_increment) {
+    if (!frame || !out_increment) return PHASE_NET_ERR_ARGS;
+    if (frame->type != (uint8_t)PHASE_H2_WINDOW_UPDATE || frame->length != 4u || !frame->payload) {
+        return PHASE_NET_ERR_PROTO;
+    }
+    uint32_t inc = ((uint32_t)(frame->payload[0] & 0x7Fu) << 24)
+                 | ((uint32_t)frame->payload[1] << 16)
+                 | ((uint32_t)frame->payload[2] << 8)
+                 | ((uint32_t)frame->payload[3]);
+    if (inc == 0u) return PHASE_NET_ERR_PROTO;
+    *out_increment = inc;
+    return PHASE_NET_OK;
+}
+
 /* -------- RFC 9000 QUIC Variable-Length Integer Codec -------- */
 
 PhaseNetStatus phase_quic_varint_encode(

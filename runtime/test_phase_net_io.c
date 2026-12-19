@@ -315,6 +315,21 @@ int main(void) {
     test_quic_varint_and_header();
     test_fuzz_malformed();
     test_kqueue_loopback_h2_echo();
+    {
+        uint8_t wu_buf[32];
+        size_t wu_w = 0u, wu_c = 0u;
+        assert(phase_h2_encode_window_update(wu_buf, sizeof(wu_buf), 3u, 0u, &wu_w) == PHASE_NET_ERR_PROTO);
+        assert(phase_h2_encode_window_update(wu_buf, sizeof(wu_buf), 3u, 0x80000001u, &wu_w) == PHASE_NET_ERR_PROTO);
+        assert(phase_h2_encode_window_update(wu_buf, sizeof(wu_buf), 3u, 65535u, &wu_w) == PHASE_NET_OK);
+        assert(wu_w == 13u);
+        PhaseH2Frame wu_fr;
+        uint32_t wu_inc = 0u;
+        assert(phase_h2_decode_frame(wu_buf, wu_w, PHASE_H2_DEFAULT_MAX_FRAME_SIZE, &wu_fr, &wu_c) == PHASE_NET_OK);
+        assert(phase_h2_decode_window_update(&wu_fr, &wu_inc) == PHASE_NET_OK && wu_inc == 65535u);
+        wu_buf[9] = 0u; wu_buf[10] = 0u; wu_buf[11] = 0u; wu_buf[12] = 0u;
+        assert(phase_h2_decode_window_update(&wu_fr, &wu_inc) == PHASE_NET_ERR_PROTO);
+        printf("TEST h2_window_update: PASS (RFC 9113 s6.9 zero/high-bit/round-trip verified)\n");
+    }
     printf("ALL phase_net_io TESTS PASSED\n");
     return 0;
 }
