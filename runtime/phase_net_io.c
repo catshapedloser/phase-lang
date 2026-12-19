@@ -798,3 +798,50 @@ PhaseNetStatus phase_net_tcp_loopback_pair(int *out_listen_fd, int *out_server_f
     *out_port = ntohs(addr.sin_port);
     return PHASE_NET_OK;
 }
+
+PhaseNetStatus phase_h2_parse_headers_payload(
+    uint32_t stream_id,
+    uint8_t flags,
+    const uint8_t *payload,
+    size_t payload_len,
+    PhaseH2HeadersView *out_view
+) {
+    if (!out_view || (payload_len > 0u && !payload)) {
+        return PHASE_NET_ERR_ARGS;
+    }
+    if ((stream_id & 0x7FFFFFFFu) == 0u) {
+        return PHASE_NET_ERR_PROTO; /* RFC 9113 s6.2: HEADERS stream_id MUST be non-zero */
+    }
+    size_t off = 0u;
+    size_t pad_len = 0u;
+    if (flags & PHASE_H2_FLAG_PADDED) {
+        if (payload_len < 1u) return PHASE_NET_ERR_PROTO;
+        pad_len = (size_t)payload[0];
+        off = 1u;
+    }
+    int exclusive = 0;
+    uint32_t stream_dep = 0u;
+    uint8_t weight = 0u;
+    if (flags & PHASE_H2_FLAG_PRIORITY) {
+        if (payload_len - off < 5u) return PHASE_NET_ERR_PROTO;
+        uint32_t raw_dep = ((uint32_t)payload[off] << 24) |
+                           ((uint32_t)payload[off + 1u] << 16) |
+                           ((uint32_t)payload[off + 2u] << 8) |
+                           (uint32_t)payload[off + 3u];
+        exclusive = (raw_dep & 0x80000000u) ? 1 : 0;
+        stream_dep = raw_dep & 0x7FFFFFFFu;
+        weight = payload[off + 4u];
+        off += 5u;
+    }
+    if (pad_len > payload_len - off) {
+        return PHASE_NET_ERR_PROTO; /* RFC 9113 s6.2: pad >= remaining payload */
+    }
+    out_view->stream_id = stream_id & 0x7FFFFFFFu;
+    out_view->flags = flags;
+    out_view->exclusive = exclusive;
+    out_view->stream_dep = stream_dep;
+    out_view->weight = weight;
+    out_view->header_block = (payload_len - off - pad_len > 0u) ? (payload + off) : NULL;
+    out_view->header_block_len = payload_len - off - pad_len;
+    return PHASE_NET_OK;
+}

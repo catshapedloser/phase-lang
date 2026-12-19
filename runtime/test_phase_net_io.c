@@ -414,6 +414,30 @@ int main(void) {
         assert(phase_h2_apply_settings_frame(&cfg, &sfr, &need_ack) == PHASE_NET_ERR_PROTO);
         printf("TEST h2_settings_ack: PASS (RFC 9113 s6.5 atomic validate + ACK FSM + unknown-ignore)\n");
     }
+    {
+        /* RFC 9113 s6.2 zero-copy HEADERS frame payload parser */
+        const uint8_t payload[] = {
+            3u,                               /* pad_len = 3 */
+            0x80u, 0x00u, 0x00u, 0x05u, 15u,  /* E=1, dep=5, weight=15 */
+            0x82u, 0x86u, 0x41u,              /* 3-byte HPACK block */
+            0x00u, 0x00u, 0x00u               /* 3 padding bytes */
+        };
+        PhaseH2HeadersView hv;
+        uint8_t flags = PHASE_H2_FLAG_END_STREAM | PHASE_H2_FLAG_END_HEADERS |
+                        PHASE_H2_FLAG_PADDED | PHASE_H2_FLAG_PRIORITY;
+        assert(phase_h2_parse_headers_payload(7u, flags, payload, sizeof(payload), &hv) == PHASE_NET_OK);
+        assert(hv.stream_id == 7u && hv.exclusive == 1 && hv.stream_dep == 5u && hv.weight == 15u);
+        assert(hv.header_block_len == 3u && hv.header_block == payload + 6u);
+        /* stream_id == 0 rejected */
+        assert(phase_h2_parse_headers_payload(0u, flags, payload, sizeof(payload), &hv) == PHASE_NET_ERR_PROTO);
+        /* pad_len overflowing remaining payload rejected */
+        const uint8_t bad_pad[] = { 9u, 0x82u };
+        assert(phase_h2_parse_headers_payload(7u, PHASE_H2_FLAG_PADDED, bad_pad, sizeof(bad_pad), &hv) == PHASE_NET_ERR_PROTO);
+        /* truncated PRIORITY rejected */
+        const uint8_t short_prio[] = { 0x80u, 0x00u, 0x00u };
+        assert(phase_h2_parse_headers_payload(7u, PHASE_H2_FLAG_PRIORITY, short_prio, sizeof(short_prio), &hv) == PHASE_NET_ERR_PROTO);
+        printf("TEST h2_headers_frame: PASS (RFC 9113 s6.2 zero-copy PADDED+PRIORITY + guards)\n");
+    }
     printf("ALL phase_net_io TESTS PASSED\n");
     return 0;
 }

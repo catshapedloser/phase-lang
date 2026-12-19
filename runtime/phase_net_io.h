@@ -255,6 +255,31 @@ int phase_reactor_wait(PhaseReactor *r, PhaseReactorEvent *out_events, int max_e
 PhaseNetStatus phase_net_set_nonblocking(int fd);
 PhaseNetStatus phase_net_tcp_loopback_pair(int *out_listen_fd, int *out_server_fd, int *out_client_fd, uint16_t *out_port);
 
+
+/* RFC 9113 s6.2 zero-copy HEADERS frame view (supports PADDED + PRIORITY flags). */
+#define PHASE_H2_FLAG_END_STREAM  0x01u
+#define PHASE_H2_FLAG_END_HEADERS 0x04u
+#define PHASE_H2_FLAG_PADDED      0x08u
+#define PHASE_H2_FLAG_PRIORITY    0x20u
+
+typedef struct {
+    uint32_t stream_id;
+    uint8_t  flags;
+    int      exclusive;
+    uint32_t stream_dep;
+    uint8_t  weight;
+    const uint8_t *header_block;
+    size_t   header_block_len;
+} PhaseH2HeadersView;
+
+PhaseNetStatus phase_h2_parse_headers_payload(
+    uint32_t stream_id,
+    uint8_t flags,
+    const uint8_t *payload,
+    size_t payload_len,
+    PhaseH2HeadersView *out_view
+);
+
 #ifdef __cplusplus
 }
 #endif
