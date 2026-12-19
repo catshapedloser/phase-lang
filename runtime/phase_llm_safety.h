@@ -95,6 +95,17 @@ void phase_calib_apply_temperature(
 
 uint64_t phase_safety_fnv1a64(const void *data, size_t len);
 
+
+/* In-place / out-buffer secret redaction for generated model outputs.
+ * Masks common token prefixes (sk-, ghp_, github_pat_, AKIA, AIza) with
+ * "[REDACTED]" and returns the number of redacted spans. */
+size_t phase_safety_redact_secrets(
+    const char *src,
+    size_t src_len,
+    char *dst,
+    size_t dst_cap
+);
+
 #ifdef __cplusplus
 }
 #endif

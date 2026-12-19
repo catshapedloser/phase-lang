@@ -1,3 +1,4 @@
+#include <assert.h>
 #include "phase_llm_safety.h"
 
 #include <stdio.h>
@@ -9,6 +10,29 @@ static double now_us(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec * 1e6 + (double)ts.tv_nsec * 1e-3;
+}
+
+
+static void test_secret_redaction_and_boundary(void) {
+    /* Synthetic fake tokens (never real credentials) */
+    const char *msg =
+        "key=sk-FAKE0000111122223333 "
+        "gh=ghp_TEST999988887777 "
+        "pat=github_pat_EXAMPLE12345678 "
+        "aws=AKIA0000TEST1234 "
+        "ok=sk-short "
+        "word=ask-FAKE0000111122223333";
+    char out[512];
+    size_t n = phase_safety_redact_secrets(msg, strlen(msg), out, sizeof(out));
+    assert(n == 4u);
+    assert(strstr(out, "FAKE0000111122223333") != NULL); /* preceded by 'a' -> word boundary safe */
+    assert(strstr(out, "key=[REDACTED]") != NULL && strstr(out, "word=ask-FAKE0000111122223333") != NULL);
+    assert(strstr(out, "ghp_TEST999988887777") == NULL);
+    assert(strstr(out, "github_pat_EXAMPLE12345678") == NULL);
+    assert(strstr(out, "AKIA0000TEST1234") == NULL);
+    assert(strstr(out, "sk-short") != NULL);
+    assert(strstr(out, "[REDACTED]") != NULL);
+    printf("PASS secret_redaction (4/4 synthetic tokens masked, boundary+short safe)\n");
 }
 
 int main(void) {
@@ -165,6 +189,7 @@ int main(void) {
         phase_safety_classify_prompt(fbuf, flen, &r);
     }
     printf("PASS fuzz_prompts (10000/10000, 0 crashes)\n");
+    test_secret_redaction_and_boundary();
     printf("ALL_TESTS=PASS\n");
     return 0;
 }

@@ -314,3 +314,65 @@ float phase_calib_fit_temperature(
     }
     return best_t;
 }
+
+static int is_tok_char(unsigned char ch) {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+           (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+}
+
+static size_t match_secret_prefix(const char *s, size_t rem) {
+    static const struct { const char *pfx; size_t plen; size_t min_tail; } RULES[] = {
+        { "github_pat_", 11u, 8u },
+        { "ghp_",         4u, 8u },
+        { "AKIA",         4u, 8u },
+        { "AIza",         4u, 8u },
+        { "sk-",          3u, 8u },
+    };
+    for (size_t r = 0u; r < sizeof(RULES) / sizeof(RULES[0]); ++r) {
+        size_t plen = RULES[r].plen;
+        if (rem >= plen + RULES[r].min_tail && memcmp(s, RULES[r].pfx, plen) == 0) {
+            size_t j = plen;
+            while (j < rem && is_tok_char((unsigned char)s[j])) {
+                j += 1u;
+            }
+            if (j >= plen + RULES[r].min_tail) {
+                return j;
+            }
+        }
+    }
+    return 0u;
+}
+
+size_t phase_safety_redact_secrets(
+    const char *src,
+    size_t src_len,
+    char *dst,
+    size_t dst_cap
+) {
+    if (src == NULL || dst == NULL || dst_cap == 0u) return 0u;
+    static const char MASK[] = "[REDACTED]";
+    const size_t mask_len = sizeof(MASK) - 1u;
+    size_t i = 0u, o = 0u, count = 0u;
+    while (i < src_len) {
+        int boundary = (i == 0u) || !is_tok_char((unsigned char)src[i - 1u]);
+        if (boundary) {
+            size_t span = match_secret_prefix(src + i, src_len - i);
+            if (span > 0u) {
+                size_t copy = (o + mask_len < dst_cap) ? mask_len : (dst_cap - 1u - o);
+                if (copy > 0u) {
+                    memcpy(dst + o, MASK, copy);
+                    o += copy;
+                }
+                i += span;
+                count += 1u;
+                continue;
+            }
+        }
+        if (o + 1u < dst_cap) {
+            dst[o++] = src[i];
+        }
+        i += 1u;
+    }
+    dst[o] = '\0';
+    return count;
+}
