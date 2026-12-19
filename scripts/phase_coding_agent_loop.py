@@ -141,6 +141,12 @@ def run_eval():
             "fix_old": "  let a = alloc<f32>(n)\n  return a[0]\n",
             "fix_new": "  region buf {\n    let a = alloc<f32>(n) in buf\n    return a[0]\n  }\n",
         },
+        {
+            "id": "wrong_ret_type_bool",
+            "buggy": "fn is_pos(x: i64) -> bool {\n  return x\n}\n",
+            "fix_old": "  return x\n",
+            "fix_new": "  return x > 0\n",
+        },
     ]
 
     t_eval = time.perf_counter()
