@@ -517,3 +517,106 @@ uint64_t phase_gpu_absmean_quant_i8_simd(
     }
     return fnv_i8(q, rows * cols);
 }
+
+typedef struct {
+    const float *x;
+    int8_t *q;
+    float *inv_scales;
+    size_t cols;
+} AbsmeanCtx;
+
+#if defined(__APPLE__)
+static void absmean_quant_i8_row_simd(
+    const float *xr, int8_t *qr, float *inv_scale_out, size_t cols
+) {
+    float sum_abs = 0.0f;
+    size_t i = 0u;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    float32x4_t a0 = vdupq_n_f32(0.0f);
+    float32x4_t a1 = vdupq_n_f32(0.0f);
+    float32x4_t a2 = vdupq_n_f32(0.0f);
+    float32x4_t a3 = vdupq_n_f32(0.0f);
+    for (; i + 16u <= cols; i += 16u) {
+        a0 = vaddq_f32(a0, vabsq_f32(vld1q_f32(xr + i)));
+        a1 = vaddq_f32(a1, vabsq_f32(vld1q_f32(xr + i + 4u)));
+        a2 = vaddq_f32(a2, vabsq_f32(vld1q_f32(xr + i + 8u)));
+        a3 = vaddq_f32(a3, vabsq_f32(vld1q_f32(xr + i + 12u)));
+    }
+    for (; i + 8u <= cols; i += 8u) {
+        a0 = vaddq_f32(a0, vabsq_f32(vld1q_f32(xr + i)));
+        a1 = vaddq_f32(a1, vabsq_f32(vld1q_f32(xr + i + 4u)));
+    }
+    sum_abs = vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)));
+#endif
+    for (; i < cols; ++i) {
+        float v = xr[i];
+        if (isfinite(v)) sum_abs += fabsf(v);
+    }
+    float mean_abs = (cols > 0u) ? (sum_abs / (float)cols) : 0.0f;
+    if (!isfinite(mean_abs)) {
+        double ds = 0.0;
+        for (size_t k = 0u; k < cols; ++k) {
+            if (isfinite(xr[k])) ds += (double)fabsf(xr[k]);
+        }
+        mean_abs = (cols > 0u) ? (float)(ds / (double)cols) : 0.0f;
+    }
+    float scale = (mean_abs > 1e-6f) ? (127.0f / mean_abs) : 0.0f;
+    *inv_scale_out = (scale > 0.0f) ? (1.0f / scale) : 0.0f;
+    i = 0u;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    float32x4_t vscale = vdupq_n_f32(scale);
+    float32x4_t vlo = vdupq_n_f32(-127.0f);
+    float32x4_t vhi = vdupq_n_f32(127.0f);
+    for (; i + 16u <= cols; i += 16u) {
+        float32x4_t s0 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(xr + i), vscale), vlo), vhi);
+        float32x4_t s1 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(xr + i + 4u), vscale), vlo), vhi);
+        float32x4_t s2 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(xr + i + 8u), vscale), vlo), vhi);
+        float32x4_t s3 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(xr + i + 12u), vscale), vlo), vhi);
+        int16x8_t lo16 = vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(s0)), vqmovn_s32(vcvtnq_s32_f32(s1)));
+        int16x8_t hi16 = vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(s2)), vqmovn_s32(vcvtnq_s32_f32(s3)));
+        vst1q_s8(qr + i, vcombine_s8(vqmovn_s16(lo16), vqmovn_s16(hi16)));
+    }
+    for (; i + 8u <= cols; i += 8u) {
+        float32x4_t s0 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(xr + i), vscale), vlo), vhi);
+        float32x4_t s1 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(xr + i + 4u), vscale), vlo), vhi);
+        int16x8_t i16 = vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(s0)), vqmovn_s32(vcvtnq_s32_f32(s1)));
+        vst1_s8(qr + i, vqmovn_s16(i16));
+    }
+#endif
+    for (; i < cols; ++i) {
+        float v = xr[i];
+        float s = isfinite(v) ? (v * scale) : 0.0f;
+        if (s > 127.0f) s = 127.0f;
+        if (s < -127.0f) s = -127.0f;
+        qr[i] = (int8_t)lrintf(s);
+    }
+}
+
+static void absmean_worker(void *raw, size_t r) {
+    AbsmeanCtx *ctx = (AbsmeanCtx *)raw;
+    absmean_quant_i8_row_simd(
+        ctx->x + r * ctx->cols,
+        ctx->q + r * ctx->cols,
+        ctx->inv_scales + r,
+        ctx->cols);
+}
+#endif
+
+uint64_t phase_gpu_absmean_quant_i8_par(
+    const float *x, int8_t *q, float *inv_scales, size_t rows, size_t cols
+) {
+#if defined(__APPLE__)
+    if (rows < 8u || rows * cols < 65536u) {
+        return phase_gpu_absmean_quant_i8_simd(x, q, inv_scales, rows, cols);
+    }
+    AbsmeanCtx ctx = { x, q, inv_scales, cols };
+    dispatch_apply_f(
+        rows,
+        dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0),
+        &ctx,
+        absmean_worker);
+    return fnv_i8(q, rows * cols);
+#else
+    return phase_gpu_absmean_quant_i8_simd(x, q, inv_scales, rows, cols);
+#endif
+}

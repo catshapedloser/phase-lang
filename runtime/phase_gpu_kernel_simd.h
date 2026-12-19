@@ -36,6 +36,8 @@ uint64_t phase_gpu_absmean_quant_i8_scalar(
     const float *x, int8_t *q, float *inv_scales, size_t rows, size_t cols);
 uint64_t phase_gpu_absmean_quant_i8_simd(
     const float *x, int8_t *q, float *inv_scales, size_t rows, size_t cols);
+uint64_t phase_gpu_absmean_quant_i8_par(
+    const float *x, int8_t *q, float *inv_scales, size_t rows, size_t cols);
 
 #ifdef __cplusplus
 }

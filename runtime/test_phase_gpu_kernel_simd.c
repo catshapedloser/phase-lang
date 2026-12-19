@@ -59,9 +59,15 @@ static void bench_absmean_quant_i8(void) {
         int d = abs((int)qs[i] - (int)qv[i]);
         if (d > max_diff) max_diff = d;
     }
+    t0 = now_ms();
+    uint64_t cp = phase_gpu_absmean_quant_i8_par(x, qv, sv, rows, cols);
+    double tp = now_ms() - t0;
+    assert(cp == cv);
+
     double gbps = ((double)n * (sizeof(float) + 1.0)) / (tv * 1e6);
-    printf("BENCH absmean_quant_i8 64x65536 scalar=%.3fms simd=%.3fms (%.2fx, %.1f GB/s) max_i8_err=%d chk=%016llx\n",
-           ts, tv, ts / tv, gbps, max_diff, (unsigned long long)cv);
+    double gbps_p = ((double)n * (sizeof(float) + 1.0)) / (tp * 1e6);
+    printf("BENCH absmean_quant_i8 64x65536 scalar=%.3fms simd=%.3fms (%.2fx, %.1f GB/s) par=%.3fms (%.2fx, %.1f GB/s) max_i8_err=%d chk=%016llx\n",
+           ts, tv, ts / tv, gbps, tp, ts / tp, gbps_p, max_diff, (unsigned long long)cp);
     (void)cs;
     assert(max_diff <= 1);
     free(x); free(qs); free(qv); free(ss); free(sv);
