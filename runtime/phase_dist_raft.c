@@ -376,3 +376,52 @@ uint64_t phase_cb_backoff_ns(uint32_t attempt, uint64_t base_ns, uint64_t cap_ns
     uint64_t jitter = (half > 0u) ? (z % (half + 1u)) : 0u;
     return half + jitter;
 }
+
+/* -------------------------------------------------------------------------
+ * 5. Hybrid Logical Clock (HLC)
+ * ------------------------------------------------------------------------- */
+void phase_hlc_init(phase_hlc_t *c, uint64_t wall_pt) {
+    if (!c) return;
+    c->pt = wall_pt;
+    c->logical = 0u;
+}
+
+phase_hlc_t phase_hlc_tick(phase_hlc_t *c, uint64_t wall_pt) {
+    if (!c) { phase_hlc_t z = {0u, 0u}; return z; }
+    uint64_t prev_pt = c->pt;
+    if (wall_pt > prev_pt) {
+        c->pt = wall_pt;
+        c->logical = 0u;
+    } else {
+        c->logical += 1u;
+    }
+    return *c;
+}
+
+phase_hlc_t phase_hlc_recv(phase_hlc_t *c, phase_hlc_t remote, uint64_t wall_pt) {
+    if (!c) { phase_hlc_t z = {0u, 0u}; return z; }
+    uint64_t prev_pt = c->pt;
+    uint64_t max_pt = prev_pt;
+    if (remote.pt > max_pt) max_pt = remote.pt;
+    if (wall_pt > max_pt)   max_pt = wall_pt;
+
+    if (max_pt == prev_pt && max_pt == remote.pt) {
+        c->logical = (c->logical > remote.logical ? c->logical : remote.logical) + 1u;
+    } else if (max_pt == prev_pt) {
+        c->logical += 1u;
+    } else if (max_pt == remote.pt) {
+        c->logical = remote.logical + 1u;
+    } else {
+        c->logical = 0u;
+    }
+    c->pt = max_pt;
+    return *c;
+}
+
+int phase_hlc_cmp(phase_hlc_t a, phase_hlc_t b) {
+    if (a.pt < b.pt) return -1;
+    if (a.pt > b.pt) return 1;
+    if (a.logical < b.logical) return -1;
+    if (a.logical > b.logical) return 1;
+    return 0;
+}

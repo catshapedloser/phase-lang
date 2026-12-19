@@ -165,5 +165,37 @@ int main(void) {
     test_raft_cluster();
     test_consistent_hash_and_rl();
     test_circuit_breaker_and_backoff();
+    {
+        phase_hlc_t a, b;
+        phase_hlc_init(&a, 1000ULL);
+        phase_hlc_init(&b, 900ULL);
+        /* Backward NTP jump on local tick must remain strictly monotonic */
+        phase_hlc_t t1 = phase_hlc_tick(&a, 950ULL);
+        assert(t1.pt == 1000ULL && t1.logical == 1u);
+        phase_hlc_t t2 = phase_hlc_tick(&a, 1000ULL);
+        assert(phase_hlc_cmp(t1, t2) < 0 && t2.logical == 2u);
+        /* Causal receive from future remote clock advances lagging node */
+        phase_hlc_t r1 = phase_hlc_recv(&b, t2, 910ULL);
+        assert(phase_hlc_cmp(t2, r1) < 0 && r1.pt == 1000ULL && r1.logical == 3u);
+        /* Wall clock jump resets logical to 0 */
+        phase_hlc_t t3 = phase_hlc_tick(&b, 2000ULL);
+        assert(t3.pt == 2000ULL && t3.logical == 0u && phase_hlc_cmp(r1, t3) < 0);
+        /* Equal-pt merge picks max logical + 1 */
+        phase_hlc_t c1 = { 2000ULL, 5u };
+        phase_hlc_t r2 = phase_hlc_recv(&b, c1, 1500ULL);
+        assert(r2.pt == 2000ULL && r2.logical == 6u);
+        /* 1M-op tick throughput benchmark */
+        struct timespec ht0, ht1;
+        clock_gettime(CLOCK_MONOTONIC, &ht0);
+        volatile uint64_t sink = 0ULL;
+        for (int k = 0; k < 1000000; ++k) {
+            phase_hlc_t tk = phase_hlc_tick(&a, 1000ULL);
+            sink += tk.logical;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &ht1);
+        double hns = ((double)(ht1.tv_sec - ht0.tv_sec) * 1e9 + (double)(ht1.tv_nsec - ht0.tv_nsec)) / 1e6;
+        (void)sink;
+        printf("[PASS] hlc: causal merge + backward-NTP monotonic + tick=%.2f ns/op\n", hns);
+    }
     return 0;
 }

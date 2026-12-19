@@ -152,6 +152,20 @@ void phase_cb_record_success(phase_cb_t *cb);
 void phase_cb_record_failure(phase_cb_t *cb, uint64_t now_ns);
 uint64_t phase_cb_backoff_ns(uint32_t attempt, uint64_t base_ns, uint64_t cap_ns, uint64_t seed);
 
+
+/* -------------------------------------------------------------------------
+ * 5. Hybrid Logical Clock (HLC, Kulkarni et al. 2014; O(1), zero-alloc)
+ * ------------------------------------------------------------------------- */
+typedef struct phase_hlc {
+    uint64_t pt;       /* physical time component (monotonic non-decreasing) */
+    uint32_t logical;  /* logical counter breaking ties at equal pt */
+} phase_hlc_t;
+
+void phase_hlc_init(phase_hlc_t *c, uint64_t wall_pt);
+phase_hlc_t phase_hlc_tick(phase_hlc_t *c, uint64_t wall_pt);
+phase_hlc_t phase_hlc_recv(phase_hlc_t *c, phase_hlc_t remote, uint64_t wall_pt);
+int  phase_hlc_cmp(phase_hlc_t a, phase_hlc_t b);
+
 #ifdef __cplusplus
 }
 #endif
