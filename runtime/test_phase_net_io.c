@@ -460,6 +460,33 @@ int main(void) {
         assert(phase_h2_parse_priority_payload(3u, prio_wire, 4u, &pv) == PHASE_NET_ERR_PROTO);
         printf("TEST h2_data_and_priority: PASS (RFC 9113 s6.1/s6.3 zero-copy PADDED + guards)\n");
     }
+    {
+        /* RFC 9113 s6.6 zero-copy PUSH_PROMISE frame parser + PADDED + guards */
+        const uint8_t pp_padded[] = {
+            2u,                         /* pad_len = 2 */
+            0x80, 0x00, 0x00, 0x04,     /* promised_stream_id = 4 (high reserved bit set) */
+            0x82, 0x86, 0x41,           /* header block fragment (3 bytes) */
+            0x00, 0x00                  /* 2 pad bytes */
+        };
+        PhaseH2PushPromiseView v;
+        assert(phase_h2_parse_push_promise_payload(
+                   1u, PHASE_H2_FLAG_PADDED | PHASE_H2_FLAG_END_HEADERS,
+                   pp_padded, sizeof(pp_padded), &v) == PHASE_NET_OK);
+        assert(v.stream_id == 1u);
+        assert(v.promised_stream_id == 4u);
+        assert(v.end_headers == 1);
+        assert(v.pad_len == 2u);
+        assert(v.header_block_len == 3u);
+        assert(v.header_block == pp_padded + 5u);
+        /* Reject stream_id == 0, promised == 0, truncated, and pad overflow */
+        assert(phase_h2_parse_push_promise_payload(0u, 0u, pp_padded + 1u, 7u, &v) == PHASE_NET_ERR_PROTO);
+        const uint8_t pp_zero[] = {0x00, 0x00, 0x00, 0x00, 0x82};
+        assert(phase_h2_parse_push_promise_payload(1u, 0u, pp_zero, sizeof(pp_zero), &v) == PHASE_NET_ERR_PROTO);
+        assert(phase_h2_parse_push_promise_payload(1u, 0u, pp_zero, 3u, &v) == PHASE_NET_ERR_PROTO);
+        const uint8_t pp_badpad[] = {9u, 0x00, 0x00, 0x00, 0x02, 0x82};
+        assert(phase_h2_parse_push_promise_payload(1u, PHASE_H2_FLAG_PADDED, pp_badpad, sizeof(pp_badpad), &v) == PHASE_NET_ERR_PROTO);
+        printf("TEST h2_push_promise: PASS (RFC 9113 s6.6 zero-copy PADDED + high-bit + 4/4 guards)\n");
+    }
     printf("ALL phase_net_io TESTS PASSED\n");
     return 0;
 }

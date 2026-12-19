@@ -889,3 +889,36 @@ PhaseNetStatus phase_h2_parse_priority_payload(
     out_view->weight = payload[4];
     return PHASE_NET_OK;
 }
+
+PhaseNetStatus phase_h2_parse_push_promise_payload(
+    uint32_t stream_id,
+    uint8_t flags,
+    const uint8_t *payload,
+    size_t payload_len,
+    PhaseH2PushPromiseView *out_view
+) {
+    if (!out_view || (stream_id & PHASE_H2_STREAM_ID_MASK) == 0u) return PHASE_NET_ERR_PROTO;
+    if (!payload && payload_len > 0u) return PHASE_NET_ERR_ARGS;
+    size_t off = 0u;
+    size_t pad = 0u;
+    if ((flags & PHASE_H2_FLAG_PADDED) != 0u) {
+        if (payload_len < 1u) return PHASE_NET_ERR_PROTO;
+        pad = (size_t)payload[0];
+        off = 1u;
+    }
+    if (off + 4u > payload_len) return PHASE_NET_ERR_PROTO;
+    uint32_t promised = (((uint32_t)payload[off]     << 24) |
+                         ((uint32_t)payload[off + 1] << 16) |
+                         ((uint32_t)payload[off + 2] <<  8) |
+                         ((uint32_t)payload[off + 3])) & PHASE_H2_STREAM_ID_MASK;
+    off += 4u;
+    if (promised == 0u) return PHASE_NET_ERR_PROTO;
+    if (off + pad > payload_len) return PHASE_NET_ERR_PROTO;
+    out_view->stream_id = stream_id & PHASE_H2_STREAM_ID_MASK;
+    out_view->promised_stream_id = promised;
+    out_view->end_headers = ((flags & PHASE_H2_FLAG_END_HEADERS) != 0u) ? 1 : 0;
+    out_view->pad_len = (uint8_t)pad;
+    out_view->header_block = payload + off;
+    out_view->header_block_len = payload_len - off - pad;
+    return PHASE_NET_OK;
+}

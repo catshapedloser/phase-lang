@@ -313,6 +313,25 @@ PhaseNetStatus phase_h2_parse_priority_payload(
     PhaseH2PriorityView *out_view
 );
 
+
+/* RFC 9113 s6.6 zero-copy PUSH_PROMISE frame payload parser (supports PADDED flag). */
+typedef struct {
+    uint32_t       stream_id;
+    uint32_t       promised_stream_id; /* 31-bit masked promised stream ID (must be != 0) */
+    int            end_headers;
+    uint8_t        pad_len;
+    const uint8_t *header_block;
+    size_t         header_block_len;
+} PhaseH2PushPromiseView;
+
+PhaseNetStatus phase_h2_parse_push_promise_payload(
+    uint32_t stream_id,
+    uint8_t flags,
+    const uint8_t *payload,
+    size_t payload_len,
+    PhaseH2PushPromiseView *out_view
+);
+
 #ifdef __cplusplus
 }
 #endif
