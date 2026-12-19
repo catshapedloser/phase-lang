@@ -209,6 +209,42 @@ int main(void) {
         assert(phase_dap_format_stack_trace(&sdap, pcs, 3u, "main.ph", tiny, sizeof(tiny)) == -1);
         printf("PASS dap_stack_trace_json (3 frames symbolized, trunc_guard=OK, json=%d B)\n", jn);
     }
+    {
+        /* LSP 3.18 textDocument/codeAction quick-fix JSON frame + parse round-trip + trunc guard */
+        PhaseLspDiag d[2];
+        memset(d, 0, sizeof(d));
+        d[0].severity = 1u;
+        d[0].start.line = 2u; d[0].start.character = 4u;
+        d[0].end.line = 2u;   d[0].end.character = 7u;
+        snprintf(d[0].code, sizeof(d[0].code), "E_IMMUT_ASSIGN");
+        snprintf(d[0].fix_title, sizeof(d[0].fix_title), "Declare binding as let mut");
+        snprintf(d[0].fix_new_text, sizeof(d[0].fix_new_text), "let mut");
+        d[0].has_fix = 1;
+        d[1].severity = 2u;
+        d[1].has_fix = 0; /* skipped */
+        char frame[1024];
+        int flen = phase_lsp_format_code_action_frame(7u, "file:///main.ph", d, 2u, frame, sizeof(frame));
+        assert(flen > 0);
+        const char *body = NULL;
+        size_t blen = 0u;
+        assert(phase_lsp_parse_frame(frame, (size_t)flen, &body, &blen) == 0);
+        assert(strstr(body, "\"kind\":\"quickfix\"") != NULL);
+        assert(strstr(body, "\"newText\":\"let mut\"") != NULL);
+        assert(strstr(body, "\"id\":7") != NULL);
+        /* Truncation guard */
+        assert(phase_lsp_format_code_action_frame(7u, "file:///main.ph", d, 2u, frame, 64u) == -1);
+        /* 1000-iter throughput/latency check */
+        struct timespec ct0, ct1;
+        clock_gettime(CLOCK_MONOTONIC, &ct0);
+        volatile int csink = 0;
+        for (int k = 0; k < 1000; ++k) {
+            csink += phase_lsp_format_code_action_frame((uint32_t)k, "file:///main.ph", d, 2u, frame, sizeof(frame));
+        }
+        clock_gettime(CLOCK_MONOTONIC, &ct1);
+        double cus = ((double)(ct1.tv_sec - ct0.tv_sec) * 1e6 + (double)(ct1.tv_nsec - ct0.tv_nsec) * 1e-3) / 1000.0;
+        (void)csink;
+        printf("PASS lsp_code_action_frame (frame=%d B, trunc_guard=OK, parse_rt=OK, avg=%.3f us/req)\n", flen, cus);
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }

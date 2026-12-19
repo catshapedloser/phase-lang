@@ -474,3 +474,51 @@ int phase_dap_format_stack_trace(
     off += (size_t)n;
     return (int)off;
 }
+
+int phase_lsp_format_code_action_frame(
+    uint32_t req_id,
+    const char *uri,
+    const PhaseLspDiag *diags,
+    size_t num_diags,
+    char *out_buf,
+    size_t out_cap
+) {
+    if (!uri || (!diags && num_diags > 0u) || !out_buf || out_cap < 64u) return -1;
+    char body[4096];
+    size_t pos = 0u;
+    int n = snprintf(body + pos, sizeof(body) - pos,
+                     "{\"jsonrpc\":\"2.0\",\"id\":%u,\"result\":[", req_id);
+    if (n < 0 || (size_t)n >= sizeof(body) - pos) return -1;
+    pos += (size_t)n;
+
+    size_t emitted = 0u;
+    for (size_t i = 0; i < num_diags; ++i) {
+        const PhaseLspDiag *d = &diags[i];
+        if (!d->has_fix) continue;
+        if (emitted > 0u) {
+            if (pos + 1u >= sizeof(body)) return -1;
+            body[pos++] = ',';
+        }
+        n = snprintf(
+            body + pos, sizeof(body) - pos,
+            "{\"title\":\"%s\",\"kind\":\"quickfix\",\"isPreferred\":true,"
+            "\"edit\":{\"changes\":{\"%s\":[{\"range\":{\"start\":{\"line\":%u,\"character\":%u},"
+            "\"end\":{\"line\":%u,\"character\":%u}},\"newText\":\"%s\"}]}}}",
+            d->fix_title, uri,
+            d->start.line, d->start.character,
+            d->end.line, d->end.character,
+            d->fix_new_text
+        );
+        if (n < 0 || (size_t)n >= sizeof(body) - pos) return -1;
+        pos += (size_t)n;
+        emitted++;
+    }
+    if (pos + 2u >= sizeof(body)) return -1;
+    body[pos++] = ']';
+    body[pos++] = '}';
+    body[pos] = '\0';
+
+    int total = snprintf(out_buf, out_cap, "Content-Length: %zu\r\n\r\n%s", pos, body);
+    if (total < 0 || (size_t)total >= out_cap) return -1;
+    return total;
+}

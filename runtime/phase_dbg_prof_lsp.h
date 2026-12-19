@@ -196,6 +196,21 @@ int  phase_dap_format_stack_trace(
     size_t out_cap
 );
 
+
+/*
+ * Formats a zero-alloc LSP 3.18 Content-Length framed textDocument/codeAction
+ * quick-fix array JSON response for all diagnostics with has_fix != 0.
+ * Returns total bytes written (excluding NUL), or -1 on invalid args / truncation.
+ */
+int phase_lsp_format_code_action_frame(
+    uint32_t req_id,
+    const char *uri,
+    const PhaseLspDiag *diags,
+    size_t num_diags,
+    char *out_buf,
+    size_t out_cap
+);
+
 #ifdef __cplusplus
 }
 #endif
