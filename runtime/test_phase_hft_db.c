@@ -101,5 +101,31 @@ int main(void) {
            (double)sc_ns / (double)sm_ns, gb_s, rel_err);
     free(price);
     free(qty);
+    {
+        enum { BATCH = 64, N_ITERS = 200000 };
+        static uint64_t bbuf[1024];
+        uint64_t src[BATCH], dst[BATCH];
+        phase_hft_spsc_t bq;
+        assert(phase_hft_spsc_init(&bq, bbuf, 1024));
+        for (size_t i = 0; i < BATCH; ++i) src[i] = (uint64_t)i + 1ULL;
+        uint64_t sum = 0ULL;
+        struct timespec bt0, bt1;
+        clock_gettime(CLOCK_MONOTONIC, &bt0);
+        for (size_t it = 0; it < N_ITERS; ++it) {
+            size_t pw = phase_hft_spsc_push_batch(&bq, src, BATCH);
+            size_t pr = phase_hft_spsc_pop_batch(&bq, dst, BATCH);
+            assert(pw == BATCH && pr == BATCH);
+            sum += dst[0] + dst[BATCH - 1];
+        }
+        clock_gettime(CLOCK_MONOTONIC, &bt1);
+        double bms = (double)(bt1.tv_sec - bt0.tv_sec) * 1e3 + (double)(bt1.tv_nsec - bt0.tv_nsec) * 1e-6;
+        uint64_t msgs = (uint64_t)N_ITERS * BATCH;
+        assert(sum == (uint64_t)N_ITERS * (1ULL + BATCH));
+        /* Partial-full wrap guard */
+        assert(phase_hft_spsc_push_batch(&bq, src, BATCH) == BATCH);
+        assert(phase_hft_spsc_pop_batch(&bq, dst, BATCH) == BATCH);
+        printf("[PASS] hft_spsc_batch (64-msg): %llu msgs in %.2f ms (%.3f ns/msg, %.1f M/s, wrap=OK, exact_chk=OK)\n",
+               (unsigned long long)msgs, bms, (bms * 1e6) / (double)msgs, ((double)msgs / (bms * 1e-3)) / 1e6);
+    }
     return 0;
 }

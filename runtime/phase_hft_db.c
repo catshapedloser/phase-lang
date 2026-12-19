@@ -123,6 +123,50 @@ bool phase_hft_spsc_pop(phase_hft_spsc_t *q, uint64_t *out) {
     return true;
 }
 
+size_t phase_hft_spsc_push_batch(phase_hft_spsc_t *q, const uint64_t *vals, size_t n) {
+    if (q == NULL || vals == NULL || n == 0u) return 0u;
+    size_t cap = q->mask + 1u;
+    size_t tail = atomic_load_explicit(&q->tail, memory_order_relaxed);
+    size_t free_slots = cap - (tail - q->head_cache);
+    if (free_slots < n) {
+        q->head_cache = atomic_load_explicit(&q->head, memory_order_acquire);
+        free_slots = cap - (tail - q->head_cache);
+    }
+    size_t k = (n < free_slots) ? n : free_slots;
+    if (k == 0u) return 0u;
+    size_t idx = tail & q->mask;
+    size_t first = cap - idx;
+    if (first > k) first = k;
+    memcpy(q->buf + idx, vals, first * sizeof(uint64_t));
+    if (k > first) {
+        memcpy(q->buf, vals + first, (k - first) * sizeof(uint64_t));
+    }
+    atomic_store_explicit(&q->tail, tail + k, memory_order_release);
+    return k;
+}
+
+size_t phase_hft_spsc_pop_batch(phase_hft_spsc_t *q, uint64_t *out, size_t max_n) {
+    if (q == NULL || out == NULL || max_n == 0u) return 0u;
+    size_t cap = q->mask + 1u;
+    size_t head = atomic_load_explicit(&q->head, memory_order_relaxed);
+    size_t avail = q->tail_cache - head;
+    if (avail < max_n) {
+        q->tail_cache = atomic_load_explicit(&q->tail, memory_order_acquire);
+        avail = q->tail_cache - head;
+    }
+    size_t k = (max_n < avail) ? max_n : avail;
+    if (k == 0u) return 0u;
+    size_t idx = head & q->mask;
+    size_t first = cap - idx;
+    if (first > k) first = k;
+    memcpy(out, q->buf + idx, first * sizeof(uint64_t));
+    if (k > first) {
+        memcpy(out + first, q->buf, (k - first) * sizeof(uint64_t));
+    }
+    atomic_store_explicit(&q->head, head + k, memory_order_release);
+    return k;
+}
+
 double phase_col_filter_sum_scalar(const float *price, const float *qty, size_t n, float thresh) {
     double acc = 0.0;
     for (size_t i = 0u; i < n; ++i) {

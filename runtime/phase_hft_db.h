@@ -49,6 +49,8 @@ typedef struct phase_hft_spsc {
 bool phase_hft_spsc_init(phase_hft_spsc_t *q, uint64_t *backing, size_t cap_pow2);
 bool phase_hft_spsc_push(phase_hft_spsc_t *q, uint64_t val);
 bool phase_hft_spsc_pop(phase_hft_spsc_t *q, uint64_t *out);
+size_t phase_hft_spsc_push_batch(phase_hft_spsc_t *q, const uint64_t *vals, size_t n);
+size_t phase_hft_spsc_pop_batch(phase_hft_spsc_t *q, uint64_t *out, size_t max_n);
 
 /* Branchless columnar filter-multiply-accumulate: SUM(price*qty) WHERE price > thresh */
 double phase_col_filter_sum_scalar(const float *price, const float *qty, size_t n, float thresh);
