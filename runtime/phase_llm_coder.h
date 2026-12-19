@@ -163,6 +163,19 @@ int phase_coder_format_sym_index_json(
     size_t out_cap
 );
 
+
+/* Formats a zero-alloc JSON proof receipt for an extracted AST symbol slice
+ * ({"name":"...","start_line":N,"end_line":M,"offset":O,"len":L,"hash":"..."}).
+ * Escapes quotes/backslashes/control chars in name. Returns bytes written
+ * (excluding NUL), or -1 on invalid args / truncation. */
+int phase_coder_format_sym_slice_json(
+    const char *name,
+    const phase_sym_slice_t *slice,
+    uint64_t slice_hash,
+    char *out_buf,
+    size_t out_cap
+);
+
 #ifdef __cplusplus
 }
 #endif

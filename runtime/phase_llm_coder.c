@@ -428,3 +428,49 @@ int phase_coder_format_sym_index_json(
     out_buf[pos] = '\0';
     return (int)pos;
 }
+
+int phase_coder_format_sym_slice_json(
+    const char *name,
+    const phase_sym_slice_t *slice,
+    uint64_t slice_hash,
+    char *out_buf,
+    size_t out_cap
+) {
+    if (!name || !slice || !out_buf || out_cap == 0u) return -1;
+    if (slice->start_line > slice->end_line) return -1;
+    size_t pos = 0u;
+    const char *pfx = "{\"name\":\"";
+    size_t pfx_len = strlen(pfx);
+    if (pos + pfx_len >= out_cap) return -1;
+    memcpy(out_buf + pos, pfx, pfx_len);
+    pos += pfx_len;
+
+    for (const unsigned char *p = (const unsigned char *)name; *p; ++p) {
+        if (*p == '"' || *p == '\\') {
+            if (pos + 2u >= out_cap) return -1;
+            out_buf[pos++] = '\\';
+            out_buf[pos++] = (char)*p;
+        } else if (*p < 0x20u) {
+            int wn = snprintf(out_buf + pos, out_cap - pos, "\\u%04x", (unsigned)*p);
+            if (wn < 0 || (size_t)wn >= out_cap - pos) return -1;
+            pos += (size_t)wn;
+        } else {
+            if (pos + 1u >= out_cap) return -1;
+            out_buf[pos++] = (char)*p;
+        }
+    }
+
+    int wn = snprintf(
+        out_buf + pos,
+        out_cap - pos,
+        "\",\"start_line\":%u,\"end_line\":%u,\"offset\":%zu,\"len\":%zu,\"hash\":\"%016llx\"}",
+        (unsigned)slice->start_line,
+        (unsigned)slice->end_line,
+        slice->offset,
+        slice->len,
+        (unsigned long long)slice_hash
+    );
+    if (wn < 0 || (size_t)wn >= out_cap - pos) return -1;
+    pos += (size_t)wn;
+    return (int)pos;
+}

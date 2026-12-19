@@ -243,5 +243,24 @@ int main(void) {
         assert(phase_coder_format_sym_index_json(&sidx, tiny, sizeof(tiny)) == -1);
         printf("[PASS] sym_index_json: 3 syms=%d B, empty=\"[]\", guards=OK\n", jn);
     }
+    {
+        /* Zero-alloc AST symbol slice JSON receipt + escaping + guards */
+        phase_sym_slice_t sl = { 1234u, 3561u, 394u, 503u };
+        char jbuf[256];
+        int n = phase_coder_format_sym_slice_json("parse_expr", &sl, 0x0123456789abcdefULL, jbuf, sizeof(jbuf));
+        assert(n > 0);
+        assert(strcmp(jbuf, "{\"name\":\"parse_expr\",\"start_line\":394,\"end_line\":503,\"offset\":1234,\"len\":3561,\"hash\":\"0123456789abcdef\"}") == 0);
+        /* Escape quote + backslash safely */
+        int ne = phase_coder_format_sym_slice_json("a\"b\\c", &sl, 0x42ULL, jbuf, sizeof(jbuf));
+        assert(ne > 0 && strstr(jbuf, "a\\\"b\\\\c") != NULL);
+        /* Truncation & NULL/order guards */
+        assert(phase_coder_format_sym_slice_json("parse_expr", &sl, 0ULL, jbuf, 16u) == -1);
+        assert(phase_coder_format_sym_slice_json(NULL, &sl, 0ULL, jbuf, sizeof(jbuf)) == -1);
+        assert(phase_coder_format_sym_slice_json("parse_expr", NULL, 0ULL, jbuf, sizeof(jbuf)) == -1);
+        assert(phase_coder_format_sym_slice_json("parse_expr", &sl, 0ULL, NULL, sizeof(jbuf)) == -1);
+        phase_sym_slice_t bad = { 0u, 10u, 50u, 10u };
+        assert(phase_coder_format_sym_slice_json("bad", &bad, 0ULL, jbuf, sizeof(jbuf)) == -1);
+        printf("[PASS] sym_slice_json: ok=%d B (escaped=OK, trunc_guard=OK, null_order_guards=5/5)\n", n);
+    }
     return 0;
 }
