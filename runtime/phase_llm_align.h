@@ -120,6 +120,18 @@ phase_align_pref_out_t phase_align_kto_loss(
     bool is_desirable
 );
 
+
+/* 5. ORPO (Odds-Ratio Preference Optimization, Hong et al. 2024; ref-free, single-stage).
+ * Operates on length-normalized average log-probabilities avg_logp_w, avg_logp_l in (-inf, 0). */
+double phase_orpo_loss_grad(
+    double avg_logp_w,
+    double avg_logp_l,
+    double lambda_or,
+    double *out_grad_w,
+    double *out_grad_l,
+    double *out_log_odds_ratio
+);
+
 #ifdef __cplusplus
 }
 #endif

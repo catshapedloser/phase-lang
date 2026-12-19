@@ -180,6 +180,39 @@ int main(void) {
         assert(isfinite(sink));
         printf("[PASS] kto_bench (1M ops): kto=%.2f ns/op (unpaired binary)\n", kns);
     }
+    {
+        /* ORPO odds-ratio loss + analytic gradient vs central finite difference */
+        double lw = -0.35, ll = -0.95, lam = 0.5, gw = 0.0, gl = 0.0, delta = 0.0;
+        double loss = phase_orpo_loss_grad(lw, ll, lam, &gw, &gl, &delta);
+        double eps = 1e-6;
+        double fdw = (phase_orpo_loss_grad(lw + eps, ll, lam, NULL, NULL, NULL) -
+                      phase_orpo_loss_grad(lw - eps, ll, lam, NULL, NULL, NULL)) / (2.0 * eps);
+        double fdl = (phase_orpo_loss_grad(lw, ll + eps, lam, NULL, NULL, NULL) -
+                      phase_orpo_loss_grad(lw, ll - eps, lam, NULL, NULL, NULL)) / (2.0 * eps);
+        double err_w = fabs(gw - fdw);
+        double err_l = fabs(gl - fdl);
+        double max_err = err_w > err_l ? err_w : err_l;
+        assert(isfinite(loss) && isfinite(gw) && isfinite(gl) && delta > 0.0);
+        assert(max_err < 1e-8);
+        /* Extreme finite boundary safety */
+        double egw = 0.0, egl = 0.0, ed = 0.0;
+        double eloss = phase_orpo_loss_grad(-1000.0, -1e-12, lam, &egw, &egl, &ed);
+        assert(isfinite(eloss) && isfinite(egw) && isfinite(egl) && isfinite(ed));
+        printf("[PASS] orpo_loss_grad: loss=%.6f log_or=%.4f max|a-fd|=%.2e (ref-free, extreme_finite=OK)\n",
+               loss, delta, max_err);
+        /* 1M-op ORPO throughput benchmark */
+        struct timespec ot0, ot1;
+        clock_gettime(CLOCK_MONOTONIC, &ot0);
+        volatile double osink = 0.0;
+        for (int k = 0; k < 1000000; ++k) {
+            double o_gw = 0.0, o_gl = 0.0;
+            osink += phase_orpo_loss_grad(-0.35 - 1e-7 * (double)(k & 255), -0.95, lam, &o_gw, &o_gl, NULL);
+        }
+        clock_gettime(CLOCK_MONOTONIC, &ot1);
+        double ons = ((double)(ot1.tv_sec - ot0.tv_sec) * 1e9 + (double)(ot1.tv_nsec - ot0.tv_nsec)) / 1e6;
+        (void)osink;
+        printf("[PASS] orpo_bench (1M ops): orpo=%.2f ns/op (ref-free odds-ratio)\n", ons);
+    }
     printf("ALL_ALIGN_TESTS=PASS\n");
     return 0;
 }

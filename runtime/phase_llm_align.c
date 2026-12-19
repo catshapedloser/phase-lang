@@ -183,3 +183,54 @@ phase_align_pref_out_t phase_align_kto_loss(
     out.win = (z > 0.0);
     return out;
 }
+
+/* 5. ORPO (Odds-Ratio Preference Optimization, Hong et al. 2024) */
+static double phase_safe_softplus(double x) {
+    if (x > 30.0) return x;
+    if (x < -30.0) return exp(x);
+    return log1p(exp(x));
+}
+
+static double phase_safe_sigmoid(double x) {
+    if (x >= 0.0) {
+        double e = exp(-x);
+        return 1.0 / (1.0 + e);
+    } else {
+        double e = exp(x);
+        return e / (1.0 + e);
+    }
+}
+
+double phase_orpo_loss_grad(
+    double avg_logp_w,
+    double avg_logp_l,
+    double lambda_or,
+    double *out_grad_w,
+    double *out_grad_l,
+    double *out_log_odds_ratio
+) {
+    /* Clamp away from p=0 and p=1 for exact finite odds/gradients */
+    const double lp_min = -40.0;
+    const double lp_max = -1e-6;
+    double lw = avg_logp_w;
+    double ll = avg_logp_l;
+    if (lw < lp_min) lw = lp_min;
+    if (lw > lp_max) lw = lp_max;
+    if (ll < lp_min) ll = lp_min;
+    if (ll > lp_max) ll = lp_max;
+
+    double pw = exp(lw);
+    double pl = exp(ll);
+    double om_w = 1.0 - pw;
+    double om_l = 1.0 - pl;
+    double log_odds_w = lw - log(om_w);
+    double log_odds_l = ll - log(om_l);
+    double delta = log_odds_w - log_odds_l;
+
+    double loss = lambda_or * phase_safe_softplus(-delta);
+    double d_sp = -lambda_or * phase_safe_sigmoid(-delta);
+    if (out_grad_w) *out_grad_w = d_sp / om_w;
+    if (out_grad_l) *out_grad_l = -d_sp / om_l;
+    if (out_log_odds_ratio) *out_log_odds_ratio = delta;
+    return loss;
+}
