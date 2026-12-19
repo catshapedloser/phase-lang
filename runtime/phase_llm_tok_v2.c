@@ -232,19 +232,23 @@ int phase_tok_v2_encode(
     size_t n = pretokenize_atomic(tok, input, input_len, out_ids, out_cap);
     if (n == (size_t)-1) return -1;
 
-    /* Exact active-token + 2048-bit adjacent-pair Bloom filter (zero false negatives).
-     * Skips merges whose (left, right) adjacent pair cannot exist in out_ids in O(1),
-     * preserving 100% bit-identical BPE merge output. */
+    /* Exact active-token + 32768-bit (4 KB L1-resident) 2-hash Bloom filter.
+     * Avoids the ~91% saturation seen with 2048 bits on V=2048 documents while
+     * preserving 100% bit-identical BPE merge output (zero false negatives). */
     uint64_t present[PHASE_TOK_V2_MAX_VOCAB / 64u];
-    uint64_t pair_bits[32]; /* 2048 bits on stack */
+    uint64_t pair_bits[512]; /* 32768 bits = 4 KB on stack */
     memset(present, 0, sizeof(present));
     memset(pair_bits, 0, sizeof(pair_bits));
     for (size_t i = 0u; i < n; i++) {
         uint16_t id = out_ids[i];
         present[id >> 6u] |= (1ULL << (id & 63u));
         if (i + 1u < n) {
-            uint32_t ph = (((uint32_t)id * 2654435761u) ^ ((uint32_t)out_ids[i + 1u] * 2246822519u)) & 2047u;
-            pair_bits[ph >> 6u] |= (1ULL << (ph & 63u));
+            uint32_t a = (uint32_t)id;
+            uint32_t b = (uint32_t)out_ids[i + 1u];
+            uint32_t h1 = ((a * 2654435761u) ^ (b * 2246822519u)) & 32767u;
+            uint32_t h2 = ((a * 3266489917u) ^ (b * 668265263u)) & 32767u;
+            pair_bits[h1 >> 6u] |= (1ULL << (h1 & 63u));
+            pair_bits[h2 >> 6u] |= (1ULL << (h2 & 63u));
         }
     }
 
@@ -255,8 +259,12 @@ int phase_tok_v2_encode(
             ((present[rb >> 6u] >> (rb & 63u)) & 1ULL) == 0ULL) {
             continue;
         }
-        uint32_t qh = (((uint32_t)la * 2654435761u) ^ ((uint32_t)rb * 2246822519u)) & 2047u;
-        if (((pair_bits[qh >> 6u] >> (qh & 63u)) & 1ULL) == 0ULL) {
+        uint32_t a = (uint32_t)la;
+        uint32_t b = (uint32_t)rb;
+        uint32_t q1 = ((a * 2654435761u) ^ (b * 2246822519u)) & 32767u;
+        uint32_t q2 = ((a * 3266489917u) ^ (b * 668265263u)) & 32767u;
+        if (((pair_bits[q1 >> 6u] >> (q1 & 63u)) & 1ULL) == 0ULL ||
+            ((pair_bits[q2 >> 6u] >> (q2 & 63u)) & 1ULL) == 0ULL) {
             continue;
         }
         uint16_t mg = tok->merges[m].merged;
@@ -267,12 +275,20 @@ int phase_tok_v2_encode(
         while (r < n) {
             if (r + 1u < n && out_ids[r] == la && out_ids[r + 1u] == rb) {
                 if (w > 0u) {
-                    uint32_t p1 = (((uint32_t)out_ids[w - 1u] * 2654435761u) ^ ((uint32_t)mg * 2246822519u)) & 2047u;
+                    uint32_t pa = (uint32_t)out_ids[w - 1u];
+                    uint32_t pb = (uint32_t)mg;
+                    uint32_t p1 = ((pa * 2654435761u) ^ (pb * 2246822519u)) & 32767u;
+                    uint32_t p2 = ((pa * 3266489917u) ^ (pb * 668265263u)) & 32767u;
                     pair_bits[p1 >> 6u] |= (1ULL << (p1 & 63u));
+                    pair_bits[p2 >> 6u] |= (1ULL << (p2 & 63u));
                 }
                 out_ids[w++] = mg;
                 if (r + 2u < n) {
-                    uint32_t p2 = (((uint32_t)mg * 2654435761u) ^ ((uint32_t)out_ids[r + 2u] * 2246822519u)) & 2047u;
+                    uint32_t pa = (uint32_t)mg;
+                    uint32_t pb = (uint32_t)out_ids[r + 2u];
+                    uint32_t p1 = ((pa * 2654435761u) ^ (pb * 2246822519u)) & 32767u;
+                    uint32_t p2 = ((pa * 3266489917u) ^ (pb * 668265263u)) & 32767u;
+                    pair_bits[p1 >> 6u] |= (1ULL << (p1 & 63u));
                     pair_bits[p2 >> 6u] |= (1ULL << (p2 & 63u));
                 }
                 merged_any = 1;
