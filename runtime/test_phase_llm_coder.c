@@ -219,5 +219,29 @@ int main(void) {
         assert(phase_coder_format_patch_receipt_json(NULL, rbuf, sizeof(rbuf)) == -1);
         printf("[PASS] patch_receipt_json: ok=%d B (changed=true), rollback=%d B (changed=false), guards=OK\n", rn, fn);
     }
+    {
+        /* Zero-alloc JSON symbol index serializer + guards */
+        const char *sample = "struct Pair { a: i64 }\nenum Mode { Fast }\nfn run() -> i64 { return 0 }\n";
+        phase_coder_index_t sidx;
+        size_t scount = phase_coder_index_buf(&sidx, sample, strlen(sample));
+        assert(scount == 3u);
+        char jbuf[512];
+        int jn = phase_coder_format_sym_index_json(&sidx, jbuf, sizeof(jbuf));
+        assert(jn > 0 && (size_t)jn < sizeof(jbuf));
+        assert(jbuf[0] == '[' && jbuf[jn - 1] == ']');
+        assert(strstr(jbuf, "\"name\":\"Pair\",\"kind\":\"struct\",\"line\":1") != NULL);
+        assert(strstr(jbuf, "\"name\":\"Mode\",\"kind\":\"enum\",\"line\":2") != NULL);
+        assert(strstr(jbuf, "\"name\":\"run\",\"kind\":\"fn\",\"line\":3") != NULL);
+        /* Empty index returns "[]" */
+        phase_coder_index_t empty_idx;
+        empty_idx.count = 0u;
+        int en = phase_coder_format_sym_index_json(&empty_idx, jbuf, sizeof(jbuf));
+        assert(en == 2 && strcmp(jbuf, "[]") == 0);
+        /* NULL and truncation guards */
+        char tiny[8];
+        assert(phase_coder_format_sym_index_json(NULL, jbuf, sizeof(jbuf)) == -1);
+        assert(phase_coder_format_sym_index_json(&sidx, tiny, sizeof(tiny)) == -1);
+        printf("[PASS] sym_index_json: 3 syms=%d B, empty=\"[]\", guards=OK\n", jn);
+    }
     return 0;
 }

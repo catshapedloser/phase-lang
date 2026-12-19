@@ -153,6 +153,16 @@ int phase_coder_format_patch_receipt_json(
     size_t out_cap
 );
 
+
+/* Formats a compact, zero-alloc JSON array of indexed symbols
+ * ([{"name":"...","kind":"fn|struct|enum","line":N,"offset":O,"hash":"..."}]).
+ * Returns bytes written (excluding NUL), or -1 on invalid args / truncation. */
+int phase_coder_format_sym_index_json(
+    const phase_coder_index_t *idx,
+    char *out_buf,
+    size_t out_cap
+);
+
 #ifdef __cplusplus
 }
 #endif

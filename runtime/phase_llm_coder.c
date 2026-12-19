@@ -389,3 +389,42 @@ int phase_coder_format_patch_receipt_json(
     if (n < 0 || (size_t)n >= out_cap) return -1;
     return n;
 }
+
+static const char *phase_sym_kind_str(phase_sym_kind_t k) {
+    switch (k) {
+        case PHASE_SYM_FN:     return "fn";
+        case PHASE_SYM_STRUCT: return "struct";
+        case PHASE_SYM_ENUM:   return "enum";
+        default:               return "unknown";
+    }
+}
+
+int phase_coder_format_sym_index_json(
+    const phase_coder_index_t *idx,
+    char *out_buf,
+    size_t out_cap
+) {
+    if (!idx || !out_buf || out_cap < 3u) return -1;
+    size_t pos = 0u;
+    out_buf[pos++] = '[';
+    for (size_t i = 0u; i < idx->count; ++i) {
+        const phase_sym_entry_t *e = &idx->syms[i];
+        int n = snprintf(
+            out_buf + pos,
+            out_cap - pos,
+            "%s{\"name\":\"%s\",\"kind\":\"%s\",\"line\":%u,\"offset\":%u,\"hash\":\"%016llx\"}",
+            (i == 0u) ? "" : ",",
+            e->name,
+            phase_sym_kind_str(e->kind),
+            e->line,
+            e->offset,
+            (unsigned long long)e->hash
+        );
+        if (n < 0 || (size_t)n >= out_cap - pos) return -1;
+        pos += (size_t)n;
+    }
+    if (pos + 2u > out_cap) return -1;
+    out_buf[pos++] = ']';
+    out_buf[pos] = '\0';
+    return (int)pos;
+}
