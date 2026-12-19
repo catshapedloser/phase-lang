@@ -129,6 +129,10 @@ phase_moe_balance_stats_t phase_moe_router_stats(const phase_moe_router_t *r) {
     return st;
 }
 
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 void phase_moe_ternary_forward(
     const phase_moe_ternary_expert_t *e,
     const float *x,
@@ -139,11 +143,25 @@ void phase_moe_ternary_forward(
     float sc = e->scale;
     for (uint32_t o = 0u; o < dout; ++o) {
         const int8_t *row = e->w + (size_t)o * din;
+        uint32_t i = 0u;
         float acc = 0.0f;
-        for (uint32_t i = 0u; i < din; ++i) {
-            int8_t tv = row[i];
-            if (tv > 0) acc += x[i];
-            else if (tv < 0) acc -= x[i];
+#if defined(__ARM_NEON) || defined(__aarch64__)
+        float32x4_t acc0 = vdupq_n_f32(0.0f);
+        float32x4_t acc1 = vdupq_n_f32(0.0f);
+        for (; i + 8u <= din; i += 8u) {
+            int8x8_t w8 = vld1_s8(row + i);
+            int16x8_t w16 = vmovl_s8(w8);
+            int32x4_t w_lo = vmovl_s16(vget_low_s16(w16));
+            int32x4_t w_hi = vmovl_s16(vget_high_s16(w16));
+            float32x4_t wf_lo = vcvtq_f32_s32(w_lo);
+            float32x4_t wf_hi = vcvtq_f32_s32(w_hi);
+            acc0 = vfmaq_f32(acc0, wf_lo, vld1q_f32(x + i));
+            acc1 = vfmaq_f32(acc1, wf_hi, vld1q_f32(x + i + 4u));
+        }
+        acc = vaddvq_f32(vaddq_f32(acc0, acc1));
+#endif
+        for (; i < din; ++i) {
+            acc += (float)row[i] * x[i];
         }
         out[o] = acc * sc;
     }
