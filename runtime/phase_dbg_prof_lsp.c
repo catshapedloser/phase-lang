@@ -577,3 +577,38 @@ int phase_lsp_format_hover_frame(
     if (total < 0 || (size_t)total >= out_cap) return -1;
     return total;
 }
+
+int phase_lsp_format_definition_frame(
+    uint32_t req_id,
+    const char *target_uri,
+    PhaseLspPos start,
+    PhaseLspPos end,
+    char *out_buf,
+    size_t out_cap
+) {
+    if (!target_uri || !out_buf || out_cap == 0u) return -1;
+    char body[512];
+    int body_len = snprintf(
+        body,
+        sizeof(body),
+        "{\"jsonrpc\":\"2.0\",\"id\":%u,\"result\":{\"uri\":\"%s\","
+        "\"range\":{\"start\":{\"line\":%u,\"character\":%u},"
+        "\"end\":{\"line\":%u,\"character\":%u}}}}",
+        req_id,
+        target_uri,
+        start.line,
+        start.character,
+        end.line,
+        end.character
+    );
+    if (body_len < 0 || (size_t)body_len >= sizeof(body)) return -1;
+    int total = snprintf(
+        out_buf,
+        out_cap,
+        "Content-Length: %d\r\n\r\n%s",
+        body_len,
+        body
+    );
+    if (total < 0 || (size_t)total >= out_cap) return -1;
+    return total;
+}

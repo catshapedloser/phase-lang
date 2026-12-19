@@ -295,6 +295,35 @@ int main(void) {
         double avg_us = ((double)(t1 - t0) / 1000.0) / (double)iters;
         printf("PASS lsp_hover_frame (frame=%d B, trunc_guard=OK, parse_rt=OK, avg=%.3f us/req)\n", hlen, avg_us);
     }
+    {
+        /* Zero-alloc LSP 3.18 textDocument/definition frame + parse_frame round-trip + bench */
+        char dbuf[512];
+        PhaseLspPos s = {41u, 3u};
+        PhaseLspPos e = {41u, 15u};
+        int dn = phase_lsp_format_definition_frame(7u, "file:///src/main.ph", s, e, dbuf, sizeof(dbuf));
+        assert(dn > 0 && (size_t)dn < sizeof(dbuf));
+        const char *body = NULL;
+        size_t blen = 0u;
+        assert(phase_lsp_parse_frame(dbuf, (size_t)dn, &body, &blen) == 0);
+        assert(strstr(body, "\"id\":7") != NULL);
+        assert(strstr(body, "\"uri\":\"file:///src/main.ph\"") != NULL);
+        assert(strstr(body, "\"line\":41,\"character\":3") != NULL);
+        assert(strstr(body, "\"line\":41,\"character\":15") != NULL);
+        /* Guards */
+        char tiny[32];
+        assert(phase_lsp_format_definition_frame(7u, NULL, s, e, dbuf, sizeof(dbuf)) == -1);
+        assert(phase_lsp_format_definition_frame(7u, "file:///a.ph", s, e, tiny, sizeof(tiny)) == -1);
+        struct timespec dt0, dt1;
+        clock_gettime(CLOCK_MONOTONIC, &dt0);
+        volatile int dsink = 0;
+        for (int i = 0; i < 100000; ++i) {
+            dsink += phase_lsp_format_definition_frame((uint32_t)i, "file:///src/main.ph", s, e, dbuf, sizeof(dbuf));
+        }
+        clock_gettime(CLOCK_MONOTONIC, &dt1);
+        double avg_us = ((double)(dt1.tv_sec - dt0.tv_sec) * 1e6 + (double)(dt1.tv_nsec - dt0.tv_nsec) * 1e-3) / 100000.0;
+        assert(dsink > 0);
+        printf("PASS lsp_definition_frame (frame=%d B, trunc_guard=OK, parse_rt=OK, avg=%.3f us/req)\n", dn, avg_us);
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }

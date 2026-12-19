@@ -234,6 +234,21 @@ int phase_lsp_format_hover_frame(
     size_t out_cap
 );
 
+
+/*
+ * Formats a zero-alloc LSP 3.18 Content-Length framed textDocument/definition
+ * Location JSON-RPC response returning target URI and range.
+ * Returns total bytes written (excluding NUL), or -1 on invalid args / truncation.
+ */
+int phase_lsp_format_definition_frame(
+    uint32_t req_id,
+    const char *target_uri,
+    PhaseLspPos start,
+    PhaseLspPos end,
+    char *out_buf,
+    size_t out_cap
+);
+
 #ifdef __cplusplus
 }
 #endif
