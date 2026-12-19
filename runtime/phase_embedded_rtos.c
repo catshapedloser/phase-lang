@@ -1,10 +1,29 @@
 #include "phase_embedded_rtos.h"
 
+#if defined(__STDC_HOSTED__) && __STDC_HOSTED__
 #include <string.h>
+#define PHASE_RTOS_MEMSET memset
+#define PHASE_RTOS_MEMCPY memcpy
+#else
+static void *phase_rtos_memset(void *dst, int val, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    uint8_t b = (uint8_t)val;
+    for (size_t i = 0; i < n; ++i) d[i] = b;
+    return dst;
+}
+static void *phase_rtos_memcpy(void *dst, const void *src, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    for (size_t i = 0; i < n; ++i) d[i] = s[i];
+    return dst;
+}
+#define PHASE_RTOS_MEMSET phase_rtos_memset
+#define PHASE_RTOS_MEMCPY phase_rtos_memcpy
+#endif
 
 void phase_rtos_sched_init(phase_rtos_sched_t *s) {
     if (s == NULL) return;
-    memset(s, 0, sizeof(*s));
+    PHASE_RTOS_MEMSET(s, 0, sizeof(*s));
 }
 
 bool phase_rtos_set_ready(phase_rtos_sched_t *s, uint32_t prio) {
@@ -121,15 +140,15 @@ size_t phase_isr_ring_push_batch(phase_isr_ring_t *q, const uint8_t *data, size_
     size_t free_space = (used >= cap) ? 0u : (cap - used);
     size_t n = (len <= free_space) ? len : free_space;
     if (n < len) {
-        atomic_fetch_add_explicit(&q->drops, (uint64_t)(len - n), memory_order_relaxed);
+        atomic_fetch_add_explicit(&q->drops, (size_t)(len - n), memory_order_relaxed);
     }
     if (n == 0u) return 0u;
     size_t idx = head & q->mask;
     size_t first = cap - idx;
     if (first > n) first = n;
-    memcpy(q->buf + idx, data, first);
+    PHASE_RTOS_MEMCPY(q->buf + idx, data, first);
     if (n > first) {
-        memcpy(q->buf, data + first, n - first);
+        PHASE_RTOS_MEMCPY(q->buf, data + first, n - first);
     }
     atomic_store_explicit(&q->head, head + n, memory_order_release);
     return n;
@@ -146,9 +165,9 @@ size_t phase_isr_ring_pop_batch(phase_isr_ring_t *q, uint8_t *out, size_t max_le
     size_t idx = tail & q->mask;
     size_t first = cap - idx;
     if (first > n) first = n;
-    memcpy(out, q->buf + idx, first);
+    PHASE_RTOS_MEMCPY(out, q->buf + idx, first);
     if (n > first) {
-        memcpy(out + first, q->buf, n - first);
+        PHASE_RTOS_MEMCPY(out + first, q->buf, n - first);
     }
     atomic_store_explicit(&q->tail, tail + n, memory_order_release);
     return n;

@@ -47,7 +47,7 @@ typedef struct phase_isr_ring {
     size_t mask; /* cap - 1 */
     _Atomic size_t head;
     _Atomic size_t tail;
-    _Atomic uint64_t drops;
+    _Atomic size_t drops;
 } phase_isr_ring_t;
 
 bool phase_isr_ring_init(phase_isr_ring_t *q, uint8_t *backing, size_t cap_pow2);
