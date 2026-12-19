@@ -85,6 +85,22 @@ phase_align_pref_out_t phase_align_simpo_loss(
     double gamma
 );
 
+
+/*
+ * Identity Preference Optimization (IPO) loss + analytic gradients (zero exp()).
+ *   delta  = (logp_w - ref_logp_w) - (logp_l - ref_logp_l)
+ *   target = 1 / (2 * beta)
+ *   loss   = (delta - target)^2
+ * Avoids unbounded DPO reward-margin overfitting on deterministic compiler pairs.
+ */
+phase_align_pref_out_t phase_align_ipo_loss(
+    double logp_w,
+    double logp_l,
+    double ref_logp_w,
+    double ref_logp_l,
+    double beta
+);
+
 #ifdef __cplusplus
 }
 #endif

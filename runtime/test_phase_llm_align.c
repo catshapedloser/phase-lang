@@ -118,6 +118,33 @@ int main(void) {
     test_dpo_finite_diff();
     test_simpo_finite_diff();
     bench_pref_losses();
+    {
+        double lw = -1.2, ll = -2.5, rw = -1.4, rl = -2.2, beta = 0.5;
+        double eps = 1e-6;
+        phase_align_pref_out_t o = phase_align_ipo_loss(lw, ll, rw, rl, beta);
+        double fd_w = (phase_align_ipo_loss(lw + eps, ll, rw, rl, beta).loss -
+                       phase_align_ipo_loss(lw - eps, ll, rw, rl, beta).loss) / (2.0 * eps);
+        double fd_l = (phase_align_ipo_loss(lw, ll + eps, rw, rl, beta).loss -
+                       phase_align_ipo_loss(lw, ll - eps, rw, rl, beta).loss) / (2.0 * eps);
+        double err_w = fabs(o.grad_logp_w - fd_w);
+        double err_l = fabs(o.grad_logp_l - fd_l);
+        double max_err = (err_w > err_l) ? err_w : err_l;
+        assert(o.win && max_err < 1e-9);
+        printf("[PASS] ipo_loss_grad: loss=%.6f margin=%.4f max|a-fd|=%.2e (zero-exp)\n",
+               o.loss, o.margin, max_err);
+        /* 1M-op timing */
+        volatile double sink = 0.0;
+        struct timespec it0, it1;
+        clock_gettime(CLOCK_MONOTONIC, &it0);
+        for (int k = 0; k < 1000000; ++k) {
+            phase_align_pref_out_t r = phase_align_ipo_loss(lw + 1e-7 * (double)(k & 7), ll, rw, rl, beta);
+            sink += r.loss;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &it1);
+        double ins = ((double)(it1.tv_sec - it0.tv_sec) * 1e9 + (double)(it1.tv_nsec - it0.tv_nsec)) / 1e6;
+        assert(isfinite(sink));
+        printf("[PASS] ipo_bench (1M ops): ipo=%.2f ns/op (zero-exp quadratic)\n", ins);
+    }
     printf("ALL_ALIGN_TESTS=PASS\n");
     return 0;
 }

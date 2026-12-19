@@ -126,3 +126,27 @@ phase_align_pref_out_t phase_align_simpo_loss(
     out.win = (z > 0.0);
     return out;
 }
+
+phase_align_pref_out_t phase_align_ipo_loss(
+    double logp_w,
+    double logp_l,
+    double ref_logp_w,
+    double ref_logp_l,
+    double beta
+) {
+    phase_align_pref_out_t out;
+    out.loss = 0.0;
+    out.margin = 0.0;
+    out.grad_logp_w = 0.0;
+    out.grad_logp_l = 0.0;
+    out.win = false;
+    if (!(beta > 0.0)) return out;
+    double delta = (logp_w - ref_logp_w) - (logp_l - ref_logp_l);
+    double diff = delta - (0.5 / beta);
+    out.loss = diff * diff;
+    out.margin = beta * delta;
+    out.grad_logp_w = 2.0 * diff;
+    out.grad_logp_l = -2.0 * diff;
+    out.win = (delta > 0.0);
+    return out;
+}
