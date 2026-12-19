@@ -313,6 +313,9 @@ int main(void) {
             u[i]  = -1.0f + 2.0f * (float)((i * 7u) & 255u) / 255.0f;
             dy[i] = 0.5f + (float)((i * 13u) & 63u) / 63.0f;
         }
+        /* Pre-fault all output buffers equally so timings measure compute/BW, not page faults */
+        phase_gpu_hswiglu_fwd_bwd_scalar(g, u, dy, y0, dg0, du0, N);
+        phase_gpu_hswiglu_fwd_bwd_simd(g, u, dy, y1, dg1, du1, N);
         double t0 = now_ms();
         phase_gpu_hswiglu_fwd_bwd_scalar(g, u, dy, y0, dg0, du0, N);
         double ms_sc = now_ms() - t0;

@@ -894,28 +894,31 @@ double phase_gpu_hswiglu_fwd_bwd_simd(
     const float32x4_t v_three = vdupq_n_f32(3.0f);
     const float32x4_t v_nthree = vdupq_n_f32(-3.0f);
     const float32x4_t v_inv6 = vdupq_n_f32(1.0f / 6.0f);
-    float64x2_t acc = vdupq_n_f64(0.0);
+    double sum = 0.0;
     size_t i = 0u;
-    for (; i + 4u <= n; i += 4u) {
-        float32x4_t g = vld1q_f32(gate + i);
-        float32x4_t u = vld1q_f32(up + i);
-        float32x4_t d = vld1q_f32(dy + i);
-        float32x4_t h = vmulq_f32(vaddq_f32(g, v_three), v_inv6);
-        h = vminq_f32(vmaxq_f32(h, v_zero), v_one);
-        float32x4_t gh = vmulq_f32(g, h);
-        float32x4_t yi = vmulq_f32(gh, u);
-        /* branchless derivative d(g*h)/dg */
-        float32x4_t dgh_mid = vmulq_f32(vmlaq_f32(v_three, v_two, g), v_inv6);
-        uint32x4_t m_le = vcleq_f32(g, v_nthree);
-        uint32x4_t m_ge = vcgeq_f32(g, v_three);
-        float32x4_t dgh = vbslq_f32(m_le, v_zero, vbslq_f32(m_ge, v_one, dgh_mid));
-        vst1q_f32(y + i, yi);
-        vst1q_f32(dg + i, vmulq_f32(vmulq_f32(d, u), dgh));
-        vst1q_f32(du + i, vmulq_f32(d, gh));
-        acc = vaddq_f64(acc, vcvt_f64_f32(vget_low_f32(yi)));
-        acc = vaddq_f64(acc, vcvt_f64_f32(vget_high_f32(yi)));
+    while (i + 4u <= n) {
+        size_t chunk_end = i + 1024u;
+        if (chunk_end > n) chunk_end = n;
+        float32x4_t acc32 = vdupq_n_f32(0.0f);
+        for (; i + 4u <= chunk_end; i += 4u) {
+            float32x4_t g = vld1q_f32(gate + i);
+            float32x4_t u = vld1q_f32(up + i);
+            float32x4_t d = vld1q_f32(dy + i);
+            float32x4_t h = vmulq_f32(vaddq_f32(g, v_three), v_inv6);
+            h = vminq_f32(vmaxq_f32(h, v_zero), v_one);
+            float32x4_t gh = vmulq_f32(g, h);
+            float32x4_t yi = vmulq_f32(gh, u);
+            float32x4_t dgh_mid = vmulq_f32(vmlaq_f32(v_three, v_two, g), v_inv6);
+            uint32x4_t m_le = vcleq_f32(g, v_nthree);
+            uint32x4_t m_ge = vcgeq_f32(g, v_three);
+            float32x4_t dgh = vbslq_f32(m_le, v_zero, vbslq_f32(m_ge, v_one, dgh_mid));
+            vst1q_f32(y + i, yi);
+            vst1q_f32(dg + i, vmulq_f32(vmulq_f32(d, u), dgh));
+            vst1q_f32(du + i, vmulq_f32(d, gh));
+            acc32 = vaddq_f32(acc32, yi);
+        }
+        sum += (double)vaddvq_f32(acc32);
     }
-    double sum = vgetq_lane_f64(acc, 0) + vgetq_lane_f64(acc, 1);
     const float inv6 = 1.0f / 6.0f;
     for (; i < n; ++i) {
         float g = gate[i];
