@@ -64,21 +64,20 @@ pub fn saturate(
         if eg.total_nodes() >= cfg.max_nodes {
             break;
         }
-        let mut iter_records = Vec::new();
+        let prev_records = stats.records.len();
         for rule in rules {
             if eg.total_nodes() >= cfg.max_nodes {
                 break;
             }
             let recs = rule.apply(eg);
-            iter_records.extend(recs);
+            stats.records.extend(recs);
         }
         eg.rebuild();
         stats.iterations = iter + 1;
-        if iter_records.is_empty() {
+        if stats.records.len() == prev_records {
             stats.saturated = true;
             break;
         }
-        stats.records.extend(iter_records);
     }
     stats
 }
