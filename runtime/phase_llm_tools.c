@@ -119,12 +119,47 @@ bool phase_json_fsm_step(phase_json_fsm_t *fsm, uint8_t b) {
     return true;
 }
 
+static uint64_t g_json_allow_lut[12][4];
+static int g_json_lut_ready = 0;
+
+static void ensure_json_allow_lut(void) {
+    if (g_json_lut_ready) return;
+    for (int st = 0; st < 12; ++st) {
+        phase_json_fsm_t tmp;
+        tmp.state = (phase_json_state_t)st;
+        tmp.depth = 0u;
+        for (int w = 0; w < 4; ++w) {
+            uint64_t bits = 0ULL;
+            for (int bit = 0; bit < 64; ++bit) {
+                uint8_t b = (uint8_t)(w * 64 + bit);
+                if (phase_json_fsm_allow_byte(&tmp, b)) {
+                    bits |= (1ULL << bit);
+                }
+            }
+            g_json_allow_lut[st][w] = bits;
+        }
+    }
+    g_json_lut_ready = 1;
+}
+
 void phase_json_fsm_apply_mask(const phase_json_fsm_t *fsm, float *logits_256) {
     if (fsm == NULL || logits_256 == NULL) return;
-    for (uint32_t b = 0u; b < 256u; ++b) {
-        if (!phase_json_fsm_allow_byte(fsm, (uint8_t)b)) {
-            logits_256[b] = -1e30f;
-        }
+    int st = (int)fsm->state;
+    if (st < 0 || st >= 12) st = (int)PHASE_JSON_ERROR;
+    ensure_json_allow_lut();
+    uint64_t m0 = g_json_allow_lut[st][0];
+    uint64_t m1 = g_json_allow_lut[st][1];
+    uint64_t m2 = g_json_allow_lut[st][2];
+    uint64_t m3 = g_json_allow_lut[st][3];
+    if (st == (int)PHASE_JSON_EXPECT_VALUE && fsm->depth >= PHASE_JSON_MAX_DEPTH) {
+        m1 &= ~(1ULL << ('{' - 64));
+    }
+    const float neg_inf = -1e30f;
+    for (uint32_t i = 0u; i < 64u; ++i) {
+        if (!((m0 >> i) & 1ULL)) logits_256[i] = neg_inf;
+        if (!((m1 >> i) & 1ULL)) logits_256[i + 64u] = neg_inf;
+        if (!((m2 >> i) & 1ULL)) logits_256[i + 128u] = neg_inf;
+        if (!((m3 >> i) & 1ULL)) logits_256[i + 192u] = neg_inf;
     }
 }
 
