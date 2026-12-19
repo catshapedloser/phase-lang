@@ -1,0 +1,320 @@
+#include "phase_net_io.h"
+
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+static uint64_t xorshift64(uint64_t *s) {
+    uint64_t x = *s;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *s = x;
+    return x;
+}
+
+static double now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1e6 + (double)ts.tv_nsec / 1e3;
+}
+
+static int cmp_double(const void *a, const void *b) {
+    double da = *(const double *)a;
+    double db = *(const double *)b;
+    return (da > db) - (da < db);
+}
+
+static void test_pool(void) {
+    PhaseNetBufPool pool;
+    phase_net_pool_init(&pool);
+    assert(phase_net_pool_available(&pool) == PHASE_NET_POOL_SLOTS);
+
+    PhaseNetSlice slices[PHASE_NET_POOL_SLOTS];
+    for (uint32_t i = 0; i < PHASE_NET_POOL_SLOTS; ++i) {
+        assert(phase_net_pool_acquire(&pool, &slices[i]) == PHASE_NET_OK);
+        assert(slices[i].ptr != NULL);
+        slices[i].ptr[0] = (uint8_t)(i & 0xFFu);
+    }
+    assert(phase_net_pool_available(&pool) == 0);
+
+    PhaseNetSlice extra;
+    assert(phase_net_pool_acquire(&pool, &extra) == PHASE_NET_ERR_NOMEM);
+
+    PhaseNetSlice dup = slices[0];
+    assert(phase_net_pool_release(&pool, &slices[0]) == PHASE_NET_OK);
+    assert(phase_net_pool_release(&pool, &dup) == PHASE_NET_ERR_STATE);
+
+    for (uint32_t i = 1; i < PHASE_NET_POOL_SLOTS; ++i) {
+        assert(phase_net_pool_release(&pool, &slices[i]) == PHASE_NET_OK);
+    }
+    assert(phase_net_pool_available(&pool) == PHASE_NET_POOL_SLOTS);
+    printf("TEST pool: PASS (slots=%u, double-release caught)\n", PHASE_NET_POOL_SLOTS);
+}
+
+static void test_backpressure_window(void) {
+    PhaseAsyncStreamWindow w;
+    phase_stream_window_init(&w, 65535u);
+    assert(phase_stream_window_consume_send(&w, 60000u) == PHASE_NET_OK);
+    assert(w.send_window == 5535u);
+    assert(phase_stream_window_consume_send(&w, 6000u) == PHASE_NET_ERR_BACKPRESSURE);
+    assert(w.backpressure_stalls == 1u);
+    assert(phase_stream_window_credit_send(&w, 10000u) == PHASE_NET_OK);
+    assert(phase_stream_window_consume_send(&w, 6000u) == PHASE_NET_OK);
+    assert(phase_stream_window_credit_send(&w, 0x7FFFFFFFu) == PHASE_NET_ERR_PROTO);
+
+    assert(phase_stream_window_consume_recv(&w, 65535u) == PHASE_NET_OK);
+    assert(phase_stream_window_consume_recv(&w, 1u) == PHASE_NET_ERR_BACKPRESSURE);
+    assert(phase_stream_window_credit_recv(&w, 1024u) == PHASE_NET_OK);
+    assert(phase_stream_window_consume_recv(&w, 1024u) == PHASE_NET_OK);
+    printf("TEST backpressure_window: PASS (stalls=%u, sent=%llu, recvd=%llu)\n",
+           w.backpressure_stalls,
+           (unsigned long long)w.bytes_sent,
+           (unsigned long long)w.bytes_recvd);
+}
+
+static void test_h2_codec_and_fsm(void) {
+    uint8_t buf[256];
+    const uint8_t payload[] = "hello-phase-http2-zero-copy";
+    size_t written = 0;
+
+    assert(phase_h2_encode_frame(buf, sizeof(buf), PHASE_H2_DATA, PHASE_H2_FLAG_END_STREAM,
+                                 3u, payload, (uint32_t)sizeof(payload) - 1u, 16384u, &written) == PHASE_NET_OK);
+    assert(written == PHASE_H2_HEADER_LEN + sizeof(payload) - 1u);
+
+    PhaseH2Frame f;
+    size_t consumed = 0;
+    assert(phase_h2_decode_frame(buf, written, 16384u, &f, &consumed) == PHASE_NET_OK);
+    assert(consumed == written);
+    assert(f.type == PHASE_H2_DATA);
+    assert(f.stream_id == 3u);
+    assert(f.flags == PHASE_H2_FLAG_END_STREAM);
+    assert(f.length == sizeof(payload) - 1u);
+    assert(memcmp(f.payload, payload, f.length) == 0);
+    assert(f.payload == buf + PHASE_H2_HEADER_LEN); /* zero-copy view check */
+
+    /* RFC 9113 invalid cases */
+    assert(phase_h2_encode_frame(buf, sizeof(buf), PHASE_H2_DATA, 0, 0u, payload, 4u, 16384u, &written) == PHASE_NET_ERR_PROTO);
+    assert(phase_h2_encode_frame(buf, sizeof(buf), PHASE_H2_SETTINGS, 0, 1u, NULL, 0u, 16384u, &written) == PHASE_NET_ERR_PROTO);
+    assert(phase_h2_encode_frame(buf, sizeof(buf), PHASE_H2_PING, 0, 0u, payload, 7u, 16384u, &written) == PHASE_NET_ERR_PROTO);
+    assert(phase_h2_encode_frame(buf, sizeof(buf), PHASE_H2_PING, 0, 0u, payload, 8u, 16384u, &written) == PHASE_NET_OK);
+    assert(phase_h2_decode_frame(buf, 5u, 16384u, &f, &consumed) == PHASE_NET_ERR_BOUNDS);
+
+    /* Stream FSM lifecycle */
+    PhaseH2StreamState st = PHASE_H2_STREAM_IDLE;
+    assert(phase_h2_stream_step(&st, PHASE_H2_DATA, 0, 1) == PHASE_NET_ERR_STATE);
+    assert(phase_h2_stream_step(&st, PHASE_H2_HEADERS, PHASE_H2_FLAG_END_HEADERS, 1) == PHASE_NET_OK);
+    assert(st == PHASE_H2_STREAM_OPEN);
+    assert(phase_h2_stream_step(&st, PHASE_H2_DATA, PHASE_H2_FLAG_END_STREAM, 1) == PHASE_NET_OK);
+    assert(st == PHASE_H2_STREAM_HALF_CLOSED_LOCAL);
+    assert(phase_h2_stream_step(&st, PHASE_H2_DATA, 0, 1) == PHASE_NET_ERR_STATE);
+    assert(phase_h2_stream_step(&st, PHASE_H2_DATA, PHASE_H2_FLAG_END_STREAM, 0) == PHASE_NET_OK);
+    assert(st == PHASE_H2_STREAM_CLOSED);
+
+    printf("TEST h2_codec_and_fsm: PASS (zero-copy view verified)\n");
+}
+
+static void test_quic_varint_and_header(void) {
+    const uint64_t cases[] = {
+        0ULL, 1ULL, 63ULL, 64ULL, 16383ULL, 16384ULL,
+        1073741823ULL, 1073741824ULL, PHASE_QUIC_VARINT_MAX
+    };
+    const size_t expected_len[] = {1, 1, 1, 2, 2, 4, 4, 8, 8};
+
+    uint8_t buf[16];
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        size_t w = 0, c = 0;
+        uint64_t out = 0;
+        assert(phase_quic_varint_encode(cases[i], buf, sizeof(buf), &w) == PHASE_NET_OK);
+        assert(w == expected_len[i]);
+        assert(phase_quic_varint_decode(buf, w, &out, &c) == PHASE_NET_OK);
+        assert(c == w && out == cases[i]);
+        if (w > 1) {
+            assert(phase_quic_varint_decode(buf, w - 1, &out, &c) == PHASE_NET_ERR_BOUNDS);
+        }
+    }
+    size_t w = 0;
+    assert(phase_quic_varint_encode(PHASE_QUIC_VARINT_MAX + 1ULL, buf, sizeof(buf), &w) == PHASE_NET_ERR_PROTO);
+
+    /* QUIC v1 Long Header */
+    const uint8_t pkt_long[] = {
+        0xC0, 0x00, 0x00, 0x00, 0x01,
+        4, 0xAA, 0xBB, 0xCC, 0xDD,
+        2, 0x11, 0x22
+    };
+    PhaseQuicHeaderView hv;
+    assert(phase_quic_parse_header_view(pkt_long, sizeof(pkt_long), &hv) == PHASE_NET_OK);
+    assert(hv.is_long_header == 1 && hv.version == 1u);
+    assert(hv.dcid_len == 4 && hv.dcid[0] == 0xAA);
+    assert(hv.scid_len == 2 && hv.scid[1] == 0x22);
+
+    /* QUIC v1 Short Header */
+    const uint8_t pkt_short[] = {0x40, 0x01, 0x02};
+    assert(phase_quic_parse_header_view(pkt_short, sizeof(pkt_short), &hv) == PHASE_NET_OK);
+    assert(hv.is_long_header == 0);
+
+    /* Invalid fixed bit */
+    const uint8_t pkt_bad[] = {0x00, 0x01};
+    assert(phase_quic_parse_header_view(pkt_bad, sizeof(pkt_bad), &hv) == PHASE_NET_ERR_PROTO);
+
+    printf("TEST quic_varint_and_header: PASS (9/9 boundary round-trips)\n");
+}
+
+static void test_fuzz_malformed(void) {
+    uint64_t rng = 0xDEADBEEFCAFE1234ULL;
+    uint32_t h2_accepted = 0;
+    uint32_t quic_accepted = 0;
+    uint8_t buf[64];
+
+    for (uint32_t i = 0; i < 10000u; ++i) {
+        size_t len = (size_t)(xorshift64(&rng) % sizeof(buf));
+        for (size_t j = 0; j < len; ++j) {
+            buf[j] = (uint8_t)(xorshift64(&rng) & 0xFFu);
+        }
+        PhaseH2Frame f;
+        size_t consumed = 0;
+        if (phase_h2_decode_frame(buf, len, 16384u, &f, &consumed) == PHASE_NET_OK) {
+            assert(consumed <= len);
+            h2_accepted++;
+        }
+        PhaseQuicHeaderView hv;
+        if (phase_quic_parse_header_view(buf, len, &hv) == PHASE_NET_OK) {
+            quic_accepted++;
+        }
+    }
+    printf("TEST fuzz_malformed: PASS (10000 random bufs, h2_ok=%u, quic_ok=%u, 0 crashes)\n",
+           h2_accepted, quic_accepted);
+}
+
+static int send_all_nb(PhaseReactor *r, int fd, const uint8_t *buf, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = send(fd, buf + sent, len - sent, 0);
+        if (n > 0) {
+            sent += (size_t)n;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            PhaseReactorEvent ev[4];
+            if (phase_reactor_wait(r, ev, 4, 1000) < 0) return -1;
+        } else {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static int recv_all_nb(PhaseReactor *r, int fd, uint8_t *buf, size_t len) {
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = recv(fd, buf + got, len - got, 0);
+        if (n > 0) {
+            got += (size_t)n;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            PhaseReactorEvent ev[4];
+            if (phase_reactor_wait(r, ev, 4, 1000) < 0) return -1;
+        } else {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static void test_kqueue_loopback_h2_echo(void) {
+    const uint32_t N = 20000u;
+    const uint32_t PAYLOAD_LEN = 64u;
+    const size_t FRAME_LEN = PHASE_H2_HEADER_LEN + PAYLOAD_LEN;
+
+    int lfd = -1, sfd = -1, cfd = -1;
+    uint16_t port = 0;
+    assert(phase_net_tcp_loopback_pair(&lfd, &sfd, &cfd, &port) == PHASE_NET_OK);
+
+    PhaseReactor r;
+    assert(phase_reactor_init(&r) == PHASE_NET_OK);
+    assert(phase_reactor_add(&r, sfd, PHASE_EV_READ, &sfd) == PHASE_NET_OK);
+    assert(phase_reactor_add(&r, cfd, PHASE_EV_READ, &cfd) == PHASE_NET_OK);
+
+    PhaseNetBufPool pool;
+    phase_net_pool_init(&pool);
+    PhaseNetSlice tx_slice, rx_slice;
+    assert(phase_net_pool_acquire(&pool, &tx_slice) == PHASE_NET_OK);
+    assert(phase_net_pool_acquire(&pool, &rx_slice) == PHASE_NET_OK);
+
+    double *lat_us = (double *)malloc((size_t)N * sizeof(double));
+    assert(lat_us != NULL);
+
+    uint8_t payload[64];
+    uint64_t expected_chk = 14695981039346656037ULL;
+    uint64_t actual_chk = 14695981039346656037ULL;
+
+    double t_start = now_us();
+    for (uint32_t i = 0; i < N; ++i) {
+        for (uint32_t k = 0; k < PAYLOAD_LEN; ++k) {
+            payload[k] = (uint8_t)((i * 31u + k * 17u + 7u) & 0xFFu);
+        }
+        uint64_t ph = phase_net_fnv1a64(payload, PAYLOAD_LEN);
+        expected_chk ^= ph;
+        expected_chk *= 1099511628211ULL;
+
+        size_t written = 0;
+        assert(phase_h2_encode_frame(tx_slice.ptr, tx_slice.len, PHASE_H2_DATA, 0,
+                                     1u, payload, PAYLOAD_LEN, 16384u, &written) == PHASE_NET_OK);
+        assert(written == FRAME_LEN);
+
+        double rt0 = now_us();
+        assert(send_all_nb(&r, cfd, tx_slice.ptr, FRAME_LEN) == 0);
+        assert(recv_all_nb(&r, sfd, rx_slice.ptr, FRAME_LEN) == 0);
+
+        PhaseH2Frame srv_f;
+        size_t consumed = 0;
+        assert(phase_h2_decode_frame(rx_slice.ptr, FRAME_LEN, 16384u, &srv_f, &consumed) == PHASE_NET_OK);
+        assert(consumed == FRAME_LEN && srv_f.type == PHASE_H2_DATA && srv_f.length == PAYLOAD_LEN);
+
+        /* Echo back from server to client */
+        assert(send_all_nb(&r, sfd, rx_slice.ptr, FRAME_LEN) == 0);
+        assert(recv_all_nb(&r, cfd, rx_slice.ptr, FRAME_LEN) == 0);
+
+        PhaseH2Frame cli_f;
+        assert(phase_h2_decode_frame(rx_slice.ptr, FRAME_LEN, 16384u, &cli_f, &consumed) == PHASE_NET_OK);
+        assert(consumed == FRAME_LEN && cli_f.length == PAYLOAD_LEN);
+        lat_us[i] = now_us() - rt0;
+
+        uint64_t rh = phase_net_fnv1a64(cli_f.payload, cli_f.length);
+        actual_chk ^= rh;
+        actual_chk *= 1099511628211ULL;
+    }
+    double total_ms = (now_us() - t_start) / 1000.0;
+    assert(expected_chk == actual_chk);
+
+    qsort(lat_us, N, sizeof(double), cmp_double);
+    double p50 = lat_us[N / 2];
+    double p95 = lat_us[(size_t)((double)N * 0.95)];
+    double p99 = lat_us[(size_t)((double)N * 0.99)];
+    double fps = (double)N / (total_ms / 1000.0);
+
+    printf("TEST kqueue_loopback_h2_echo: PASS (port=%u, backend=%s, frames=%u, total=%.3f ms, %.0f rtt/s, p50=%.2f us, p95=%.2f us, p99=%.2f us, chk=0x%016llx)\n",
+           port, r.is_kqueue ? "kqueue" : "epoll", N, total_ms, fps, p50, p95, p99,
+           (unsigned long long)actual_chk);
+
+    free(lat_us);
+    assert(phase_net_pool_release(&pool, &tx_slice) == PHASE_NET_OK);
+    assert(phase_net_pool_release(&pool, &rx_slice) == PHASE_NET_OK);
+    phase_reactor_close(&r);
+    close(cfd);
+    close(sfd);
+    close(lfd);
+}
+
+int main(void) {
+    test_pool();
+    test_backpressure_window();
+    test_h2_codec_and_fsm();
+    test_quic_varint_and_header();
+    test_fuzz_malformed();
+    test_kqueue_loopback_h2_echo();
+    printf("ALL phase_net_io TESTS PASSED\n");
+    return 0;
+}
