@@ -501,3 +501,29 @@ int phase_coder_format_repair_step_json(
     if (n < 0 || (size_t)n >= out_cap) return -1;
     return n;
 }
+
+int phase_coder_verify_patch_bounds(
+    uint32_t orig_lines,
+    uint32_t start_line,
+    uint32_t end_line,
+    uint32_t replacement_lines,
+    uint32_t max_delta_lines,
+    uint32_t max_deleted_lines
+) {
+    if (orig_lines == 0u || start_line == 0u || end_line < start_line) {
+        return -1;
+    }
+    if (end_line > orig_lines) {
+        return -2;
+    }
+    uint32_t span_lines = (end_line - start_line) + 1u;
+    if (replacement_lines > span_lines &&
+        (replacement_lines - span_lines) > max_delta_lines) {
+        return -3;
+    }
+    if (span_lines > replacement_lines &&
+        (span_lines - replacement_lines) > max_deleted_lines) {
+        return -4;
+    }
+    return 0;
+}

@@ -189,6 +189,20 @@ int phase_coder_format_repair_step_json(
     size_t out_cap
 );
 
+
+/* Verifies minimal-patch line bounds and rewrite budgets before applying an
+ * agent-synthesized edit. Returns 0 on OK, -1 on invalid args, -2 on
+ * out-of-bounds line range, -3 if added/net growth exceeds max_delta_lines,
+ * or -4 if deleted lines exceed max_deleted_lines. */
+int phase_coder_verify_patch_bounds(
+    uint32_t orig_lines,
+    uint32_t start_line,
+    uint32_t end_line,
+    uint32_t replacement_lines,
+    uint32_t max_delta_lines,
+    uint32_t max_deleted_lines
+);
+
 #ifdef __cplusplus
 }
 #endif

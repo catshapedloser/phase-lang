@@ -283,5 +283,17 @@ int main(void) {
         assert(phase_coder_format_repair_step_json(1u, 5u, 0, 0ULL, jbuf, 16u) == -1);
         printf("[PASS] repair_step_json: ok=%d B, statuses=4/4, guards=5/5\n", n_ok);
     }
+    {
+        /* Minimal-patch bounds & rewrite-budget safety gate */
+        assert(phase_coder_verify_patch_bounds(100u, 10u, 12u, 4u, 5u, 2u) == 0);
+        assert(phase_coder_verify_patch_bounds(100u, 10u, 12u, 2u, 5u, 2u) == 0);
+        assert(phase_coder_verify_patch_bounds(0u, 1u, 1u, 1u, 5u, 5u) == -1);
+        assert(phase_coder_verify_patch_bounds(10u, 0u, 2u, 1u, 5u, 5u) == -1);
+        assert(phase_coder_verify_patch_bounds(10u, 5u, 3u, 1u, 5u, 5u) == -1);
+        assert(phase_coder_verify_patch_bounds(10u, 8u, 11u, 2u, 5u, 5u) == -2);
+        assert(phase_coder_verify_patch_bounds(100u, 10u, 11u, 12u, 5u, 5u) == -3);
+        assert(phase_coder_verify_patch_bounds(100u, 10u, 20u, 1u, 5u, 5u) == -4);
+        printf("[PASS] coder_verify_patch_bounds: cases=8/8 codes={0,-1,-2,-3,-4}\n");
+    }
     return 0;
 }
