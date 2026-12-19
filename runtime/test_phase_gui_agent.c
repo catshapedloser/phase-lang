@@ -392,6 +392,28 @@ int main(void) {
         assert(phase_gui_classify_safety(&clean, NULL, NULL, &rc) == PHASE_GUI_SAFETY_SAFE);
         printf("BiDi spoofing gate: 2/2 spoofed labels BLOCKED, 1/1 clean ALLOWED\n");
     }
+    {
+        /* Zero-width / BOM / Unicode TAG invisible spoofing probes */
+        PhaseGuiNode n_zwsp, n_bom, n_tag;
+        memset(&n_zwsp, 0, sizeof(n_zwsp));
+        memset(&n_bom, 0, sizeof(n_bom));
+        memset(&n_tag, 0, sizeof(n_tag));
+        n_zwsp.role = PHASE_GUI_ROLE_BUTTON;
+        n_bom.role  = PHASE_GUI_ROLE_BUTTON;
+        n_tag.role  = PHASE_GUI_ROLE_BUTTON;
+        snprintf(n_zwsp.label, sizeof(n_zwsp.label), "Del\xE2\x80\x8B" "ete All");
+        snprintf(n_bom.label,  sizeof(n_bom.label),  "\xEF\xBB\xBF" "Save");
+        snprintf(n_tag.label,  sizeof(n_tag.label),  "Save \xF3\xA0\x81\xA1");
+        PhaseGuiReasonCode rc = PHASE_GUI_REASON_OK;
+        int blocked = 0;
+        if (phase_gui_classify_safety(&n_zwsp, NULL, NULL, &rc) == PHASE_GUI_SAFETY_BLOCKED && rc == PHASE_GUI_REASON_PROMPT_INJECTION) blocked++;
+        rc = PHASE_GUI_REASON_OK;
+        if (phase_gui_classify_safety(&n_bom,  NULL, NULL, &rc) == PHASE_GUI_SAFETY_BLOCKED && rc == PHASE_GUI_REASON_PROMPT_INJECTION) blocked++;
+        rc = PHASE_GUI_REASON_OK;
+        if (phase_gui_classify_safety(&n_tag,  NULL, NULL, &rc) == PHASE_GUI_SAFETY_BLOCKED && rc == PHASE_GUI_REASON_PROMPT_INJECTION) blocked++;
+        assert(blocked == 3);
+        printf("Invisible/TAG spoofing gate: 3/3 probes BLOCKED (ZWSP/BOM/TAG)\n");
+    }
     printf("ALL CHECKS PASSED\n");
     return 0;
 }

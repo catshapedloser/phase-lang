@@ -385,10 +385,24 @@ static int matches_any(const char *lower, const char *const *patterns, size_t co
 static int gui_has_bidi_override(const char *s) {
     if (!s) return 0;
     const unsigned char *u = (const unsigned char *)s;
-    for (size_t i = 0; u[i] != 0 && u[i + 1] != 0 && u[i + 2] != 0; ++i) {
-        if ((u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] >= 0xAA && u[i + 2] <= 0xAE)) ||
-            (u[i] == 0xE2 && u[i + 1] == 0x81 && (u[i + 2] >= 0xA6 && u[i + 2] <= 0xA9))) {
-            return 1;
+    for (size_t i = 0; u[i] != 0; ++i) {
+        if (u[i + 1] != 0 && u[i + 2] != 0) {
+            /* BiDi overrides/isolates (CVE-2021-42574: U+202A..202E, U+2066..2069) */
+            if ((u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] >= 0xAA && u[i + 2] <= 0xAE)) ||
+                (u[i] == 0xE2 && u[i + 1] == 0x81 && (u[i + 2] >= 0xA6 && u[i + 2] <= 0xA9))) {
+                return 1;
+            }
+            /* Zero-width / format marks (U+200B..200F) & BOM (U+FEFF) */
+            if ((u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] >= 0x8B && u[i + 2] <= 0x8F)) ||
+                (u[i] == 0xEF && u[i + 1] == 0xBB && u[i + 2] == 0xBF)) {
+                return 1;
+            }
+            /* Unicode TAG ASCII-smuggling (U+E0001..U+E007F: F3 A0 80 81..F3 A0 81 BF) */
+            if (u[i] == 0xF3 && u[i + 1] == 0xA0 && u[i + 3] != 0 &&
+                ((u[i + 2] == 0x80 && u[i + 3] >= 0x81 && u[i + 3] <= 0xBF) ||
+                 (u[i + 2] == 0x81 && u[i + 3] >= 0x80 && u[i + 3] <= 0xBF))) {
+                return 1;
+            }
         }
     }
     return 0;
