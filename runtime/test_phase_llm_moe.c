@@ -1,3 +1,4 @@
+#include <string.h>
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE 1
 #endif
@@ -262,6 +263,39 @@ int main(void) {
         assert(fabs((double)g_check[2] - (double)(delta / (float)hn)) < 1e-6);
         assert(fabs((double)g_check[3] + (double)(delta / (float)hn)) < 1e-6);
         printf("[PASS] huber_distill (d=1.0): loss=%.6f clamp=OK max|a-fd|=%.2e\n", hloss, max_err);
+    }
+    {
+        /* Mode-seeking Reverse-KL distillation + finite-difference gradient check */
+        const float t_log[5] = { 2.1f, -0.5f, 1.0f, 0.3f, -1.2f };
+        const float s_log[5] = { 0.4f,  0.8f, -0.2f, 1.5f,  0.1f };
+        const float T = 2.0f;
+        float g[5] = {0};
+        double rkl = phase_moe_reverse_kl_distill(t_log, s_log, 5u, T, g);
+        assert(rkl > 0.0);
+        /* Identical distribution gives ~0 loss */
+        double rkl_same = phase_moe_reverse_kl_distill(t_log, t_log, 5u, T, NULL);
+        assert(fabs(rkl_same) < 1e-12);
+        /* Invalid args return 0 cleanly */
+        float gz[5] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+        assert(phase_moe_reverse_kl_distill(NULL, s_log, 5u, T, gz) == 0.0 && gz[0] == 0.0f);
+        assert(phase_moe_reverse_kl_distill(t_log, s_log, 5u, 0.0f, gz) == 0.0 && gz[1] == 0.0f);
+        /* Central finite-difference check */
+        const float eps = 1e-3f;
+        double max_err = 0.0;
+        for (size_t i = 0u; i < 5u; ++i) {
+            float sp[5], sm[5];
+            memcpy(sp, s_log, sizeof(s_log));
+            memcpy(sm, s_log, sizeof(s_log));
+            sp[i] += eps;
+            sm[i] -= eps;
+            double fd = (phase_moe_reverse_kl_distill(t_log, sp, 5u, T, NULL) -
+                         phase_moe_reverse_kl_distill(t_log, sm, 5u, T, NULL)) / (2.0 * (double)eps);
+            double err = fabs((double)g[i] - fd);
+            if (err > max_err) max_err = err;
+        }
+        assert(max_err < 1e-3);
+        printf("[PASS] reverse_kl_distill (T=%.1f): RKL=%.6f same=%.2e max|a-fd|=%.2e\n",
+               T, rkl, rkl_same, max_err);
     }
     return 0;
 }

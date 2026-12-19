@@ -461,3 +461,54 @@ double phase_moe_huber_distill(
     }
     return sum * inv_n;
 }
+
+double phase_moe_reverse_kl_distill(
+    const float *teacher_logits,
+    const float *student_logits,
+    size_t n,
+    float temperature,
+    float *out_grad_student
+) {
+    if (!teacher_logits || !student_logits || n == 0u || temperature <= 0.0f) {
+        if (out_grad_student && n > 0u) {
+            for (size_t i = 0u; i < n; ++i) out_grad_student[i] = 0.0f;
+        }
+        return 0.0;
+    }
+    const double T = (double)temperature;
+    const double invT = 1.0 / T;
+
+    /* Numerically stable log-softmax max shifts */
+    double max_t = (double)teacher_logits[0] * invT;
+    double max_s = (double)student_logits[0] * invT;
+    for (size_t i = 1u; i < n; ++i) {
+        double vt = (double)teacher_logits[i] * invT;
+        double vs = (double)student_logits[i] * invT;
+        if (vt > max_t) max_t = vt;
+        if (vs > max_s) max_s = vs;
+    }
+    double sum_t = 0.0, sum_s = 0.0;
+    for (size_t i = 0u; i < n; ++i) {
+        sum_t += exp((double)teacher_logits[i] * invT - max_t);
+        sum_s += exp((double)student_logits[i] * invT - max_s);
+    }
+    const double lse_t = max_t + log(sum_t);
+    const double lse_s = max_s + log(sum_s);
+
+    double kl = 0.0;
+    for (size_t i = 0u; i < n; ++i) {
+        double log_pt = (double)teacher_logits[i] * invT - lse_t;
+        double log_ps = (double)student_logits[i] * invT - lse_s;
+        double ps = exp(log_ps);
+        kl += ps * (log_ps - log_pt);
+    }
+    if (out_grad_student) {
+        for (size_t i = 0u; i < n; ++i) {
+            double log_pt = (double)teacher_logits[i] * invT - lse_t;
+            double log_ps = (double)student_logits[i] * invT - lse_s;
+            double ps = exp(log_ps);
+            out_grad_student[i] = (float)(T * ps * ((log_ps - log_pt) - kl));
+        }
+    }
+    return kl * T * T;
+}

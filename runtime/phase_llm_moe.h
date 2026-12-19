@@ -143,6 +143,18 @@ double phase_moe_huber_distill(
     float *out_grad_student
 );
 
+
+/* Mode-seeking Reverse-KL logit distillation loss:
+ *   KL(p_student || p_teacher) * T^2 = T^2 * sum_i p_s(i) * (log p_s(i) - log p_t(i))
+ * Optionally writes exact analytic gradient wrt student_logits. */
+double phase_moe_reverse_kl_distill(
+    const float *teacher_logits,
+    const float *student_logits,
+    size_t n,
+    float temperature,
+    float *out_grad_student
+);
+
 #ifdef __cplusplus
 }
 #endif
