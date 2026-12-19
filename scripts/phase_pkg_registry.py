@@ -58,7 +58,7 @@ def _matches_single(v: tuple, r: str) -> bool:
 
 def matches_constraint(ver: str, req: str) -> bool:
     v = parse_semver(ver)
-    parts = [part.strip() for part in req.split(",") if part.strip()]
+    parts = [p.strip() for seg in req.split(",") for p in seg.split() if p.strip()]
     if not parts:
         raise ValueError(f"empty_constraint:{req}")
     return all(_matches_single(v, part) for part in parts)
@@ -91,7 +91,11 @@ def hash_package_dir(pkg_dir: Path):
     }
 
 def validate_safe_relpath(rel_path: str) -> bool:
-    if not rel_path or rel_path.startswith("/") or "\\" in rel_path:
+    if not rel_path or "\x00" in rel_path or rel_path.startswith("/") or "\\" in rel_path:
+        return False
+    if len(rel_path) >= 2 and rel_path[0].isalpha() and rel_path[1] == ":":
+        return False
+    if rel_path == "." or rel_path.startswith("./"):
         return False
     parts = Path(rel_path).parts
     return ".." not in parts and all(part not in ("", ".") for part in parts)
@@ -259,6 +263,35 @@ def run_selftest():
             results["yanked_version_skipped"] = (picked_y["version"] != "1.2.3")
         except RuntimeError as e:
             results["yanked_version_skipped"] = ("unsatisfiable" in str(e))
+
+        # 12. Extended path-safety guards (null bytes, backslash, drive-letter roots, leading ./)
+        results["extended_path_guards"] = (
+            not validate_safe_relpath("pkg\x00.ph")
+            and not validate_safe_relpath("a\\..\\evil.ph")
+            and not validate_safe_relpath("C:/Windows/System32/cmd.exe")
+            and not validate_safe_relpath("D:\\secret.ph")
+            and not validate_safe_relpath("./main.ph")
+            and validate_safe_relpath("src/lib/math.ph")
+        )
+
+        # 13. Diamond dependency order-independence (insertion order cannot alter lock_sha256)
+        dreg = {
+            "a": [{"version": "1.0.0", "deps": {"shared": "^1.0.0"}, "sha256": "aaa1"}],
+            "b": [{"version": "1.0.0", "deps": {"shared": ">=1.2.0 <2.0.0"}, "sha256": "bbb1"}],
+            "shared": [
+                {"version": "1.0.0", "deps": {}, "sha256": "sss100"},
+                {"version": "1.2.0", "deps": {}, "sha256": "sss120"},
+                {"version": "1.4.0", "deps": {}, "sha256": "sss140"},
+                {"version": "2.0.0", "deps": {}, "sha256": "sss200"},
+            ],
+        }
+        lock_ab = resolve_deps(dreg, {"a": "^1.0.0", "b": "^1.0.0"})
+        lock_ba = resolve_deps(dreg, {"b": "^1.0.0", "a": "^1.0.0"})
+        shared_ab = next(x for x in lock_ab["packages"] if x["name"] == "shared")
+        results["diamond_order_independence"] = (
+            shared_ab["version"] == "1.4.0"
+            and lock_ab["lock_sha256"] == lock_ba["lock_sha256"]
+        )
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     passed = sum(1 for v in results.values() if v)
