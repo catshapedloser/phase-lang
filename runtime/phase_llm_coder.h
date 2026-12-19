@@ -98,6 +98,34 @@ phase_repair_action_t phase_repair_next(
     const char *diag_msg
 );
 
+
+/* Multi-hunk atomic patch transaction (all-or-nothing with exact failing index). */
+typedef struct phase_patch_hunk {
+    const char *old_text;
+    size_t old_len;
+    const char *new_text;
+    size_t new_len;
+} phase_patch_hunk_t;
+
+typedef struct phase_multi_patch_result {
+    phase_patch_status_t status;
+    size_t applied_count;
+    size_t failed_hunk_idx;
+    size_t out_len;
+    uint64_t before_hash;
+    uint64_t after_hash;
+} phase_multi_patch_result_t;
+
+phase_multi_patch_result_t phase_coder_apply_patches(
+    const char *src,
+    size_t src_len,
+    const phase_patch_hunk_t *hunks,
+    size_t hunk_count,
+    char *out_buf,
+    char *scratch_buf,
+    size_t buf_cap
+);
+
 #ifdef __cplusplus
 }
 #endif

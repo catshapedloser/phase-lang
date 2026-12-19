@@ -87,8 +87,53 @@ static void test_patch_and_repair_loop(void) {
     printf("[PASS] patch_verifier + repair_loop: unique=OK, ambiguous/missing/overflow=REJECTED, cycle_abort=OK\n");
 }
 
+
+static void test_multi_hunk_atomic_and_rollback(void) {
+    const char *broken =
+        "fn add(a: i64, b: i64) -> i64 {\n"
+        "    return a + c\n"
+        "}\n"
+        "fn main() -> i64 {\n"
+        "    return ad(2, 3)\n"
+        "}\n";
+    size_t blen = strlen(broken);
+    char out[512], scratch[512];
+
+    /* 1. Multi-hunk atomic success (2 hunks repaired together) */
+    phase_patch_hunk_t ok_hunks[2] = {
+        { "return a + c", 12, "return a + b", 12 },
+        { "ad(2, 3)", 8, "add(2, 3)", 9 }
+    };
+    phase_multi_patch_result_t r_ok = phase_coder_apply_patches(
+        broken, blen, ok_hunks, 2u, out, scratch, sizeof(out)
+    );
+    assert(r_ok.status == PHASE_PATCH_OK && r_ok.applied_count == 2u);
+    assert(r_ok.before_hash != r_ok.after_hash);
+
+    /* Write repaired file for live phasec check */
+    FILE *fp = fopen("/tmp/phase_coder_e2e_repaired.ph", "wb");
+    assert(fp != NULL);
+    assert(fwrite(out, 1u, r_ok.out_len, fp) == r_ok.out_len);
+    fclose(fp);
+
+    /* 2. Atomic rollback when hunk #2 fails (NOT_FOUND) */
+    phase_patch_hunk_t bad_hunks[2] = {
+        { "return a + c", 12, "return a + b", 12 },
+        { "NONEXISTENT_TOKEN", 17, "replacement", 11 }
+    };
+    phase_multi_patch_result_t r_bad = phase_coder_apply_patches(
+        broken, blen, bad_hunks, 2u, out, scratch, sizeof(out)
+    );
+    assert(r_bad.status == PHASE_PATCH_NOT_FOUND && r_bad.failed_hunk_idx == 1u);
+    assert(r_bad.applied_count == 0u && r_bad.after_hash == r_bad.before_hash);
+    assert(r_bad.out_len == blen && memcmp(out, broken, blen) == 0);
+
+    printf("[PASS] multi_hunk_atomic: 2-hunk_apply=OK, rollback_on_hunk1_fail=EXACT (0 partial edits)\n");
+}
+
 int main(void) {
     test_symbol_index_real_file();
     test_patch_and_repair_loop();
+    test_multi_hunk_atomic_and_rollback();
     return 0;
 }

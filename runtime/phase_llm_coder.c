@@ -197,3 +197,69 @@ phase_repair_action_t phase_repair_next(
         default: return PHASE_REPAIR_FIX_VAR;
     }
 }
+
+phase_multi_patch_result_t phase_coder_apply_patches(
+    const char *src,
+    size_t src_len,
+    const phase_patch_hunk_t *hunks,
+    size_t hunk_count,
+    char *out_buf,
+    char *scratch_buf,
+    size_t buf_cap
+) {
+    phase_multi_patch_result_t res;
+    memset(&res, 0, sizeof(res));
+    if (src == NULL || out_buf == NULL || scratch_buf == NULL || buf_cap == 0u ||
+        (hunk_count > 0u && hunks == NULL)) {
+        res.status = PHASE_PATCH_BAD_ARGS;
+        return res;
+    }
+    res.before_hash = phase_coder_fnv1a(src, src_len);
+    if (hunk_count == 0u) {
+        if (src_len > buf_cap) {
+            res.status = PHASE_PATCH_OVERFLOW;
+            return res;
+        }
+        memcpy(out_buf, src, src_len);
+        res.status = PHASE_PATCH_OK;
+        res.out_len = src_len;
+        res.after_hash = res.before_hash;
+        return res;
+    }
+
+    const char *cur_in = src;
+    size_t cur_len = src_len;
+    char *cur_out = scratch_buf;
+
+    for (size_t i = 0u; i < hunk_count; ++i) {
+        phase_patch_result_t step = phase_coder_apply_patch(
+            cur_in, cur_len,
+            hunks[i].old_text, hunks[i].old_len,
+            hunks[i].new_text, hunks[i].new_len,
+            cur_out, buf_cap
+        );
+        if (step.status != PHASE_PATCH_OK) {
+            /* Rollback: restore original source into out_buf unchanged */
+            if (src_len <= buf_cap) {
+                memcpy(out_buf, src, src_len);
+                res.out_len = src_len;
+            }
+            res.status = step.status;
+            res.failed_hunk_idx = i;
+            res.after_hash = res.before_hash;
+            return res;
+        }
+        cur_in = cur_out;
+        cur_len = step.out_len;
+        cur_out = (cur_out == scratch_buf) ? out_buf : scratch_buf;
+    }
+
+    if (cur_in != out_buf) {
+        memcpy(out_buf, cur_in, cur_len);
+    }
+    res.status = PHASE_PATCH_OK;
+    res.applied_count = hunk_count;
+    res.out_len = cur_len;
+    res.after_hash = phase_coder_fnv1a(out_buf, cur_len);
+    return res;
+}
