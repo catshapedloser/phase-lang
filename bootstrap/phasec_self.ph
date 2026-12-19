@@ -1189,6 +1189,10 @@ pub fn main() {
     total += 1
     passed += run_test_file("t14_power_iter", "bootstrap/tests/t14_power_iter.ph", 0, 243)
 
+    // Test 15: Collatz stopping time (collatz_steps(27) = 111)
+    total += 1
+    passed += run_test_file("t15_collatz_steps", "bootstrap/tests/t15_collatz_steps.ph", 0, 111)
+
     // Test 7: Self-lex our own compiler source file if passed via CLI arg (stage1 self-lex proof)
     let argc = cli_arg_count()
     if argc >= 2 {

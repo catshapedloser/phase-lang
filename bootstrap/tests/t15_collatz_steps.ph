@@ -1,0 +1,1 @@
+fn collatz_steps(n: i64) -> i64 { let mut x: i64 = n; let mut steps: i64 = 0; while x > 1 { if x % 2 == 0 { x = x / 2; } else { x = 3 * x + 1; } steps = steps + 1; } return steps; } pub fn main() -> i64 { return collatz_steps(27); }
