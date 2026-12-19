@@ -149,6 +149,34 @@ static void bench_sparse_vs_dense(void) {
 
     double dense_tps = (double)TOKENS / ((double)dt_dense / 1e9);
     double sparse_tps = (double)TOKENS / ((double)dt_sparse / 1e9);
+    {
+        float t_log[8] = { 2.4f, 0.8f, -0.5f, 1.3f, 0.1f, -1.2f, 0.6f, 1.7f };
+        float s_log[8] = { 1.1f, 1.4f, -0.2f, 0.5f, -0.4f, -0.8f, 1.0f, 0.9f };
+        float grad[8];
+        float T = 2.0f;
+        double jsd = phase_moe_jsd_distill(t_log, s_log, 8u, T, grad);
+        double jsd_self = phase_moe_jsd_distill(t_log, t_log, 8u, T, NULL);
+        double jsd_sym = phase_moe_jsd_distill(s_log, t_log, 8u, T, NULL);
+        assert(jsd >= 0.0 && jsd <= log(2.0) * (double)T * (double)T + 1e-9);
+        assert(fabs(jsd_self) < 1e-12);
+        assert(fabs(jsd - jsd_sym) < 1e-12);
+        double max_err = 0.0;
+        float eps = 1e-3f;
+        for (size_t i = 0u; i < 8u; ++i) {
+            float orig = s_log[i];
+            s_log[i] = orig + eps;
+            double lp = phase_moe_jsd_distill(t_log, s_log, 8u, T, NULL);
+            s_log[i] = orig - eps;
+            double lm = phase_moe_jsd_distill(t_log, s_log, 8u, T, NULL);
+            s_log[i] = orig;
+            double fd = (lp - lm) / (2.0 * (double)eps);
+            double e = fabs((double)grad[i] - fd);
+            if (e > max_err) max_err = e;
+        }
+        assert(max_err < 1e-4);
+        printf("[PASS] jsd_distill (T=%.1f): JSD=%.6f sym_err=%.2e max |analytic - fd| = %.2e\n",
+               (double)T, jsd, fabs(jsd - jsd_sym), max_err);
+    }
     printf("BitNet MoE FFN (D=%d, 1 shared + %d/%d routed, %d tok, sink=%.3f):\n",
            D, K, E, TOKENS, sink);
     printf("  Dense  (9/9 active) : %.2f ms  (%.0f tok/s)\n", (double)dt_dense / 1e6, dense_tps);

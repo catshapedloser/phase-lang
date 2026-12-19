@@ -341,3 +341,55 @@ double phase_moe_kl_distill(
     }
     return kl * t2;
 }
+
+double phase_moe_jsd_distill(
+    const float *teacher_logits,
+    const float *student_logits,
+    size_t n,
+    float temperature,
+    float *out_grad_student
+) {
+    if (!teacher_logits || !student_logits || n == 0u || !(temperature > 0.0f)) {
+        return 0.0;
+    }
+    const double inv_t = 1.0 / (double)temperature;
+    const double t2 = (double)temperature * (double)temperature;
+    double max_t = (double)teacher_logits[0] * inv_t;
+    double max_s = (double)student_logits[0] * inv_t;
+    for (size_t i = 1u; i < n; ++i) {
+        double vt = (double)teacher_logits[i] * inv_t;
+        double vs = (double)student_logits[i] * inv_t;
+        if (vt > max_t) max_t = vt;
+        if (vs > max_s) max_s = vs;
+    }
+    double sum_t = 0.0, sum_s = 0.0;
+    for (size_t i = 0u; i < n; ++i) {
+        sum_t += exp((double)teacher_logits[i] * inv_t - max_t);
+        sum_s += exp((double)student_logits[i] * inv_t - max_s);
+    }
+    const double log_sum_t = log(sum_t);
+    const double log_sum_s = log(sum_s);
+    double kl_tm = 0.0, kl_sm = 0.0, expected_lr = 0.0;
+    for (size_t i = 0u; i < n; ++i) {
+        double pt = exp((double)teacher_logits[i] * inv_t - max_t - log_sum_t);
+        double ps = exp((double)student_logits[i] * inv_t - max_s - log_sum_s);
+        double m = 0.5 * (pt + ps);
+        if (pt > 1e-30 && m > 1e-30) kl_tm += pt * log(pt / m);
+        if (ps > 1e-30 && m > 1e-30) {
+            double lr = log(ps / m);
+            kl_sm += ps * lr;
+            expected_lr += ps * lr;
+        }
+    }
+    if (out_grad_student) {
+        const double scale = 0.5 * (double)temperature; /* 0.5 * T^2 * (1/T) */
+        for (size_t i = 0u; i < n; ++i) {
+            double pt = exp((double)teacher_logits[i] * inv_t - max_t - log_sum_t);
+            double ps = exp((double)student_logits[i] * inv_t - max_s - log_sum_s);
+            double m = 0.5 * (pt + ps);
+            double lr = (ps > 1e-30 && m > 1e-30) ? log(ps / m) : 0.0;
+            out_grad_student[i] = (float)(scale * ps * (lr - expected_lr));
+        }
+    }
+    return 0.5 * (kl_tm + kl_sm) * t2;
+}

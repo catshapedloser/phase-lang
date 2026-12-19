@@ -107,6 +107,18 @@ double phase_moe_kl_distill(
     float *out_grad_student
 );
 
+
+/* Symmetric bounded Jensen-Shannon Divergence distillation loss:
+ *   JSD(p_t || p_s) * T^2 = 0.5 * (KL(p_t || m) + KL(p_s || m)) * T^2, m = 0.5*(p_t + p_s)
+ * Returns loss in [0, ln(2)*T^2] and optional analytic gradient wrt student_logits. */
+double phase_moe_jsd_distill(
+    const float *teacher_logits,
+    const float *student_logits,
+    size_t n,
+    float temperature,
+    float *out_grad_student
+);
+
 #ifdef __cplusplus
 }
 #endif
