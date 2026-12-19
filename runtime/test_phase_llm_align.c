@@ -243,6 +243,41 @@ int main(void) {
         (void)sink;
         printf("[PASS] cpo_bench (1M ops): cpo=%.2f ns/op (ref-free + NLL anchor)\n", ns);
     }
+    {
+        /* GRPO group-relative advantages: zero-mean, unit-scale, zero-var safe, 1M-op bench */
+        const double rw[4] = {1.0, 0.0, 1.0, 0.0};
+        double adv[4] = {0};
+        assert(phase_align_grpo_advantages(rw, 4u, 1e-6, adv));
+        double mean_a = 0.0, var_a = 0.0;
+        for (size_t i = 0u; i < 4u; ++i) mean_a += adv[i];
+        mean_a /= 4.0;
+        for (size_t i = 0u; i < 4u; ++i) var_a += (adv[i] - mean_a) * (adv[i] - mean_a);
+        var_a /= 4.0;
+        assert(fabs(mean_a) < 1e-12);
+        assert(fabs(sqrt(var_a) - 1.0) < 1e-5);
+        assert(adv[0] > 0.99 && adv[1] < -0.99);
+
+        /* Zero-variance tie group must yield exact zeros (zero NaN/Inf) */
+        const double ties[4] = {1.0, 1.0, 1.0, 1.0};
+        assert(phase_align_grpo_advantages(ties, 4u, 1e-6, adv));
+        for (size_t i = 0u; i < 4u; ++i) assert(adv[i] == 0.0);
+        assert(!phase_align_grpo_advantages(NULL, 4u, 1e-6, adv));
+        assert(!phase_align_grpo_advantages(rw, 0u, 1e-6, adv));
+        assert(!phase_align_grpo_advantages(rw, 4u, -1.0, adv));
+
+        const uint64_t iters = 1000000ull;
+        double sink = 0.0;
+        struct timespec g0, g1;
+        clock_gettime(CLOCK_MONOTONIC, &g0);
+        for (uint64_t i = 0u; i < iters; ++i) {
+            phase_align_grpo_advantages(rw, 4u, 1e-6, adv);
+            sink += adv[i & 3u];
+        }
+        clock_gettime(CLOCK_MONOTONIC, &g1);
+        double ns = ((double)(g1.tv_sec - g0.tv_sec) * 1e9 + (double)(g1.tv_nsec - g0.tv_nsec)) / (double)iters;
+        assert(isfinite(sink));
+        printf("[PASS] grpo_advantages (G=4, 1M ops): %.2f ns/op (zero_mean=OK, tie_zero=OK, guards=OK)\n", ns);
+    }
     printf("ALL_ALIGN_TESTS=PASS\n");
     return 0;
 }

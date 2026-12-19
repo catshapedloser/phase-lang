@@ -148,6 +148,22 @@ phase_align_pref_out_t phase_align_cpo_loss(
     double lambda_nll
 );
 
+
+/*
+ * GRPO (Group Relative Policy Optimization, DeepSeekMath / DeepSeek-R1)
+ * zero-alloc group-normalized advantage computer for compiler/proof rollout rewards.
+ *   mu  = mean(rewards[0..n-1])
+ *   std = sqrt(mean((r_i - mu)^2))
+ *   out_adv[i] = (std < 1e-12) ? 0.0 : (rewards[i] - mu) / (std + eps)
+ * Returns false on NULL pointers, n == 0, or eps < 0.
+ */
+bool phase_align_grpo_advantages(
+    const double *rewards,
+    size_t n,
+    double eps,
+    double *out_adv
+);
+
 #ifdef __cplusplus
 }
 #endif

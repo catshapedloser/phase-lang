@@ -259,3 +259,30 @@ phase_align_pref_out_t phase_align_cpo_loss(
     out.win = (margin > 0.0);
     return out;
 }
+
+bool phase_align_grpo_advantages(
+    const double *rewards,
+    size_t n,
+    double eps,
+    double *out_adv
+) {
+    if (!rewards || !out_adv || n == 0u || eps < 0.0) return false;
+    double sum = 0.0;
+    for (size_t i = 0u; i < n; ++i) sum += rewards[i];
+    double mean = sum / (double)n;
+    double var = 0.0;
+    for (size_t i = 0u; i < n; ++i) {
+        double d = rewards[i] - mean;
+        var += d * d;
+    }
+    double std = sqrt(var / (double)n);
+    if (std < 1e-12) {
+        for (size_t i = 0u; i < n; ++i) out_adv[i] = 0.0;
+        return true;
+    }
+    double inv = 1.0 / (std + eps);
+    for (size_t i = 0u; i < n; ++i) {
+        out_adv[i] = (rewards[i] - mean) * inv;
+    }
+    return true;
+}
