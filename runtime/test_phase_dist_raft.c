@@ -111,8 +111,59 @@ static void test_consistent_hash_and_rl(void) {
     printf("[PASS] rate_limiter: exact burst=10, reject=11th, +1ms refill=OK\n");
 }
 
+
+static void test_circuit_breaker_and_backoff(void) {
+    phase_cb_t cb;
+    const uint64_t cooldown = 50000000ULL; /* 50 ms */
+    phase_cb_init(&cb, 3u, cooldown);
+
+    assert(phase_cb_allow(&cb, 1000ULL) == true);
+    phase_cb_record_failure(&cb, 1000ULL);
+    phase_cb_record_failure(&cb, 2000ULL);
+    assert(cb.state == PHASE_CB_CLOSED);
+
+    /* 3rd consecutive failure trips breaker OPEN */
+    phase_cb_record_failure(&cb, 3000ULL);
+    assert(cb.state == PHASE_CB_OPEN && cb.trips == 1u);
+    assert(phase_cb_allow(&cb, 3000ULL + cooldown - 1ULL) == false);
+
+    /* After cooldown -> HALF_OPEN probe allowed */
+    assert(phase_cb_allow(&cb, 3000ULL + cooldown) == true);
+    assert(cb.state == PHASE_CB_HALF_OPEN);
+
+    /* Failed probe re-opens immediately */
+    phase_cb_record_failure(&cb, 4000ULL + cooldown);
+    assert(cb.state == PHASE_CB_OPEN && cb.trips == 2u);
+
+    /* Wait cooldown again, probe succeeds -> CLOSED */
+    assert(phase_cb_allow(&cb, 4000ULL + 2ULL * cooldown) == true);
+    phase_cb_record_success(&cb);
+    assert(cb.state == PHASE_CB_CLOSED && cb.consecutive_fails == 0u);
+
+    /* Deterministic exponential backoff bounded in [50%, 100%] of cap */
+    uint64_t d0 = phase_cb_backoff_ns(0u, 1000ULL, 10000ULL, 42ULL);
+    uint64_t d5 = phase_cb_backoff_ns(5u, 1000ULL, 10000ULL, 42ULL);
+    uint64_t d5b = phase_cb_backoff_ns(5u, 1000ULL, 10000ULL, 42ULL);
+    assert(d0 >= 500ULL && d0 <= 1000ULL);
+    assert(d5 >= 5000ULL && d5 <= 10000ULL && d5 == d5b);
+
+    /* Hot-path throughput benchmark: 10M allow checks */
+    struct timespec t0, t1;
+    volatile uint64_t ok_count = 0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (uint64_t i = 0; i < 10000000ULL; ++i) {
+        if (phase_cb_allow(&cb, i)) ok_count++;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double ns = (double)(t1.tv_sec - t0.tv_sec) * 1e9 + (double)(t1.tv_nsec - t0.tv_nsec);
+    assert(ok_count == 10000000ULL);
+    printf("[PASS] circuit_breaker: CLOSED->OPEN->HALF_OPEN->OPEN->CLOSED=OK, backoff_jitter=OK, allow=%.2f ns/op\n",
+           ns / 10000000.0);
+}
+
 int main(void) {
     test_raft_cluster();
     test_consistent_hash_and_rl();
+    test_circuit_breaker_and_backoff();
     return 0;
 }

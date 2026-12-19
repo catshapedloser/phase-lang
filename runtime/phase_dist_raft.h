@@ -127,6 +127,31 @@ typedef struct phase_rate_limiter {
 void phase_rl_init(phase_rate_limiter_t *rl, double rate_per_sec, double burst, uint64_t now_ns);
 bool phase_rl_allow(phase_rate_limiter_t *rl, double cost, uint64_t now_ns);
 
+
+/* -------------------------------------------------------------------------
+ * 4. Circuit Breaker + Deterministic Exponential Backoff (O(1), zero-alloc)
+ * ------------------------------------------------------------------------- */
+typedef enum phase_cb_state {
+    PHASE_CB_CLOSED    = 0,
+    PHASE_CB_OPEN      = 1,
+    PHASE_CB_HALF_OPEN = 2
+} phase_cb_state_t;
+
+typedef struct phase_cb {
+    phase_cb_state_t state;
+    uint32_t fail_threshold;
+    uint32_t consecutive_fails;
+    uint64_t cooldown_ns;
+    uint64_t opened_at_ns;
+    uint64_t trips;
+} phase_cb_t;
+
+void phase_cb_init(phase_cb_t *cb, uint32_t fail_threshold, uint64_t cooldown_ns);
+bool phase_cb_allow(phase_cb_t *cb, uint64_t now_ns);
+void phase_cb_record_success(phase_cb_t *cb);
+void phase_cb_record_failure(phase_cb_t *cb, uint64_t now_ns);
+uint64_t phase_cb_backoff_ns(uint32_t attempt, uint64_t base_ns, uint64_t cap_ns, uint64_t seed);
+
 #ifdef __cplusplus
 }
 #endif

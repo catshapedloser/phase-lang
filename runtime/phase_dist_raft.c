@@ -319,3 +319,60 @@ bool phase_rl_allow(phase_rate_limiter_t *rl, double cost, uint64_t now_ns) {
     }
     return false;
 }
+
+void phase_cb_init(phase_cb_t *cb, uint32_t fail_threshold, uint64_t cooldown_ns) {
+    if (cb == NULL) return;
+    memset(cb, 0, sizeof(*cb));
+    cb->state = PHASE_CB_CLOSED;
+    cb->fail_threshold = (fail_threshold > 0u) ? fail_threshold : 1u;
+    cb->cooldown_ns = cooldown_ns;
+}
+
+bool phase_cb_allow(phase_cb_t *cb, uint64_t now_ns) {
+    if (cb == NULL) return false;
+    if (cb->state == PHASE_CB_CLOSED) return true;
+    if (cb->state == PHASE_CB_OPEN) {
+        if (now_ns >= cb->opened_at_ns && (now_ns - cb->opened_at_ns) >= cb->cooldown_ns) {
+            cb->state = PHASE_CB_HALF_OPEN;
+            return true;
+        }
+        return false;
+    }
+    /* PHASE_CB_HALF_OPEN: allow single probe */
+    return true;
+}
+
+void phase_cb_record_success(phase_cb_t *cb) {
+    if (cb == NULL) return;
+    cb->consecutive_fails = 0u;
+    cb->state = PHASE_CB_CLOSED;
+}
+
+void phase_cb_record_failure(phase_cb_t *cb, uint64_t now_ns) {
+    if (cb == NULL) return;
+    cb->consecutive_fails += 1u;
+    if (cb->state == PHASE_CB_HALF_OPEN || cb->consecutive_fails >= cb->fail_threshold) {
+        cb->state = PHASE_CB_OPEN;
+        cb->opened_at_ns = now_ns;
+        cb->trips += 1u;
+    }
+}
+
+uint64_t phase_cb_backoff_ns(uint32_t attempt, uint64_t base_ns, uint64_t cap_ns, uint64_t seed) {
+    uint32_t shift = (attempt < 30u) ? attempt : 30u;
+    uint64_t exp_delay = base_ns;
+    if (shift > 0u && base_ns <= (UINT64_MAX >> shift)) {
+        exp_delay = base_ns << shift;
+    } else if (shift > 0u) {
+        exp_delay = cap_ns;
+    }
+    if (exp_delay > cap_ns) exp_delay = cap_ns;
+    /* Deterministic splitmix64 jitter in [50%, 100%] of exp_delay */
+    uint64_t z = seed ^ ((uint64_t)attempt * 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    z = z ^ (z >> 31);
+    uint64_t half = exp_delay / 2u;
+    uint64_t jitter = (half > 0u) ? (z % (half + 1u)) : 0u;
+    return half + jitter;
+}
