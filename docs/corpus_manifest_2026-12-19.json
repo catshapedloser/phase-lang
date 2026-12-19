@@ -1,0 +1,81 @@
+{
+  "corpus": {
+    "file_count": 73,
+    "total_bytes": 246801,
+    "unique_line_bytes": 159174,
+    "total_nonempty_lines": 5069,
+    "unique_nonempty_lines": 3213,
+    "dedup_unique_ratio": 0.6339,
+    "est_tokens_raw_4bpt": 61700,
+    "est_tokens_dedup_4bpt": 39794,
+    "by_ext_bytes": {
+      ".md": 81378,
+      ".ph": 102245,
+      ".py": 52743,
+      ".sh": 10435
+    },
+    "manifest_sha256": "e3c648a03e6aa02ec17375ee69686d4f6adb0bbf4ce71d687875ea46d83259ba"
+  },
+  "synthetic_proof_shard": {
+    "total_candidates": 68,
+    "accepted_verified": 58,
+    "rejected_failed": 9,
+    "deduplicated": 1,
+    "negative_leaks": 0,
+    "verified_count": 58,
+    "unproven_checked_count": 0,
+    "total_discharged_contracts": 160,
+    "total_elided_bounds_checks": 2,
+    "total_no_overflow_ops": 6,
+    "wall_ms": 447.59,
+    "candidates_per_sec": 151.9,
+    "output_shard": "/var/folders/mj/ll88_qg51x5dyqb2bw6b4y8r0000gn/T/tmpdmszx4bh.jsonl",
+    "generator_exit_code": 0,
+    "shard_bytes": 33812,
+    "shard_sha256": "9160806e1271d0e95b36be6502858a1a00a7c186ce2caf9dd3fb880909f3e808",
+    "est_tokens_4bpt": 8453
+  },
+  "chinchilla_scaling": [
+    {
+      "model": "50M",
+      "chinchilla_tokens_B": 1.0,
+      "train_flops_e18": 0.3,
+      "bitnet_1_58_weights_gb": 0.01,
+      "fp16_weights_gb": 0.09
+    },
+    {
+      "model": "125M",
+      "chinchilla_tokens_B": 2.5,
+      "train_flops_e18": 1.88,
+      "bitnet_1_58_weights_gb": 0.03,
+      "fp16_weights_gb": 0.23
+    },
+    {
+      "model": "350M",
+      "chinchilla_tokens_B": 7.0,
+      "train_flops_e18": 14.7,
+      "bitnet_1_58_weights_gb": 0.08,
+      "fp16_weights_gb": 0.65
+    },
+    {
+      "model": "700M",
+      "chinchilla_tokens_B": 14.0,
+      "train_flops_e18": 58.8,
+      "bitnet_1_58_weights_gb": 0.16,
+      "fp16_weights_gb": 1.3
+    },
+    {
+      "model": "1.5B",
+      "chinchilla_tokens_B": 30.0,
+      "train_flops_e18": 270.0,
+      "bitnet_1_58_weights_gb": 0.35,
+      "fp16_weights_gb": 2.79
+    }
+  ],
+  "colab_snapshot": {
+    "active_sessions": 0,
+    "usage_rate_per_hr": 0.0,
+    "compute_units_remaining": 4576.76
+  },
+  "recommended_next_run": "50M or 125M Phase-native pilot on 1B-2.5B tokens (Colab A100/L4) after fixing neg_type_cond"
+}
