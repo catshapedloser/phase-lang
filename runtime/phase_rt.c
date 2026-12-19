@@ -1,3 +1,6 @@
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
 #if !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -5,8 +8,10 @@
 
 #ifdef __APPLE__
 #include <dispatch/dispatch.h>
+#include <sys/sysctl.h>
 #else
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #endif
 #include <inttypes.h>
@@ -866,16 +871,50 @@ void phase_aligned_free(void *ptr) {
     free(ptr);
 }
 
+#define PHASE_POOL_MAX_WORKERS 64u
+
+static size_t phase_resolve_nthreads(void) {
+    size_t ncpu = (size_t)phase_hw_num_cpus();
+    const char *env = getenv("PHASE_THREADS");
+    if (env != NULL && env[0] != '\0') {
+        char *end = NULL;
+        long parsed = strtol(env, &end, 10);
+        if (end != env && parsed >= 1L) {
+            ncpu = (size_t)parsed;
+        }
+    }
+    if (ncpu < 1u) {
+        ncpu = 1u;
+    }
+    if (ncpu > PHASE_POOL_MAX_WORKERS) {
+        ncpu = PHASE_POOL_MAX_WORKERS;
+    }
+    return ncpu;
+}
+
 size_t phase_par_default_chunks(size_t total, size_t min_items_per_chunk) {
     if (total == 0u) {
         return 0u;
     }
+    if (total < 256u) {
+        return 1u;
+    }
     size_t min_items = min_items_per_chunk == 0u ? 1u : min_items_per_chunk;
     size_t max_by_work = (total + min_items - 1u) / min_items;
-    size_t ncpu = (size_t)phase_hw_num_cpus();
-    size_t target = ncpu;
+    size_t nthreads = phase_resolve_nthreads();
+    size_t target = nthreads * 4u;
+    if (target > PHASE_POOL_MAX_WORKERS) {
+        target = PHASE_POOL_MAX_WORKERS;
+    }
+    if (total < target) {
+        target = total;
+    }
     if (max_by_work < target) {
-        target = max_by_work;
+        size_t min_core_chunks = (total >= nthreads * 64u) ? nthreads : max_by_work;
+        if (min_core_chunks < 1u) {
+            min_core_chunks = 1u;
+        }
+        target = max_by_work > min_core_chunks ? max_by_work : min_core_chunks;
     }
     if (target < 1u) {
         target = 1u;
@@ -892,50 +931,194 @@ static inline void phase_dispatch_apply(size_t count, void *ctx, void (*fn)(void
     dispatch_apply_f(count, q, ctx, fn);
 }
 #else
+#define PHASE_POOL_SPIN_ITERS 2048u
+
 typedef struct {
+    pthread_once_t init_once;
+    pthread_mutex_t caller_mu;
+    pthread_mutex_t wake_mu;
+    pthread_cond_t wake_cv;
+
+    size_t nthreads;
+    size_t num_workers;
+    pthread_t workers[PHASE_POOL_MAX_WORKERS - 1u];
+
+    _Alignas(128) _Atomic uint64_t work_gen;
+    _Alignas(128) _Atomic size_t next_idx;
+    _Alignas(128) _Atomic size_t active_done;
+    _Alignas(128) _Atomic size_t sleeping_workers;
+
     size_t count;
-    _Atomic size_t next_idx;
     void *ctx;
     void (*fn)(void *, size_t);
-} phase_pthread_pool_t;
+    _Atomic int shutdown;
+} phase_static_pool_t;
 
-static void *phase_pthread_worker(void *raw) {
-    phase_pthread_pool_t *p = (phase_pthread_pool_t *)raw;
+static phase_static_pool_t g_phase_pool = {
+    .init_once = PTHREAD_ONCE_INIT,
+    .caller_mu = PTHREAD_MUTEX_INITIALIZER,
+    .wake_mu = PTHREAD_MUTEX_INITIALIZER,
+    .wake_cv = PTHREAD_COND_INITIALIZER,
+};
+
+static _Thread_local int g_in_phase_worker = 0;
+
+static inline void phase_cpu_relax(void) {
+#if defined(__x86_64__) || defined(_M_X64)
+    __asm__ volatile("pause" ::: "memory");
+#elif defined(__aarch64__)
+    __asm__ volatile("yield" ::: "memory");
+#else
+    atomic_signal_fence(memory_order_seq_cst);
+#endif
+}
+
+static void *phase_pool_worker_main(void *arg) {
+    (void)arg;
+    g_in_phase_worker = 1;
+    uint64_t seen_gen = 0u;
+
     for (;;) {
-        size_t i = atomic_fetch_add_explicit(&p->next_idx, 1u, memory_order_relaxed);
-        if (i >= p->count) break;
-        p->fn(p->ctx, i);
+        uint64_t gen = atomic_load_explicit(&g_phase_pool.work_gen, memory_order_acquire);
+        if (gen == seen_gen) {
+            for (unsigned s = 0u; s < PHASE_POOL_SPIN_ITERS; ++s) {
+                phase_cpu_relax();
+                gen = atomic_load_explicit(&g_phase_pool.work_gen, memory_order_acquire);
+                if (gen != seen_gen) {
+                    break;
+                }
+            }
+        }
+
+        if (gen == seen_gen) {
+            pthread_mutex_lock(&g_phase_pool.wake_mu);
+            atomic_fetch_add_explicit(&g_phase_pool.sleeping_workers, 1u, memory_order_seq_cst);
+            while ((gen = atomic_load_explicit(&g_phase_pool.work_gen, memory_order_seq_cst)) == seen_gen &&
+                   !atomic_load_explicit(&g_phase_pool.shutdown, memory_order_acquire)) {
+                pthread_cond_wait(&g_phase_pool.wake_cv, &g_phase_pool.wake_mu);
+            }
+            atomic_fetch_sub_explicit(&g_phase_pool.sleeping_workers, 1u, memory_order_relaxed);
+            pthread_mutex_unlock(&g_phase_pool.wake_mu);
+        }
+
+        if (atomic_load_explicit(&g_phase_pool.shutdown, memory_order_acquire) && gen == seen_gen) {
+            break;
+        }
+
+        seen_gen = gen;
+
+        size_t count = g_phase_pool.count;
+        void *ctx = g_phase_pool.ctx;
+        void (*fn)(void *, size_t) = g_phase_pool.fn;
+
+        for (;;) {
+            size_t i = atomic_fetch_add_explicit(&g_phase_pool.next_idx, 1u, memory_order_relaxed);
+            if (i >= count) {
+                break;
+            }
+            fn(ctx, i);
+        }
+
+        atomic_fetch_add_explicit(&g_phase_pool.active_done, 1u, memory_order_release);
     }
+
+    g_in_phase_worker = 0;
     return NULL;
 }
 
-static void phase_dispatch_apply(size_t count, void *ctx, void (*fn)(void *, size_t)) {
-    if (count == 0u) return;
-    if (count == 1u) { fn(ctx, 0u); return; }
-    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
-    size_t nthreads = (ncpu > 1) ? (size_t)ncpu : 1u;
-    if (nthreads > count) nthreads = count;
-    if (nthreads > 64u) nthreads = 64u;
-    if (nthreads <= 1u) {
-        for (size_t i = 0u; i < count; ++i) fn(ctx, i);
-        return;
+static void phase_pool_shutdown(void) {
+    pthread_mutex_lock(&g_phase_pool.wake_mu);
+    atomic_store_explicit(&g_phase_pool.shutdown, 1, memory_order_release);
+    pthread_cond_broadcast(&g_phase_pool.wake_cv);
+    pthread_mutex_unlock(&g_phase_pool.wake_mu);
+
+    for (size_t t = 0u; t < g_phase_pool.num_workers; ++t) {
+        pthread_join(g_phase_pool.workers[t], NULL);
     }
-    phase_pthread_pool_t pool;
-    pool.count = count;
-    atomic_init(&pool.next_idx, 0u);
-    pool.ctx = ctx;
-    pool.fn = fn;
-    pthread_t tids[63];
+    g_phase_pool.num_workers = 0u;
+}
+
+static void phase_pool_init_once(void) {
+    atomic_init(&g_phase_pool.work_gen, 0u);
+    atomic_init(&g_phase_pool.next_idx, 0u);
+    atomic_init(&g_phase_pool.active_done, 0u);
+    atomic_init(&g_phase_pool.sleeping_workers, 0u);
+    atomic_init(&g_phase_pool.shutdown, 0);
+
+    size_t nthreads = phase_resolve_nthreads();
+    g_phase_pool.nthreads = nthreads;
+
     size_t spawned = 0u;
     for (size_t t = 0u; t + 1u < nthreads; ++t) {
-        if (pthread_create(&tids[spawned], NULL, phase_pthread_worker, &pool) == 0) {
+        if (pthread_create(&g_phase_pool.workers[spawned], NULL, phase_pool_worker_main, NULL) == 0) {
             spawned++;
         }
     }
-    phase_pthread_worker(&pool);
-    for (size_t t = 0u; t < spawned; ++t) {
-        pthread_join(tids[t], NULL);
+    g_phase_pool.num_workers = spawned;
+    if (spawned > 0u) {
+        atexit(phase_pool_shutdown);
     }
+}
+
+static void phase_dispatch_apply(size_t count, void *ctx, void (*fn)(void *, size_t)) {
+    if (count == 0u) {
+        return;
+    }
+    if (count == 1u) {
+        fn(ctx, 0u);
+        return;
+    }
+    /* Re-entrant call from inside a worker or active dispatch: run inline to prevent deadlock */
+    if (g_in_phase_worker) {
+        for (size_t i = 0u; i < count; ++i) {
+            fn(ctx, i);
+        }
+        return;
+    }
+
+    pthread_once(&g_phase_pool.init_once, phase_pool_init_once);
+
+    if (g_phase_pool.num_workers == 0u) {
+        for (size_t i = 0u; i < count; ++i) {
+            fn(ctx, i);
+        }
+        return;
+    }
+
+    pthread_mutex_lock(&g_phase_pool.caller_mu);
+
+    g_phase_pool.count = count;
+    g_phase_pool.ctx = ctx;
+    g_phase_pool.fn = fn;
+    atomic_store_explicit(&g_phase_pool.next_idx, 0u, memory_order_relaxed);
+    atomic_store_explicit(&g_phase_pool.active_done, 0u, memory_order_relaxed);
+
+    size_t active_workers = g_phase_pool.num_workers;
+    uint64_t next_gen = atomic_load_explicit(&g_phase_pool.work_gen, memory_order_relaxed) + 1u;
+    atomic_store_explicit(&g_phase_pool.work_gen, next_gen, memory_order_seq_cst);
+
+    if (atomic_load_explicit(&g_phase_pool.sleeping_workers, memory_order_seq_cst) > 0u) {
+        pthread_mutex_lock(&g_phase_pool.wake_mu);
+        pthread_cond_broadcast(&g_phase_pool.wake_cv);
+        pthread_mutex_unlock(&g_phase_pool.wake_mu);
+    }
+
+    int prev_in_worker = g_in_phase_worker;
+    g_in_phase_worker = 1;
+    for (;;) {
+        size_t i = atomic_fetch_add_explicit(&g_phase_pool.next_idx, 1u, memory_order_relaxed);
+        if (i >= count) {
+            break;
+        }
+        fn(ctx, i);
+    }
+    g_in_phase_worker = prev_in_worker;
+
+    while (atomic_load_explicit(&g_phase_pool.active_done, memory_order_acquire) < active_workers) {
+        phase_cpu_relax();
+    }
+
+    pthread_mutex_unlock(&g_phase_pool.caller_mu);
 }
 #endif
 
