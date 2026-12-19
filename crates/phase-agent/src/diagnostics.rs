@@ -248,6 +248,14 @@ fn suggest_parse_fix(code: &str, message: &str) -> Option<String> {
                 Some("insert missing closing '}'".to_string())
             } else if message.contains("expected ')'") {
                 Some("insert missing closing ')'".to_string())
+            } else if message.contains("expected ']'") {
+                Some("insert missing closing ']'".to_string())
+            } else if message.contains("expected '>'") {
+                Some("insert missing closing '>' for generic or tensor/qreg type arguments".to_string())
+            } else if message.contains("expected ','") {
+                Some("insert ',' between arguments, fields, or tuple elements".to_string())
+            } else if message.contains("expected ';'") {
+                Some("insert ';' to terminate the previous statement".to_string())
             } else {
                 Some("check syntax against docs/GRAMMAR.md".to_string())
             }
@@ -288,12 +296,43 @@ fn suggest_hir_fix(code: &str, message: &str) -> Option<String> {
         "E_UNBOUND_VAR" => Some("declare the binding with `let` in an enclosing scope or fix the variable spelling".to_string()),
         "E_UNRESOLVED" => Some("declare or import the missing symbol before referencing it".to_string()),
         "E_UNSUPPORTED_GENERIC_SOA" => Some("replace generic type parameters in `soa` table declarations with concrete Copy/POD column types".to_string()),
+        "E_DIV_ZERO" => Some("prove the divisor is non-zero (e.g. `if d != 0 { x / d } else { ... }`) or use a non-zero refined type".to_string()),
+        "E_OVERFLOW" => Some("widen the integer type or use wrapping/saturating ops (`wrapping_add`, `saturating_add`) to satisfy the proof".to_string()),
+        "E_NAN" => Some("guard floating-point inputs with `is_finite()` / clamping before division, `sqrt`, or `log`".to_string()),
+        "E_INDEX_OOB" => Some("prove `i < arr.len()` via a range loop (`for i in 0..arr.len()`) or an explicit bounds guard".to_string()),
         _ => {
             if message.contains("undefined") || message.contains("unresolved") {
                 Some("declare or import the missing symbol before use".to_string())
             } else {
                 Some("adjust types, lifetimes/regions, or linearity modes to satisfy HIR checks".to_string())
             }
+        }
+    }
+}
+
+
+#[cfg(test)]
+mod diag_ux_tests {
+    use super::*;
+
+    #[test]
+    fn parse_delimiter_fallbacks_are_specific() {
+        assert_eq!(suggest_parse_fix("E_PARSE_OTHER", "expected ']'").as_deref(), Some("insert missing closing ']'"));
+        assert!(suggest_parse_fix("E_PARSE_OTHER", "expected '>'").unwrap().contains("'>'"));
+        assert!(suggest_parse_fix("E_PARSE_OTHER", "expected ','").unwrap().contains("','"));
+        assert!(suggest_parse_fix("E_PARSE_OTHER", "expected ';'").unwrap().contains("';'"));
+        assert_eq!(suggest_parse_fix("E_PARSE_OTHER", "expected '}'").as_deref(), Some("insert missing closing '}'"));
+        assert_eq!(suggest_parse_fix("E_PARSE_OTHER", "expected ')'").as_deref(), Some("insert missing closing ')'"));
+    }
+
+    #[test]
+    fn proof_safety_hir_fixes_are_actionable() {
+        for code in ["E_DIV_ZERO", "E_OVERFLOW", "E_NAN", "E_INDEX_OOB"] {
+            let hint = suggest_hir_fix(code, "proof obligation failed").expect("hint");
+            assert!(
+                !hint.starts_with("adjust types"),
+                "expected specific fix-it hint for {code}, got generic fallback: {hint}"
+            );
         }
     }
 }
