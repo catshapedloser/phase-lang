@@ -234,3 +234,28 @@ double phase_orpo_loss_grad(
     if (out_log_odds_ratio) *out_log_odds_ratio = delta;
     return loss;
 }
+
+phase_align_pref_out_t phase_align_cpo_loss(
+    double logp_w,
+    size_t len_w,
+    double logp_l,
+    double beta,
+    double lambda_nll
+) {
+    phase_align_pref_out_t out = {0};
+    double denom = (len_w > 0u) ? (double)len_w : 1.0;
+    double delta = logp_w - logp_l;
+    double margin = beta * delta;
+    double loss_pref = phase_align_softplus_neg(margin);
+    double loss_nll = lambda_nll * (-logp_w / denom);
+    /* sigmoid(-margin) = 1 / (1 + exp(margin)), numerically stable */
+    double sig_neg = (margin >= 0.0)
+        ? (exp(-margin) / (1.0 + exp(-margin)))
+        : (1.0 / (1.0 + exp(margin)));
+    out.loss = loss_pref + loss_nll;
+    out.margin = margin;
+    out.grad_logp_w = -beta * sig_neg - (lambda_nll / denom);
+    out.grad_logp_l =  beta * sig_neg;
+    out.win = (margin > 0.0);
+    return out;
+}

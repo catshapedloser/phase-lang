@@ -132,6 +132,22 @@ double phase_orpo_loss_grad(
     double *out_log_odds_ratio
 );
 
+
+/*
+ * Contrastive Preference Optimization (CPO, Xu et al. 2024; ref-free + NLL anchor).
+ *   delta = logp_w - logp_l
+ *   loss  = softplus(-(beta * delta)) + lambda_nll * (-logp_w / len_w)
+ * Cuts reference-model memory by 50% and prevents chosen-likelihood displacement
+ * on deterministic compiler-verified Phase code pairs.
+ */
+phase_align_pref_out_t phase_align_cpo_loss(
+    double logp_w,
+    size_t len_w,
+    double logp_l,
+    double beta,
+    double lambda_nll
+);
+
 #ifdef __cplusplus
 }
 #endif

@@ -213,6 +213,36 @@ int main(void) {
         (void)osink;
         printf("[PASS] orpo_bench (1M ops): orpo=%.2f ns/op (ref-free odds-ratio)\n", ons);
     }
+    {
+        /* CPO (ref-free + NLL anchor): analytic vs FD grad + extreme finiteness + 1M-op bench */
+        double lw = -18.4, ll = -21.9, beta = 0.1, lam = 1.0;
+        size_t len_w = 16u;
+        phase_align_pref_out_t r = phase_align_cpo_loss(lw, len_w, ll, beta, lam);
+        double eps = 1e-6;
+        double fdw = (phase_align_cpo_loss(lw + eps, len_w, ll, beta, lam).loss -
+                      phase_align_cpo_loss(lw - eps, len_w, ll, beta, lam).loss) / (2.0 * eps);
+        double fdl = (phase_align_cpo_loss(lw, len_w, ll + eps, beta, lam).loss -
+                      phase_align_cpo_loss(lw, len_w, ll - eps, beta, lam).loss) / (2.0 * eps);
+        double err = fmax(fabs(r.grad_logp_w - fdw), fabs(r.grad_logp_l - fdl));
+        assert(r.win && isfinite(r.loss) && err < 1e-9);
+        /* Extreme margin finiteness */
+        phase_align_pref_out_t hi = phase_align_cpo_loss(-1.0, 4u, -1e5, 0.5, 1.0);
+        phase_align_pref_out_t lo = phase_align_cpo_loss(-1e5, 4u, -1.0, 0.5, 1.0);
+        assert(isfinite(hi.loss) && isfinite(hi.grad_logp_w) && isfinite(lo.loss) && isfinite(lo.grad_logp_l));
+        printf("[PASS] cpo_loss_grad: loss=%.6f margin=%.4f max|a-fd|=%.2e (ref-free+NLL, extreme_finite=OK)\n",
+               r.loss, r.margin, err);
+        struct timespec t0, t1;
+        volatile double sink = 0.0;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        for (uint64_t i = 0; i < 1000000ULL; ++i) {
+            phase_align_pref_out_t p = phase_align_cpo_loss(lw - (double)(i & 7u) * 0.01, len_w, ll, beta, lam);
+            sink += p.loss + p.grad_logp_w;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        double ns = ((double)(t1.tv_sec - t0.tv_sec) * 1e9 + (double)(t1.tv_nsec - t0.tv_nsec)) / 1000000.0;
+        (void)sink;
+        printf("[PASS] cpo_bench (1M ops): cpo=%.2f ns/op (ref-free + NLL anchor)\n", ns);
+    }
     printf("ALL_ALIGN_TESTS=PASS\n");
     return 0;
 }
