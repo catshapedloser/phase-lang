@@ -58,7 +58,10 @@ for entry in \
     "x86_64-pc-windows-msvc:windows_x86_64" \
     "aarch64-linux-android24:android_aarch64" \
     "aarch64-none-elf:baremetal_aarch64" \
-    "x86_64-linux-android24:android_x86_64"; do
+    "x86_64-linux-android24:android_x86_64" \
+    "x86_64-none-elf:baremetal_x86_64" \
+    "thumbv7em-none-eabihf:baremetal_cortex_m4f" \
+    "aarch64-pc-windows-msvc:windows_aarch64"; do
     IFS=':' read -r triple label <<< "$entry"
     clang --target="$triple" -std=c11 -Os -ffreestanding -fno-stack-protector \
         -c "$SRC" -o "$TMP/$label.o"
@@ -96,4 +99,4 @@ if [ "$MACOS_CHK" != "$WASM_CHK" ] || [ "$MACOS_CHK" != "$BUN_CHK" ]; then
     echo "FAIL: checksum mismatch macOS=$MACOS_CHK vs Node=$WASM_CHK vs Bun=$BUN_CHK"
     exit 1
 fi
-echo "CROSS_TARGETS=15/15_PASS (live parity macOS==NodeV8==BunJSC=$MACOS_CHK; Universal+5 Apple SDKs+6 Cross-OS/baremetal objs+WASM32 840 B)"
+echo "CROSS_TARGETS=18/18_PASS (live parity macOS==NodeV8==BunJSC=$MACOS_CHK; Universal+5 Apple SDKs+9 Cross-OS/baremetal objs+WASM32 840 B)"
