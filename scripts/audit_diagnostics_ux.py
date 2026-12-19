@@ -118,6 +118,9 @@ def main() -> int:
         ("inline_bool_ret", "fn f(x: i64) -> bool {\n  return x\n}\n", "E_TYPE_MISMATCH"),
         ("inline_unbound_var", "fn f(x: i64) -> i64 {\n  return x + y\n}\n", "E_UNBOUND_VAR"),
         ("inline_arg_count", "fn add2(a: i64, b: i64) -> i64 {\n  return a + b\n}\npub fn main() -> i64 {\n  return add2(3)\n}\n", "E_ARG_COUNT"),
+        ("inline_borrow_alias", "fn f() -> i64 {\n  let mut x: i64 = 1\n  let r1 = &mut x\n  let r2 = &x\n  return *r1 + *r2\n}\n", "E_BORROW_ALIAS"),
+        ("inline_region_escape", "fn f() -> &i64 {\n  region tmp {\n    let p = alloc<i64>(1) in tmp\n    return p\n  }\n}\n", "E_REGION_ESCAPE"),
+        ("inline_quantum_shared", "fn f(q: qbit) -> i64 {\n  let r = &q\n  return 0\n}\n", "E_QUANTUM_SHARED_BORROW"),
     ]
     inline_ok = 0
     with tempfile.TemporaryDirectory() as td:
@@ -146,11 +149,12 @@ def main() -> int:
         "clean_json_schema_pass": f"{clean_ok}/{len(clean_files)}",
         "patch_manifest_pass": f"{patch_ok}/{len(patch_files)}",
         "inline_json_fixit_pass": f"{inline_ok}/{len(inline_cases)}",
+        "phasec_fresh": PHASEC.exists() and (PHASEC.stat().st_mtime >= (Path(__file__).resolve().parents[1] / "crates/phase-agent/src/diagnostics.rs").stat().st_mtime),
         "elapsed_ms": round(elapsed_ms, 2),
         "drafts": draft_results,
     }
     print(json.dumps(report, indent=2))
-    return 0 if (len(missing) == 0 and len(dup_arms) == 0 and schema_ok == len(drafts) and clean_ok == len(clean_files) and patch_ok == len(patch_files) and inline_ok == len(inline_cases)) else 1
+    return 0 if (len(missing) == 0 and len(dup_arms) == 0 and schema_ok == len(drafts) and clean_ok == len(clean_files) and patch_ok == len(patch_files) and inline_ok == len(inline_cases) and report["phasec_fresh"]) else 1
 
 if __name__ == "__main__":
     raise SystemExit(main())
