@@ -262,5 +262,26 @@ int main(void) {
         assert(phase_coder_format_sym_slice_json("bad", &bad, 0ULL, jbuf, sizeof(jbuf)) == -1);
         printf("[PASS] sym_slice_json: ok=%d B (escaped=OK, trunc_guard=OK, null_order_guards=5/5)\n", n);
     }
+    {
+        /* Zero-alloc JSON repair-step telemetry receipt + guards */
+        char jbuf[160];
+        int n_ok = phase_coder_format_repair_step_json(1u, 5u, 0, 0x0123456789abcdefULL, jbuf, sizeof(jbuf));
+        assert(n_ok > 0);
+        assert(strcmp(jbuf, "{\"attempt\":1,\"max_attempts\":5,\"status\":\"ok\",\"diag_hash\":\"0123456789abcdef\"}") == 0);
+        int n_cy = phase_coder_format_repair_step_json(3u, 5u, 2, 0xdeadbeefULL, jbuf, sizeof(jbuf));
+        assert(n_cy > 0);
+        assert(strstr(jbuf, "\"status\":\"cycle\"") != NULL);
+        int n_rt = phase_coder_format_repair_step_json(2u, 5u, 1, 0ULL, jbuf, sizeof(jbuf));
+        assert(n_rt > 0 && strstr(jbuf, "\"status\":\"retry\"") != NULL);
+        int n_ex = phase_coder_format_repair_step_json(5u, 5u, 3, 1ULL, jbuf, sizeof(jbuf));
+        assert(n_ex > 0 && strstr(jbuf, "\"status\":\"exhausted\"") != NULL);
+        /* 5 guards: NULL, zero cap, zero max, attempt > max, truncation */
+        assert(phase_coder_format_repair_step_json(1u, 5u, 0, 0ULL, NULL, sizeof(jbuf)) == -1);
+        assert(phase_coder_format_repair_step_json(1u, 5u, 0, 0ULL, jbuf, 0u) == -1);
+        assert(phase_coder_format_repair_step_json(0u, 0u, 0, 0ULL, jbuf, sizeof(jbuf)) == -1);
+        assert(phase_coder_format_repair_step_json(6u, 5u, 0, 0ULL, jbuf, sizeof(jbuf)) == -1);
+        assert(phase_coder_format_repair_step_json(1u, 5u, 0, 0ULL, jbuf, 16u) == -1);
+        printf("[PASS] repair_step_json: ok=%d B, statuses=4/4, guards=5/5\n", n_ok);
+    }
     return 0;
 }

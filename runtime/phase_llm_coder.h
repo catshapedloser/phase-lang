@@ -176,6 +176,19 @@ int phase_coder_format_sym_slice_json(
     size_t out_cap
 );
 
+
+/* Formats a zero-alloc JSON telemetry receipt for one self-repair loop step:
+ *   {"attempt":A,"max_attempts":M,"status":"ok|retry|cycle|exhausted","diag_hash":"<16hex>"}
+ * Returns bytes written (excluding NUL), or -1 on invalid args / truncation. */
+int phase_coder_format_repair_step_json(
+    uint32_t attempt,
+    uint32_t max_attempts,
+    int status_code,
+    uint64_t diag_hash,
+    char *out_buf,
+    size_t out_cap
+);
+
 #ifdef __cplusplus
 }
 #endif

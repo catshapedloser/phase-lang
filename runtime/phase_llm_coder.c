@@ -474,3 +474,30 @@ int phase_coder_format_sym_slice_json(
     pos += (size_t)wn;
     return (int)pos;
 }
+
+int phase_coder_format_repair_step_json(
+    uint32_t attempt,
+    uint32_t max_attempts,
+    int status_code,
+    uint64_t diag_hash,
+    char *out_buf,
+    size_t out_cap
+) {
+    if (!out_buf || out_cap == 0u || max_attempts == 0u || attempt > max_attempts) {
+        return -1;
+    }
+    const char *st = "exhausted";
+    if (status_code == 0) st = "ok";
+    else if (status_code == 1) st = "retry";
+    else if (status_code == 2) st = "cycle";
+    int n = snprintf(
+        out_buf, out_cap,
+        "{\"attempt\":%u,\"max_attempts\":%u,\"status\":\"%s\",\"diag_hash\":\"%016llx\"}",
+        (unsigned)attempt,
+        (unsigned)max_attempts,
+        st,
+        (unsigned long long)diag_hash
+    );
+    if (n < 0 || (size_t)n >= out_cap) return -1;
+    return n;
+}
