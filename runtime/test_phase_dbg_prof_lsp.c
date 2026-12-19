@@ -245,6 +245,31 @@ int main(void) {
         (void)csink;
         printf("PASS lsp_code_action_frame (frame=%d B, trunc_guard=OK, parse_rt=OK, avg=%.3f us/req)\n", flen, cus);
     }
+    {
+        /* Zero-alloc profiler allocation & hotspot JSON summary export */
+        PhaseProfiler p;
+        phase_prof_init(&p, 1);
+        phase_prof_enter(&p, "main");
+        phase_prof_record_alloc(&p, 4096u);
+        phase_prof_enter(&p, "compile_fn");
+        phase_prof_record_alloc(&p, 2048u);
+        phase_prof_record_free(&p, 1024u);
+        phase_prof_exit(&p);
+        phase_prof_exit(&p);
+
+        char jbuf[512];
+        int jn = phase_prof_export_summary_json(&p, jbuf, sizeof(jbuf));
+        assert(jn > 0 && (size_t)jn < sizeof(jbuf));
+        assert(strstr(jbuf, "\"live_bytes\":5120") != NULL);
+        assert(strstr(jbuf, "\"peak_bytes\":6144") != NULL);
+        assert(strstr(jbuf, "\"total_alloc_bytes\":6144") != NULL);
+        assert(strstr(jbuf, "\"top_path\":\"main") != NULL);
+        /* Truncation guard */
+        char tiny[16];
+        assert(phase_prof_export_summary_json(&p, tiny, sizeof(tiny)) == -1);
+        assert(phase_prof_export_summary_json(NULL, jbuf, sizeof(jbuf)) == -1);
+        printf("PASS prof_summary_json (json=%d B, peak=6144 B, live=5120 B, trunc_guard=OK)\n", jn);
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }

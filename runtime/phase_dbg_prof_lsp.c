@@ -522,3 +522,32 @@ int phase_lsp_format_code_action_frame(
     if (total < 0 || (size_t)total >= out_cap) return -1;
     return total;
 }
+
+int phase_prof_export_summary_json(const PhaseProfiler *prof, char *out_buf, size_t out_cap) {
+    if (!prof || !out_buf || out_cap == 0u) return -1;
+    const char *top_path = "";
+    uint64_t top_self_ns = 0u;
+    for (uint32_t i = 0; i < prof->num_entries; ++i) {
+        if (prof->entries[i].self_ns >= top_self_ns) {
+            top_self_ns = prof->entries[i].self_ns;
+            top_path = prof->entries[i].folded_path;
+        }
+    }
+    int n = snprintf(
+        out_buf,
+        out_cap,
+        "{\"entries\":%u,\"total_alloc_bytes\":%llu,\"total_free_bytes\":%llu,"
+        "\"live_bytes\":%llu,\"peak_bytes\":%llu,\"dropped_frames\":%llu,"
+        "\"top_path\":\"%s\",\"top_self_ns\":%llu}",
+        prof->num_entries,
+        (unsigned long long)prof->total_alloc_bytes,
+        (unsigned long long)prof->total_free_bytes,
+        (unsigned long long)prof->live_bytes,
+        (unsigned long long)prof->peak_bytes,
+        (unsigned long long)prof->dropped_frames,
+        top_path,
+        (unsigned long long)top_self_ns
+    );
+    if (n < 0 || (size_t)n >= out_cap) return -1;
+    return n;
+}

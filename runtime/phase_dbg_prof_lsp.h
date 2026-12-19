@@ -70,6 +70,13 @@ void phase_prof_record_free(PhaseProfiler *prof, uint64_t bytes);
  */
 int phase_prof_export_folded(const PhaseProfiler *prof, char *out_buf, size_t out_cap);
 
+/*
+ * Exports a zero-alloc JSON summary of profiler allocation & hotspot telemetry
+ * for AI agents and IDE panels (entries, live/peak/total bytes, dropped frames,
+ * and hottest stack path). Returns bytes written (excluding NUL), or -1 on error.
+ */
+int phase_prof_export_summary_json(const PhaseProfiler *prof, char *out_buf, size_t out_cap);
+
 /* =========================================================================
  * 2. Incremental LSP 3.18 Document Sync, Line Index & Diagnostics JSON
  * ========================================================================= */
