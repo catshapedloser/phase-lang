@@ -297,5 +297,33 @@ int main(void) {
         printf("[PASS] reverse_kl_distill (T=%.1f): RKL=%.6f same=%.2e max|a-fd|=%.2e\n",
                T, rkl, rkl_same, max_err);
     }
+    {
+        /* MSE hidden-state distillation: exactness, zero-error identity, FD grad, guards */
+        const float t_h[4] = { 1.0f, -2.0f, 0.5f, 3.0f };
+        const float s_h[4] = { 1.5f, -1.0f, 0.5f, 1.0f };
+        float g[4] = { 0 };
+        double loss = phase_moe_mse_distill(t_h, s_h, 4u, g);
+        /* ((0.5)^2 + (1)^2 + 0 + (-2)^2) / 4 = 5.25 / 4 = 1.3125 */
+        assert(fabs(loss - 1.3125) < 1e-12);
+        assert(fabs(phase_moe_mse_distill(t_h, t_h, 4u, NULL)) < 1e-12);
+        assert(phase_moe_mse_distill(NULL, s_h, 4u, g) == 0.0);
+        assert(phase_moe_mse_distill(t_h, NULL, 4u, g) == 0.0);
+        assert(phase_moe_mse_distill(t_h, s_h, 0u, g) == 0.0);
+        double max_err = 0.0;
+        const float eps = 1e-3f;
+        for (size_t i = 0u; i < 4u; ++i) {
+            float sp[4], sm[4];
+            memcpy(sp, s_h, sizeof(sp));
+            memcpy(sm, s_h, sizeof(sm));
+            sp[i] += eps;
+            sm[i] -= eps;
+            double fd = (phase_moe_mse_distill(t_h, sp, 4u, NULL) -
+                         phase_moe_mse_distill(t_h, sm, 4u, NULL)) / (2.0 * (double)eps);
+            double err = fabs((double)g[i] - fd);
+            if (err > max_err) max_err = err;
+        }
+        assert(max_err < 1e-4);
+        printf("[PASS] mse_distill: loss=%.6f zero_id=OK guards=3/3 max|a-fd|=%.2e\n", loss, max_err);
+    }
     return 0;
 }

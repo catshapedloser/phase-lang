@@ -512,3 +512,23 @@ double phase_moe_reverse_kl_distill(
     }
     return kl * T * T;
 }
+
+double phase_moe_mse_distill(
+    const float *teacher,
+    const float *student,
+    size_t n,
+    float *out_grad_student
+) {
+    if (!teacher || !student || n == 0u) return 0.0;
+    double sum = 0.0;
+    double inv_n = 1.0 / (double)n;
+    double scale = 2.0 * inv_n;
+    for (size_t i = 0u; i < n; ++i) {
+        double d = (double)student[i] - (double)teacher[i];
+        sum += d * d;
+        if (out_grad_student) {
+            out_grad_student[i] = (float)(scale * d);
+        }
+    }
+    return sum * inv_n;
+}

@@ -155,6 +155,18 @@ double phase_moe_reverse_kl_distill(
     float *out_grad_student
 );
 
+
+/* Direct L2 (MSE) hidden-state / logit regression distillation loss (FitNets / DistilBERT):
+ *   loss = mean_i (student[i] - teacher[i])^2
+ * Optionally writes exact analytic gradient wrt student: (2 / n) * (student[i] - teacher[i]).
+ * Returns 0.0 safely on NULL pointers or n == 0. */
+double phase_moe_mse_distill(
+    const float *teacher,
+    const float *student,
+    size_t n,
+    float *out_grad_student
+);
+
 #ifdef __cplusplus
 }
 #endif
