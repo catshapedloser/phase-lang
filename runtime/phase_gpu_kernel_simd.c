@@ -647,3 +647,112 @@ uint64_t phase_gpu_absmean_quant_i8_par(
     return phase_gpu_absmean_quant_i8_simd(x, q, inv_scales, rows, cols);
 #endif
 }
+
+/* =========================================================================
+ * Fused ReLU^2 Forward + Backward (BitNet b1.58 / Phase-Native LLM MLP)
+ * ========================================================================= */
+double phase_gpu_relu2_fwd_bwd_scalar(
+    const float *x, const float *dy, float *y, float *dx, size_t n) {
+    double sum_y = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        float xi = x[i];
+        float r = (xi > 0.0f) ? xi : 0.0f;
+        float yi = r * r;
+        y[i] = yi;
+        dx[i] = (xi > 0.0f) ? (2.0f * xi * dy[i]) : 0.0f;
+        sum_y += (double)yi;
+    }
+    return sum_y;
+}
+
+double phase_gpu_relu2_fwd_bwd_simd(
+    const float *x, const float *dy, float *y, float *dx, size_t n) {
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    size_t i = 0u;
+    float32x4_t vzero = vdupq_n_f32(0.0f);
+    float32x4_t vtwo = vdupq_n_f32(2.0f);
+    float32x4_t vsum0 = vzero;
+    float32x4_t vsum1 = vzero;
+    for (; i + 8u <= n; i += 8u) {
+        float32x4_t vx0 = vld1q_f32(x + i);
+        float32x4_t vx1 = vld1q_f32(x + i + 4u);
+        float32x4_t vdy0 = vld1q_f32(dy + i);
+        float32x4_t vdy1 = vld1q_f32(dy + i + 4u);
+        float32x4_t vr0 = vmaxq_f32(vx0, vzero);
+        float32x4_t vr1 = vmaxq_f32(vx1, vzero);
+        float32x4_t vy0 = vmulq_f32(vr0, vr0);
+        float32x4_t vy1 = vmulq_f32(vr1, vr1);
+        float32x4_t vdx0 = vmulq_f32(vmulq_f32(vtwo, vr0), vdy0);
+        float32x4_t vdx1 = vmulq_f32(vmulq_f32(vtwo, vr1), vdy1);
+        vst1q_f32(y + i, vy0);
+        vst1q_f32(y + i + 4u, vy1);
+        vst1q_f32(dx + i, vdx0);
+        vst1q_f32(dx + i + 4u, vdx1);
+        vsum0 = vaddq_f32(vsum0, vy0);
+        vsum1 = vaddq_f32(vsum1, vy1);
+    }
+    float tmp[4];
+    vst1q_f32(tmp, vaddq_f32(vsum0, vsum1));
+    double sum_y = (double)tmp[0] + (double)tmp[1] + (double)tmp[2] + (double)tmp[3];
+    for (; i < n; ++i) {
+        float xi = x[i];
+        float r = (xi > 0.0f) ? xi : 0.0f;
+        float yi = r * r;
+        y[i] = yi;
+        dx[i] = (xi > 0.0f) ? (2.0f * xi * dy[i]) : 0.0f;
+        sum_y += (double)yi;
+    }
+    return sum_y;
+#else
+    return phase_gpu_relu2_fwd_bwd_scalar(x, dy, y, dx, n);
+#endif
+}
+
+#if defined(__APPLE__) || defined(__unix__)
+#include <pthread.h>
+typedef struct {
+    const float *x;
+    const float *dy;
+    float *y;
+    float *dx;
+    size_t start;
+    size_t end;
+    double sum_y;
+} PhaseRelu2Work;
+
+static void *phase_relu2_worker(void *arg) {
+    PhaseRelu2Work *w = (PhaseRelu2Work *)arg;
+    size_t cnt = w->end - w->start;
+    w->sum_y = phase_gpu_relu2_fwd_bwd_simd(
+        w->x + w->start, w->dy + w->start, w->y + w->start, w->dx + w->start, cnt);
+    return NULL;
+}
+
+double phase_gpu_relu2_fwd_bwd_par(
+    const float *x, const float *dy, float *y, float *dx, size_t n) {
+    if (n < 65536u) return phase_gpu_relu2_fwd_bwd_simd(x, dy, y, dx, n);
+    enum { NTHREADS = 8 };
+    pthread_t th[NTHREADS];
+    PhaseRelu2Work work[NTHREADS];
+    size_t chunk = (n + NTHREADS - 1u) / NTHREADS;
+    for (int t = 0; t < NTHREADS; ++t) {
+        size_t s = (size_t)t * chunk;
+        size_t e = s + chunk;
+        if (s > n) s = n;
+        if (e > n) e = n;
+        work[t] = (PhaseRelu2Work){ x, dy, y, dx, s, e, 0.0 };
+        pthread_create(&th[t], NULL, phase_relu2_worker, &work[t]);
+    }
+    double total = 0.0;
+    for (int t = 0; t < NTHREADS; ++t) {
+        pthread_join(th[t], NULL);
+        total += work[t].sum_y;
+    }
+    return total;
+}
+#else
+double phase_gpu_relu2_fwd_bwd_par(
+    const float *x, const float *dy, float *y, float *dx, size_t n) {
+    return phase_gpu_relu2_fwd_bwd_simd(x, dy, y, dx, n);
+}
+#endif

@@ -39,6 +39,17 @@ uint64_t phase_gpu_absmean_quant_i8_simd(
 uint64_t phase_gpu_absmean_quant_i8_par(
     const float *x, int8_t *q, float *inv_scales, size_t rows, size_t cols);
 
+
+/* Fused ReLU^2 forward+backward kernel for BitNet b1.58 / Phase-native LLM MLP.
+ * Forward: y[i] = max(0, x[i])^2; Backward: dx[i] = (x[i] > 0) ? 2*x[i]*dy[i] : 0.
+ * Returns sum of y[i] (or checksum parity validated across scalar/simd/par). */
+double phase_gpu_relu2_fwd_bwd_scalar(
+    const float *x, const float *dy, float *y, float *dx, size_t n);
+double phase_gpu_relu2_fwd_bwd_simd(
+    const float *x, const float *dy, float *y, float *dx, size_t n);
+double phase_gpu_relu2_fwd_bwd_par(
+    const float *x, const float *dy, float *y, float *dx, size_t n);
+
 #ifdef __cplusplus
 }
 #endif

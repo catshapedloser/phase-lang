@@ -208,6 +208,49 @@ int main(void) {
     free(ga); free(gb); free(gc);
 
     bench_absmean_quant_i8();
+    {
+        /* Fused ReLU^2 forward+backward parity & bandwidth benchmark */
+        size_t nr = 16777216u;
+        float *rx  = (float *)malloc(nr * sizeof(float));
+        float *rdy = (float *)malloc(nr * sizeof(float));
+        float *ry0 = (float *)malloc(nr * sizeof(float));
+        float *rd0 = (float *)malloc(nr * sizeof(float));
+        float *ry1 = (float *)malloc(nr * sizeof(float));
+        float *rd1 = (float *)malloc(nr * sizeof(float));
+        assert(rx && rdy && ry0 && rd0 && ry1 && rd1);
+        for (size_t i = 0; i < nr; ++i) {
+            rx[i] = ((float)((int)(i % 2001u) - 1000)) * 0.002f;
+            rdy[i] = ((float)((int)(i % 503u) - 251)) * 0.01f;
+        }
+        double t0 = now_ms();
+        (void)phase_gpu_relu2_fwd_bwd_scalar(rx, rdy, ry0, rd0, nr);
+        double ms_sc = now_ms() - t0;
+
+        t0 = now_ms();
+        (void)phase_gpu_relu2_fwd_bwd_simd(rx, rdy, ry1, rd1, nr);
+        double ms_si = now_ms() - t0;
+
+        float max_ey = 0.0f, max_ed = 0.0f;
+        for (size_t i = 0; i < nr; i += 64u) {
+            float ey = fabsf(ry0[i] - ry1[i]);
+            float ed = fabsf(rd0[i] - rd1[i]);
+            if (ey > max_ey) max_ey = ey;
+            if (ed > max_ed) max_ed = ed;
+        }
+        assert(max_ey < 1e-6f && max_ed < 1e-6f);
+
+        t0 = now_ms();
+        (void)phase_gpu_relu2_fwd_bwd_par(rx, rdy, ry1, rd1, nr);
+        double ms_pa = now_ms() - t0;
+
+        uint64_t ch_y = phase_gpu_checksum_f32(ry1, nr);
+        double bytes = (double)nr * 4.0 * 4.0; /* read x,dy + write y,dx */
+        double gbs_pa = bytes / (ms_pa * 1e6);
+        printf("BENCH relu2_fwd_bwd N=%zu scalar=%.3fms simd=%.3fms (%.2fx) par=%.3fms (%.2fx, %.1f GB/s) max_err=(%.2e,%.2e) chk=%016llx\n",
+               nr, ms_sc, ms_si, ms_sc / ms_si, ms_pa, ms_sc / ms_pa, gbs_pa,
+               max_ey, max_ed, (unsigned long long)ch_y);
+        free(rx); free(rdy); free(ry0); free(rd0); free(ry1); free(rd1);
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }
