@@ -342,3 +342,153 @@ void phase_poly1305_mac(
     phase_ct_zero(h, sizeof(h));
     phase_ct_zero(pad, sizeof(pad));
 }
+
+/* Helper: build Poly1305 MAC over RFC 8439 padded AAD || CT || lengths using key_block(counter=0). */
+static void aead_compute_tag(
+    const uint8_t key[32],
+    const uint8_t nonce[12],
+    const uint8_t *aad, size_t aad_len,
+    const uint8_t *ct, size_t ct_len,
+    uint8_t tag[16]
+) {
+    uint8_t poly_key[32];
+    memset(poly_key, 0, sizeof(poly_key));
+    phase_chacha20_xor(key, nonce, 0u, poly_key, poly_key, sizeof(poly_key));
+
+    /* Construct mac_data on stack for small messages, or static/heap-free fallback?
+     * Pure zero-alloc: compute directly into a reusable chunked buffer? Since
+     * phase_poly1305_mac takes a single contiguous buffer, handle up to 4096 B
+     * on stack without malloc, or stream with a local Poly1305 state if larger.
+     * For RFC 8439 parity without touching existing phase_poly1305_mac, stream
+     * via the exact same 26-bit limb radix in-line below. */
+    uint32_t r0 = ((uint32_t)poly_key[0] | ((uint32_t)poly_key[1] << 8) | ((uint32_t)poly_key[2] << 16) | ((uint32_t)poly_key[3] << 24)) & 0x3ffffffu;
+    uint32_t r1 = (((uint32_t)poly_key[3] | ((uint32_t)poly_key[4] << 8) | ((uint32_t)poly_key[5] << 16) | ((uint32_t)poly_key[6] << 24)) >> 2) & 0x3ffff03u;
+    uint32_t r2 = (((uint32_t)poly_key[6] | ((uint32_t)poly_key[7] << 8) | ((uint32_t)poly_key[8] << 16) | ((uint32_t)poly_key[9] << 24)) >> 4) & 0x3ffc0ffu;
+    uint32_t r3 = (((uint32_t)poly_key[9] | ((uint32_t)poly_key[10] << 8) | ((uint32_t)poly_key[11] << 16) | ((uint32_t)poly_key[12] << 24)) >> 6) & 0x3f03fffu;
+    uint32_t r4 = (((uint32_t)poly_key[12] | ((uint32_t)poly_key[13] << 8) | ((uint32_t)poly_key[14] << 16) | ((uint32_t)poly_key[15] << 24)) >> 8) & 0x00fffffu;
+    uint32_t s1 = r1 * 5u, s2 = r2 * 5u, s3 = r3 * 5u, s4 = r4 * 5u;
+    uint32_t h0 = 0, h1 = 0, h2 = 0, h3 = 0, h4 = 0;
+
+    /* Feed 16-byte padded segments */
+    const uint8_t *parts[3];
+    size_t plen[3];
+    uint8_t lens[16];
+    for (int i = 0; i < 8; ++i) {
+        lens[i]     = (uint8_t)((aad_len >> (i * 8)) & 0xffu);
+        lens[i + 8] = (uint8_t)((ct_len  >> (i * 8)) & 0xffu);
+    }
+    parts[0] = aad;  plen[0] = aad_len;
+    parts[1] = ct;   plen[1] = ct_len;
+    parts[2] = lens; plen[2] = 16u;
+
+    for (int p = 0; p < 3; ++p) {
+        const uint8_t *m = parts[p];
+        size_t rem = plen[p];
+        while (rem > 0u) {
+            uint8_t blk[16];
+            size_t take = (rem >= 16u) ? 16u : rem;
+            if (take == 16u) {
+                memcpy(blk, m, 16u);
+            } else {
+                memset(blk, 0, 16u);
+                memcpy(blk, m, take);
+            }
+            const uint32_t hibit = (1u << 24);
+            h0 += ((uint32_t)blk[0] | ((uint32_t)blk[1] << 8) | ((uint32_t)blk[2] << 16) | ((uint32_t)blk[3] << 24)) & 0x3ffffffu;
+            h1 += (((uint32_t)blk[3] | ((uint32_t)blk[4] << 8) | ((uint32_t)blk[5] << 16) | ((uint32_t)blk[6] << 24)) >> 2) & 0x3ffffffu;
+            h2 += (((uint32_t)blk[6] | ((uint32_t)blk[7] << 8) | ((uint32_t)blk[8] << 16) | ((uint32_t)blk[9] << 24)) >> 4) & 0x3ffffffu;
+            h3 += (((uint32_t)blk[9] | ((uint32_t)blk[10] << 8) | ((uint32_t)blk[11] << 16) | ((uint32_t)blk[12] << 24)) >> 6) & 0x3ffffffu;
+            h4 += (((uint32_t)blk[12] | ((uint32_t)blk[13] << 8) | ((uint32_t)blk[14] << 16) | ((uint32_t)blk[15] << 24)) >> 8) | hibit;
+
+            uint64_t d0 = (uint64_t)h0 * r0 + (uint64_t)h1 * s4 + (uint64_t)h2 * s3 + (uint64_t)h3 * s2 + (uint64_t)h4 * s1;
+            uint64_t d1 = (uint64_t)h0 * r1 + (uint64_t)h1 * r0 + (uint64_t)h2 * s4 + (uint64_t)h3 * s3 + (uint64_t)h4 * s2;
+            uint64_t d2 = (uint64_t)h0 * r2 + (uint64_t)h1 * r1 + (uint64_t)h2 * r0 + (uint64_t)h3 * s4 + (uint64_t)h4 * s3;
+            uint64_t d3 = (uint64_t)h0 * r3 + (uint64_t)h1 * r2 + (uint64_t)h2 * r1 + (uint64_t)h3 * r0 + (uint64_t)h4 * s4;
+            uint64_t d4 = (uint64_t)h0 * r4 + (uint64_t)h1 * r3 + (uint64_t)h2 * r2 + (uint64_t)h3 * r1 + (uint64_t)h4 * r0;
+            uint32_t c;
+            c = (uint32_t)(d0 >> 26); h0 = (uint32_t)d0 & 0x3ffffffu; d1 += c;
+            c = (uint32_t)(d1 >> 26); h1 = (uint32_t)d1 & 0x3ffffffu; d2 += c;
+            c = (uint32_t)(d2 >> 26); h2 = (uint32_t)d2 & 0x3ffffffu; d3 += c;
+            c = (uint32_t)(d3 >> 26); h3 = (uint32_t)d3 & 0x3ffffffu; d4 += c;
+            c = (uint32_t)(d4 >> 26); h4 = (uint32_t)d4 & 0x3ffffffu; h0 += c * 5u;
+            c = h0 >> 26; h0 &= 0x3ffffffu; h1 += c;
+
+            m += take;
+            rem -= take;
+        }
+    }
+
+    uint32_t c;
+    c = h1 >> 26; h1 &= 0x3ffffffu; h2 += c;
+    c = h2 >> 26; h2 &= 0x3ffffffu; h3 += c;
+    c = h3 >> 26; h3 &= 0x3ffffffu; h4 += c;
+    c = h4 >> 26; h4 &= 0x3ffffffu; h0 += c * 5u;
+    c = h0 >> 26; h0 &= 0x3ffffffu; h1 += c;
+
+    uint32_t g0 = h0 + 5u; c = g0 >> 26; g0 &= 0x3ffffffu;
+    uint32_t g1 = h1 + c;  c = g1 >> 26; g1 &= 0x3ffffffu;
+    uint32_t g2 = h2 + c;  c = g2 >> 26; g2 &= 0x3ffffffu;
+    uint32_t g3 = h3 + c;  c = g3 >> 26; g3 &= 0x3ffffffu;
+    uint32_t g4 = h4 + c - (1u << 26);
+    uint32_t mask = (g4 >> 31) - 1u;
+    h0 = (h0 & ~mask) | (g0 & mask);
+    h1 = (h1 & ~mask) | (g1 & mask);
+    h2 = (h2 & ~mask) | (g2 & mask);
+    h3 = (h3 & ~mask) | (g3 & mask);
+    h4 = (h4 & ~mask) | (g4 & mask);
+
+    uint32_t f0 = ((h0      ) | (h1 << 26)) & 0xffffffffu;
+    uint32_t f1 = ((h1 >>  6) | (h2 << 20)) & 0xffffffffu;
+    uint32_t f2 = ((h2 >> 12) | (h3 << 14)) & 0xffffffffu;
+    uint32_t f3 = ((h3 >> 18) | (h4 <<  8)) & 0xffffffffu;
+
+    uint64_t t;
+    t = (uint64_t)f0 + ((uint32_t)poly_key[16] | ((uint32_t)poly_key[17] << 8) | ((uint32_t)poly_key[18] << 16) | ((uint32_t)poly_key[19] << 24));
+    f0 = (uint32_t)t;
+    t = (uint64_t)f1 + ((uint32_t)poly_key[20] | ((uint32_t)poly_key[21] << 8) | ((uint32_t)poly_key[22] << 16) | ((uint32_t)poly_key[23] << 24)) + (t >> 32);
+    f1 = (uint32_t)t;
+    t = (uint64_t)f2 + ((uint32_t)poly_key[24] | ((uint32_t)poly_key[25] << 8) | ((uint32_t)poly_key[26] << 16) | ((uint32_t)poly_key[27] << 24)) + (t >> 32);
+    f2 = (uint32_t)t;
+    t = (uint64_t)f3 + ((uint32_t)poly_key[28] | ((uint32_t)poly_key[29] << 8) | ((uint32_t)poly_key[30] << 16) | ((uint32_t)poly_key[31] << 24)) + (t >> 32);
+    f3 = (uint32_t)t;
+
+    for (int i = 0; i < 4; ++i) {
+        tag[i]      = (uint8_t)(f0 >> (i * 8));
+        tag[i + 4]  = (uint8_t)(f1 >> (i * 8));
+        tag[i + 8]  = (uint8_t)(f2 >> (i * 8));
+        tag[i + 12] = (uint8_t)(f3 >> (i * 8));
+    }
+    phase_ct_zero(poly_key, sizeof(poly_key));
+}
+
+void phase_aead_chacha20_poly1305_seal(
+    const uint8_t key[32],
+    const uint8_t nonce[12],
+    const uint8_t *aad, size_t aad_len,
+    const uint8_t *pt, size_t pt_len,
+    uint8_t *ct,
+    uint8_t tag[16]
+) {
+    if (pt_len > 0u) phase_chacha20_xor(key, nonce, 1u, pt, ct, pt_len);
+    aead_compute_tag(key, nonce, aad, aad_len, ct, pt_len, tag);
+}
+
+bool phase_aead_chacha20_poly1305_open(
+    const uint8_t key[32],
+    const uint8_t nonce[12],
+    const uint8_t *aad, size_t aad_len,
+    const uint8_t *ct, size_t ct_len,
+    const uint8_t tag[16],
+    uint8_t *pt_out
+) {
+    uint8_t expected[16];
+    aead_compute_tag(key, nonce, aad, aad_len, ct, ct_len, expected);
+    bool ok = phase_ct_eq(expected, tag, 16u);
+    phase_ct_zero(expected, sizeof(expected));
+    if (!ok) {
+        if (pt_out && ct_len > 0u) phase_ct_zero(pt_out, ct_len);
+        return false;
+    }
+    if (ct_len > 0u) phase_chacha20_xor(key, nonce, 1u, ct, pt_out, ct_len);
+    return true;
+}

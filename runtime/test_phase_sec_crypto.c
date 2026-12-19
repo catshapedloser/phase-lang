@@ -126,5 +126,40 @@ int main(void) {
         printf("[PASS] poly1305_rfc8439: vector=EXACT tamper=REJECTED 16MiB=%.2f ms (%.1f MiB/s, tag0=0x%02x)\n",
                pms, mibs, tag[0]);
     }
+    {
+        /* RFC 8439 Section 2.8.2 AEAD ChaCha20-Poly1305 test vector + tamper rejection */
+        const uint8_t key[32] = {
+            0x80,0x81,0x82,0x83,0x84,0x85,0x86,0x87,0x88,0x89,0x8a,0x8b,0x8c,0x8d,0x8e,0x8f,
+            0x90,0x91,0x92,0x93,0x94,0x95,0x96,0x97,0x98,0x99,0x9a,0x9b,0x9c,0x9d,0x9e,0x9f
+        };
+        const uint8_t nonce[12] = {
+            0x07,0x00,0x00,0x00,0x40,0x41,0x42,0x43,0x44,0x45,0x46,0x47
+        };
+        const uint8_t aad[12] = {
+            0x50,0x51,0x52,0x53,0xc0,0xc1,0xc2,0xc3,0xc4,0xc5,0xc6,0xc7
+        };
+        const char *msg =
+            "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+        const size_t mlen = strlen(msg);
+        const uint8_t exp_tag[16] = {
+            0x1a,0xe1,0x0b,0x59,0x4f,0x09,0xe2,0x6a,0x7e,0x90,0x2e,0xcb,0xd0,0x60,0x06,0x91
+        };
+        uint8_t ct[128], dec[128], tag[16];
+        phase_aead_chacha20_poly1305_seal(key, nonce, aad, sizeof(aad), (const uint8_t *)msg, mlen, ct, tag);
+        assert(memcmp(tag, exp_tag, 16u) == 0);
+        assert(phase_aead_chacha20_poly1305_open(key, nonce, aad, sizeof(aad), ct, mlen, tag, dec));
+        assert(memcmp(dec, msg, mlen) == 0);
+        /* 1-bit tamper on AAD, CT, and TAG must ALL fail and zeroize dec */
+        uint8_t bad_aad[12]; memcpy(bad_aad, aad, 12u); bad_aad[0] ^= 1u;
+        assert(!phase_aead_chacha20_poly1305_open(key, nonce, bad_aad, sizeof(bad_aad), ct, mlen, tag, dec));
+        uint8_t bad_ct[128]; memcpy(bad_ct, ct, mlen); bad_ct[0] ^= 1u;
+        assert(!phase_aead_chacha20_poly1305_open(key, nonce, aad, sizeof(aad), bad_ct, mlen, tag, dec));
+        uint8_t bad_tag[16]; memcpy(bad_tag, tag, 16u); bad_tag[15] ^= 1u;
+        assert(!phase_aead_chacha20_poly1305_open(key, nonce, aad, sizeof(aad), ct, mlen, bad_tag, dec));
+        uint8_t z = 0u;
+        for (size_t i = 0u; i < mlen; ++i) z |= dec[i];
+        assert(z == 0u);
+        printf("[PASS] aead_chacha20_poly1305_rfc8439: vector=EXACT rt=EXACT tamper=3/3_REJECTED zeroize_on_fail=OK\n");
+    }
     return 0;
 }
