@@ -234,3 +234,49 @@ size_t phase_rtos_slab_in_use(const phase_rtos_slab_t *p) {
     if (!p) return 0u;
     return (size_t)__builtin_popcountll(p->used_mask);
 }
+
+/* 5. O(1) Deterministic Multi-Task Deadline Watchdog Supervisor */
+void phase_rtos_wdog_init(phase_rtos_watchdog_t *w) {
+    if (!w) return;
+    w->armed_mask = 0u;
+    w->missed_count = 0u;
+    for (size_t i = 0; i < 64u; ++i) {
+        w->deadline_ticks[i] = 0u;
+    }
+}
+
+bool phase_rtos_wdog_kick(phase_rtos_watchdog_t *w, uint32_t task_id, uint64_t now_ticks, uint64_t timeout_ticks) {
+    if (!w || task_id >= 64u || timeout_ticks == 0u) return false;
+    w->deadline_ticks[task_id] = now_ticks + timeout_ticks;
+    w->armed_mask |= (1ull << task_id);
+    return true;
+}
+
+bool phase_rtos_wdog_disarm(phase_rtos_watchdog_t *w, uint32_t task_id) {
+    if (!w || task_id >= 64u) return false;
+    w->armed_mask &= ~(1ull << task_id);
+    w->deadline_ticks[task_id] = 0u;
+    return true;
+}
+
+bool phase_rtos_wdog_check(phase_rtos_watchdog_t *w, uint64_t now_ticks, uint64_t *out_expired_mask) {
+    if (!w) {
+        if (out_expired_mask) *out_expired_mask = 0u;
+        return false;
+    }
+    uint64_t rem = w->armed_mask;
+    uint64_t expired = 0u;
+    while (rem != 0u) {
+        uint32_t bit = (uint32_t)__builtin_ctzll(rem);
+        rem &= (rem - 1u);
+        if ((int64_t)(now_ticks - w->deadline_ticks[bit]) >= 0) {
+            expired |= (1ull << bit);
+        }
+    }
+    if (out_expired_mask) *out_expired_mask = expired;
+    if (expired != 0u) {
+        w->missed_count += (uint64_t)__builtin_popcountll(expired);
+        return true;
+    }
+    return false;
+}

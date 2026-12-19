@@ -73,6 +73,20 @@ void  *phase_rtos_slab_alloc(phase_rtos_slab_t *p);
 bool   phase_rtos_slab_free(phase_rtos_slab_t *p, void *ptr);
 size_t phase_rtos_slab_in_use(const phase_rtos_slab_t *p);
 
+
+/* 5. O(1) Deterministic Multi-Task Deadline Watchdog Supervisor (up to 64 tasks)
+ * Uses signed tick deltas so uint64_t monotonic wrap-around never false-triggers. */
+typedef struct phase_rtos_watchdog {
+    uint64_t armed_mask;
+    uint64_t deadline_ticks[64];
+    uint64_t missed_count;
+} phase_rtos_watchdog_t;
+
+void phase_rtos_wdog_init(phase_rtos_watchdog_t *w);
+bool phase_rtos_wdog_kick(phase_rtos_watchdog_t *w, uint32_t task_id, uint64_t now_ticks, uint64_t timeout_ticks);
+bool phase_rtos_wdog_disarm(phase_rtos_watchdog_t *w, uint32_t task_id);
+bool phase_rtos_wdog_check(phase_rtos_watchdog_t *w, uint64_t now_ticks, uint64_t *out_expired_mask);
+
 #ifdef __cplusplus
 }
 #endif

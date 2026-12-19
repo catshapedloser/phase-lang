@@ -167,6 +167,41 @@ int main(void) {
         double sns = ((double)(st1.tv_sec - st0.tv_sec) * 1e9 + (double)(st1.tv_nsec - st0.tv_nsec)) / 1e6;
         printf("[PASS] rtos_slab: O(1) ctzll alloc+free=%.2f ns/op (64 slots, 3 bad frees rejected)\n", sns);
     }
+    {
+        /* 5. Multi-task deadline watchdog supervisor + wrap-around safety + bench */
+        phase_rtos_watchdog_t wd;
+        phase_rtos_wdog_init(&wd);
+        assert(!phase_rtos_wdog_kick(&wd, 64u, 100u, 10u));
+        assert(!phase_rtos_wdog_kick(&wd, 0u, 100u, 0u));
+        assert(phase_rtos_wdog_kick(&wd, 0u, 100u, 50u));
+        assert(phase_rtos_wdog_kick(&wd, 5u, 100u, 20u));
+        uint64_t exp = 0u;
+        assert(!phase_rtos_wdog_check(&wd, 119u, &exp) && exp == 0u);
+        assert(phase_rtos_wdog_check(&wd, 120u, &exp) && exp == (1ull << 5));
+        assert(phase_rtos_wdog_disarm(&wd, 5u));
+        assert(!phase_rtos_wdog_check(&wd, 149u, &exp) && exp == 0u);
+        /* Wrap-around safety near UINT64_MAX */
+        uint64_t near_max = UINT64_MAX - 10u;
+        assert(phase_rtos_wdog_kick(&wd, 63u, near_max, 25u));
+        assert(!phase_rtos_wdog_check(&wd, near_max + 24u, &exp) && exp == 0u);
+        assert(phase_rtos_wdog_check(&wd, near_max + 25u, &exp) && exp == (1ull << 63));
+        assert(phase_rtos_wdog_disarm(&wd, 63u));
+        assert(phase_rtos_wdog_disarm(&wd, 0u));
+
+        /* 10M-op kick+check benchmark */
+        const uint64_t iters = 10000000ull;
+        assert(phase_rtos_wdog_kick(&wd, 3u, 0u, 1000u));
+        struct timespec ts0, ts1; clock_gettime(CLOCK_MONOTONIC, &ts0);
+        uint64_t misses = 0u;
+        for (uint64_t i = 0; i < iters; ++i) {
+            phase_rtos_wdog_kick(&wd, 3u, i, 1000u);
+            if (phase_rtos_wdog_check(&wd, i + 1u, &exp)) misses++;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &ts1); uint64_t dt = (uint64_t)(ts1.tv_sec - ts0.tv_sec) * 1000000000ull + (uint64_t)(ts1.tv_nsec - ts0.tv_nsec);
+        assert(misses == 0u);
+        printf("[PASS] rtos_watchdog: 64-task ctzll kick+check=%.2f ns/op (wrap=OK, bad_args=2)\n",
+               (double)dt / (double)iters);
+    }
     printf("ALL_EMBEDDED_RTOS_TESTS=PASS\n");
     return 0;
 }
