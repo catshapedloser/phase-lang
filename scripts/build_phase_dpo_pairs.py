@@ -82,13 +82,58 @@ def main():
             "rejected_sha256": hashlib.sha256(rejected_src.encode("utf-8")).hexdigest(),
         })
 
+    import tempfile
+    INLINE_SPECS = [
+        (
+            "06_mut_loop_counter",
+            "Write a loop counter function in Phase that increments an accumulator cleanly.",
+            "fn count_up(n: i64) -> i64 {\n  let mut acc: i64 = 0\n  let mut i: i64 = 0\n  while i < n {\n    acc = acc + i\n    i = i + 1\n  }\n  return acc\n}\n",
+            "fn count_up(n: i64) -> i64 {\n  let acc: i64 = 0\n  let mut i: i64 = 0\n  while i < n {\n    acc = acc + i\n    i = i + 1\n  }\n  return acc\n}\n",
+        ),
+        (
+            "07_bool_predicate_return",
+            "Write a positive-integer predicate function returning bool in Phase.",
+            "fn is_pos(x: i64) -> bool {\n  return x > 0\n}\n",
+            "fn is_pos(x: i64) -> bool {\n  return x\n}\n",
+        ),
+    ]
+    with tempfile.TemporaryDirectory() as td:
+        for slug, prompt, chosen_src, rejected_src in INLINE_SPECS:
+            cp = Path(td) / f"{slug}_chosen.ph"
+            rp = Path(td) / f"{slug}_rejected.ph"
+            cp.write_text(chosen_src, encoding="utf-8")
+            rp.write_text(rejected_src, encoding="utf-8")
+            c_ok, c_diag = run_phasec_check(cp)
+            r_ok, r_diag = run_phasec_check(rp)
+            if not c_ok:
+                raise SystemExit(f"inline chosen failed phasec check: {slug} :: {c_diag}")
+            if r_ok:
+                raise SystemExit(f"inline rejected unexpectedly passed: {slug}")
+            c_chat = format_chat(system_msg, prompt, chosen_src)
+            r_chat = format_chat(system_msg, prompt, rejected_src)
+            records.append({
+                "pair_id": slug,
+                "prompt": prompt,
+                "chosen_file": f"inline:{slug}_chosen.ph",
+                "rejected_file": f"inline:{slug}_rejected.ph",
+                "chosen_phasec_pass": c_ok,
+                "rejected_phasec_pass": r_ok,
+                "rejected_diag": r_diag,
+                "chosen_bytes": len(chosen_src.encode("utf-8")),
+                "rejected_bytes": len(rejected_src.encode("utf-8")),
+                "chosen_loss_span": [c_chat["loss_start_byte"], c_chat["loss_end_byte"]],
+                "rejected_loss_span": [r_chat["loss_start_byte"], r_chat["loss_end_byte"]],
+                "chosen_sha256": hashlib.sha256(chosen_src.encode("utf-8")).hexdigest(),
+                "rejected_sha256": hashlib.sha256(rejected_src.encode("utf-8")).hexdigest(),
+            })
+
     jsonl_lines = [json.dumps(r, sort_keys=True) for r in records]
     payload = ("\n".join(jsonl_lines) + "\n").encode("utf-8")
     digest = hashlib.sha256(payload).hexdigest()
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
     print(json.dumps({
-        "pairs_verified": f"{len(records)}/{len(PAIR_SPECS)}",
+        "pairs_verified": f"{len(records)}/{len(PAIR_SPECS) + len(INLINE_SPECS)}",
         "chosen_pass": sum(1 for r in records if r["chosen_phasec_pass"]),
         "rejected_fail": sum(1 for r in records if not r["rejected_phasec_pass"]),
         "elapsed_ms": round(elapsed_ms, 2),
