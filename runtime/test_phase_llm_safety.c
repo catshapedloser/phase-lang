@@ -273,6 +273,29 @@ int main(void) {
         assert(res.action == PHASE_SAFETY_BLOCK || res.action == PHASE_SAFETY_REVIEW);
         printf("PASS secret_redaction_ai_saas (6/6 new prefixes: whsec_/SG./r8_/xai-/xapp-/rk_live_, total=22, soft_hyphen=CAUGHT)\n");
     }
+    {
+        /* Infrastructure / OAuth secret redaction (6 new prefixes, total=28) */
+        const char *infra_in =
+            "a=sk-ant-api03-TESTFAKEKEY123456789 "
+            "b=xoxr-1234567890-FAKE "
+            "c=shpat_1234567890abcdef1234 "
+            "d=sq0csp-TESTFAKE987654321 "
+            "e=CFAT_TESTFAKETOKEN00001111 "
+            "f=dckr_pat_TESTFAKEPAT999999";
+        char out[512];
+        size_t n = phase_safety_redact_secrets(infra_in, strlen(infra_in), out, sizeof(out));
+        assert(n == 6u);
+        assert(strstr(out, "sk-ant-") == NULL);
+        assert(strstr(out, "xoxr-") == NULL);
+        assert(strstr(out, "shpat_") == NULL);
+        assert(strstr(out, "sq0csp-") == NULL);
+        assert(strstr(out, "CFAT_") == NULL);
+        assert(strstr(out, "dckr_pat_") == NULL);
+        /* Benign non-secret string stays untouched */
+        const char *clean = "hello docker_path and shop_attr example";
+        assert(phase_safety_redact_secrets(clean, strlen(clean), out, sizeof(out)) == 0u);
+        printf("PASS secret_redaction_infra_oauth (6/6 new prefixes: sk-ant-/xoxr-/shpat_/sq0csp-/CFAT_/dckr_pat_, total=28)\n");
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }
