@@ -293,6 +293,24 @@ def run_selftest():
             and lock_ab["lock_sha256"] == lock_ba["lock_sha256"]
         )
 
+        # 14. All-yanked matching versions MUST fail resolution (never install yanked)
+        all_yanked_reg = {
+            "only-yanked": [
+                {"version": "1.0.0", "deps": {}, "sha256": "yk100", "yanked": True},
+                {"version": "1.1.0", "deps": {}, "sha256": "yk110", "yanked": True},
+            ]
+        }
+        try:
+            resolve_deps(all_yanked_reg, {"only-yanked": "^1.0.0"})
+            results["yanked_all_rejected"] = False
+        except RuntimeError as e:
+            results["yanked_all_rejected"] = ("unsatisfiable" in str(e))
+
+        # 15. Lockfile tamper on package version/sha256 MUST fail verify_lock
+        tampered_ver = json.loads(json.dumps(lock))
+        tampered_ver["packages"][0]["version"] = "9.9.9"
+        results["lock_version_tamper_detected"] = (not verify_lockfile_integrity(tampered_ver))
+
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     passed = sum(1 for v in results.values() if v)
     total = len(results)
