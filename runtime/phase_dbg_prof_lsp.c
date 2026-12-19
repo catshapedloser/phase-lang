@@ -400,3 +400,36 @@ int phase_dap_format_stopped_event(uint32_t thread_id, uint32_t bp_id, uint32_t 
     if (n < 0 || (size_t)n >= out_cap) return -1;
     return n;
 }
+
+int phase_dap_lookup_source(
+    const PhaseDapState *dap,
+    uint64_t pc_offset,
+    uint64_t *out_file_hash,
+    uint32_t *out_line,
+    uint32_t *out_col
+) {
+    if (!dap || !out_file_hash || !out_line || !out_col || dap->num_lines == 0u) {
+        return -1;
+    }
+    int best_idx = -1;
+    uint64_t best_pc = 0u;
+    for (uint32_t i = 0u; i < dap->num_lines; ++i) {
+        uint64_t entry_pc = dap->lines[i].pc_offset;
+        if (entry_pc <= pc_offset) {
+            if (best_idx < 0 || entry_pc > best_pc) {
+                best_idx = (int)i;
+                best_pc = entry_pc;
+                if (entry_pc == pc_offset) {
+                    break;
+                }
+            }
+        }
+    }
+    if (best_idx < 0) {
+        return -1;
+    }
+    *out_file_hash = dap->lines[best_idx].file_hash;
+    *out_line = dap->lines[best_idx].line;
+    *out_col = dap->lines[best_idx].column;
+    return 0;
+}

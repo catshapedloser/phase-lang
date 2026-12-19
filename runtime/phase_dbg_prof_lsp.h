@@ -178,6 +178,7 @@ typedef struct {
 void phase_dap_init(PhaseDapState *dap);
 int  phase_dap_add_line_map(PhaseDapState *dap, uint64_t file_hash, uint32_t line, uint32_t col, uint64_t pc_offset);
 int  phase_dap_lookup_pc(const PhaseDapState *dap, uint64_t file_hash, uint32_t line, uint64_t *out_pc);
+int  phase_dap_lookup_source(const PhaseDapState *dap, uint64_t pc_offset, uint64_t *out_file_hash, uint32_t *out_line, uint32_t *out_col);
 int  phase_dap_set_breakpoint(PhaseDapState *dap, uint64_t file_hash, uint32_t line, uint32_t *out_bp_id, uint64_t *out_pc);
 int  phase_dap_clear_breakpoint(PhaseDapState *dap, uint32_t bp_id);
 int  phase_dap_should_stop(const PhaseDapState *dap, uint64_t pc_offset, uint32_t *out_bp_id, uint32_t *out_line);

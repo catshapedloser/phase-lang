@@ -176,6 +176,21 @@ int main(void) {
     test_profiler_and_flamegraph();
     test_lsp_incremental_and_latency();
     test_dap_line_table_and_breakpoints();
+    {
+        PhaseDapState rev;
+        phase_dap_init(&rev);
+        uint64_t fh = 0, out_fh = 0;
+        uint32_t ln = 0, col = 0;
+        assert(phase_dap_lookup_source(&rev, 0x100u, &out_fh, &ln, &col) == -1);
+        fh = 0xCAFEBABE12345678ULL;
+        assert(phase_dap_add_line_map(&rev, fh, 10u, 4u, 0x1000u) == 0);
+        assert(phase_dap_add_line_map(&rev, fh, 14u, 8u, 0x1020u) == 0);
+        assert(phase_dap_lookup_source(&rev, 0x0FFFu, &out_fh, &ln, &col) == -1);
+        assert(phase_dap_lookup_source(&rev, 0x1000u, &out_fh, &ln, &col) == 0 && out_fh == fh && ln == 10u && col == 4u);
+        assert(phase_dap_lookup_source(&rev, 0x1018u, &out_fh, &ln, &col) == 0 && out_fh == fh && ln == 10u && col == 4u);
+        assert(phase_dap_lookup_source(&rev, 0x1020u, &out_fh, &ln, &col) == 0 && out_fh == fh && ln == 14u && col == 8u);
+        printf("PASS dap_reverse_symbolize (4/4: empty/before/exact/interior_snap)\n");
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }
