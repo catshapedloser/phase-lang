@@ -65,6 +65,26 @@ def build_candidates() -> list[dict]:
             ),
         })
 
+    # 2b. Parametric bounded-range double-contract functions (discharges overflow & range checks)
+    for k in range(1, 11):
+        cands.append({
+            "id": f"contract_bounded_{k}",
+            "kind": "positive",
+            "source": (
+                f"fn bounded_sum_{k}(a: i64, b: i64) -> i64\n"
+                f"    requires a >= 0\n"
+                f"    requires a <= 1000\n"
+                f"    requires b >= 0\n"
+                f"    requires b <= 1000\n"
+                f"{{\n"
+                f"    return a + b + {k}\n"
+                f"}}\n"
+                f"fn main() -> i64 {{\n"
+                f"    return bounded_sum_{k}({k * 2}, {k * 3})\n"
+                f"}}\n"
+            ),
+        })
+
     # 3. Exact duplicate of arith_linear_1 (must be deduplicated)
     cands.append({
         "id": "dup_arith_linear_1",
@@ -96,6 +116,7 @@ def build_candidates() -> list[dict]:
         ("neg_arity", "fn f(a: i64, b: i64) -> i64 { return a + b }\nfn main() -> i64 { return f(1) }\n"),
         ("neg_type_add", "fn bad(x: i64) -> i64 { return x + \"oops\" }\nfn main() -> i64 { return bad(1) }\n"),  # NOTE: if x:i64 is currently accepted by phasec (logged for Core Compiler lane)
         ("neg_bad_return", "fn bad() -> i64 { return \"oops\" }\nfn main() -> i64 { return bad() }\n"),
+        ("neg_no_region", "fn bad(n: usize) -> f32 { let a = alloc<f32>(n); return a[0] }\nfn main() -> f32 { return bad(4usize) }\n"),
     ]
     for nid, src in negatives:
         cands.append({"id": nid, "kind": "negative", "source": src})
