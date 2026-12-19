@@ -307,6 +307,38 @@ int main(void) {
         assert(sink > 0.0);
         printf("[PASS] slic_bench (1M ops): slic=%.2f ns/op (ref-free zero-exp)\n", ns);
     }
+    {
+        /* RLOO (REINFORCE Leave-One-Out) exactness, zero-mean, tie-zero, guards + 1M bench */
+        const double rw[4] = { 1.0, 0.0, 0.0, 0.0 };
+        double adv[4] = { 0 };
+        assert(phase_align_rloo_advantages(rw, 4u, adv));
+        assert(fabs(adv[0] - 1.0) < 1e-12);
+        assert(fabs(adv[1] - (-1.0 / 3.0)) < 1e-12);
+        double sm = adv[0] + adv[1] + adv[2] + adv[3];
+        assert(fabs(sm) < 1e-12);
+        /* All tied -> exact 0 */
+        const double tie[4] = { 0.5, 0.5, 0.5, 0.5 };
+        assert(phase_align_rloo_advantages(tie, 4u, adv));
+        for (size_t i = 0u; i < 4u; ++i) assert(fabs(adv[i]) < 1e-12);
+        /* Guards: n<2, NULL, NaN */
+        assert(!phase_align_rloo_advantages(rw, 1u, adv));
+        assert(!phase_align_rloo_advantages(rw, 0u, adv));
+        assert(!phase_align_rloo_advantages(NULL, 4u, adv));
+        assert(!phase_align_rloo_advantages(rw, 4u, NULL));
+        const double bad[2] = { 1.0, NAN };
+        assert(!phase_align_rloo_advantages(bad, 2u, adv));
+        /* 1M-op bench */
+        const double b_rw[4] = { 1.0, 0.25, 0.0, 0.75 };
+        volatile double sink = 0.0;
+        struct timespec _ts0, _ts1; clock_gettime(CLOCK_MONOTONIC, &_ts0);
+        for (int it = 0; it < 1000000; ++it) {
+            phase_align_rloo_advantages(b_rw, 4u, adv);
+            sink += adv[0];
+        }
+        clock_gettime(CLOCK_MONOTONIC, &_ts1); double ns_op = ((double)(_ts1.tv_sec - _ts0.tv_sec) * 1e9 + (double)(_ts1.tv_nsec - _ts0.tv_nsec)) / 1e6;
+        (void)sink;
+        printf("[PASS] rloo_advantages (G=4, 1M ops): %.2f ns/op (zero_mean=OK, tie_zero=OK, guards=5/5)\n", ns_op);
+    }
     printf("ALL_ALIGN_TESTS=PASS\n");
     return 0;
 }

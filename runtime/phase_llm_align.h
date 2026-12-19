@@ -181,6 +181,21 @@ phase_align_pref_out_t phase_align_slic_loss(
     double lambda_cal
 );
 
+
+/*
+ * RLOO (REINFORCE Leave-One-Out, Ahmadian et al. 2024):
+ * Zero-alloc, exact unbiased leave-one-out baseline for G >= 2 rollout rewards:
+ *   sum = sum(rewards[0..n-1])
+ *   out_adv[i] = (n * rewards[i] - sum) / (n - 1)
+ * Zero-mean by construction, no sqrt/division-by-std explosion on near-tied rewards.
+ * Returns false on NULL pointers or n < 2.
+ */
+bool phase_align_rloo_advantages(
+    const double *rewards,
+    size_t n,
+    double *out_adv
+);
+
 #ifdef __cplusplus
 }
 #endif

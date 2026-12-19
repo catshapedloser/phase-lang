@@ -312,3 +312,24 @@ phase_align_pref_out_t phase_align_slic_loss(
     }
     return out;
 }
+
+bool phase_align_rloo_advantages(
+    const double *rewards,
+    size_t n,
+    double *out_adv
+) {
+    if (!rewards || !out_adv || n < 2u) {
+        return false;
+    }
+    double sum = 0.0;
+    for (size_t i = 0u; i < n; ++i) {
+        if (!isfinite(rewards[i])) return false;
+        sum += rewards[i];
+    }
+    double inv_nm1 = 1.0 / (double)(n - 1u);
+    double nd = (double)n;
+    for (size_t i = 0u; i < n; ++i) {
+        out_adv[i] = (nd * rewards[i] - sum) * inv_nm1;
+    }
+    return true;
+}
