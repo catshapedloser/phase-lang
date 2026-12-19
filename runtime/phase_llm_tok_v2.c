@@ -232,22 +232,40 @@ int phase_tok_v2_encode(
     size_t n = pretokenize_atomic(tok, input, input_len, out_ids, out_cap);
     if (n == (size_t)-1) return -1;
 
+    /* Exact active-token bitset filter: skips merges whose left or right token
+     * is absent from out_ids in O(1), preserving 100% bit-identical BPE output. */
+    uint64_t present[PHASE_TOK_V2_MAX_VOCAB / 64u];
+    memset(present, 0, sizeof(present));
+    for (size_t i = 0u; i < n; i++) {
+        uint16_t id = out_ids[i];
+        present[id >> 6u] |= (1ULL << (id & 63u));
+    }
+
     for (uint32_t m = 0u; m < tok->num_merges && n >= 2u; m++) {
         uint16_t la = tok->merges[m].left;
         uint16_t rb = tok->merges[m].right;
+        if (((present[la >> 6u] >> (la & 63u)) & 1ULL) == 0ULL ||
+            ((present[rb >> 6u] >> (rb & 63u)) & 1ULL) == 0ULL) {
+            continue;
+        }
         uint16_t mg = tok->merges[m].merged;
 
         size_t w = 0u;
         size_t r = 0u;
+        int merged_any = 0;
         while (r < n) {
             if (r + 1u < n && out_ids[r] == la && out_ids[r + 1u] == rb) {
                 out_ids[w++] = mg;
+                merged_any = 1;
                 r += 2u;
             } else {
                 out_ids[w++] = out_ids[r++];
             }
         }
         n = w;
+        if (merged_any) {
+            present[mg >> 6u] |= (1ULL << (mg & 63u));
+        }
     }
     return (int)n;
 }
