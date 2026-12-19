@@ -342,5 +342,34 @@ int main(void) {
         free(g); free(u); free(dy); free(y0); free(dg0); free(du0); free(y1); free(dg1); free(du1);
     }
     printf("ALL_TESTS=PASS\n");
+    {
+        const size_t ln = 4000000u;
+        const float alpha = 0.01f;
+        float *lx = (float *)malloc(ln * sizeof(float));
+        float *ys = (float *)malloc(ln * sizeof(float));
+        float *yv = (float *)malloc(ln * sizeof(float));
+        assert(lx && ys && yv);
+        for (size_t i = 0u; i < ln; ++i) {
+            int32_t m = (int32_t)(i % 201u) - 100;
+            lx[i] = (float)m * 0.01f;
+        }
+        assert(phase_gpu_leaky_relu_l2_scalar(NULL, ys, alpha, ln) == 0.0);
+        assert(phase_gpu_leaky_relu_l2_simd(lx, NULL, alpha, ln) == 0.0);
+        assert(phase_gpu_leaky_relu_l2_simd(lx, yv, alpha, 0u) == 0.0);
+        double t0 = now_ms();
+        double l2_s = phase_gpu_leaky_relu_l2_scalar(lx, ys, alpha, ln);
+        double t1 = now_ms();
+        double l2_v = phase_gpu_leaky_relu_l2_simd(lx, yv, alpha, ln);
+        double t2 = now_ms();
+        uint64_t cs = phase_gpu_checksum_f32(ys, ln);
+        uint64_t cv = phase_gpu_checksum_f32(yv, ln);
+        double rel = fabs(l2_s - l2_v) / (fabs(l2_s) + 1e-12);
+        assert(cs == cv && rel < 1e-5);
+        double gb = (double)(ln * 2u * sizeof(float)) / 1e9;
+        printf("[PASS] leaky_relu_l2 (4M f32, %s): l2=%.4f rel=%.2e cksum=0x%016llx scalar=%.2fms simd=%.2fms (%.1f GB/s)\n",
+               phase_gpu_simd_isa_name(), l2_v, rel, (unsigned long long)cv,
+               t1 - t0, t2 - t1, gb / ((t2 - t1) / 1e3 + 1e-9));
+        free(lx); free(ys); free(yv);
+    }
     return 0;
 }

@@ -995,3 +995,49 @@ double phase_gpu_hswiglu_fwd_bwd_par(
     return phase_gpu_hswiglu_fwd_bwd_simd(gate, up, dy, y, dg, du, n);
 }
 #endif
+
+double phase_gpu_leaky_relu_l2_scalar(
+    const float *x, float *y, float alpha, size_t n) {
+    if (!x || !y || n == 0u) return 0.0;
+    double l2 = 0.0;
+    for (size_t i = 0u; i < n; ++i) {
+        float v = x[i];
+        float r = (v > 0.0f) ? v : (alpha * v);
+        y[i] = r;
+        double rd = (double)r;
+        l2 += rd * rd;
+    }
+    return l2;
+}
+
+double phase_gpu_leaky_relu_l2_simd(
+    const float *x, float *y, float alpha, size_t n) {
+    if (!x || !y || n == 0u) return 0.0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    const float32x4_t vzero = vdupq_n_f32(0.0f);
+    const float32x4_t valpha = vdupq_n_f32(alpha);
+    double l2 = 0.0;
+    size_t i = 0u;
+    for (; i + 4u <= n; i += 4u) {
+        float32x4_t vx = vld1q_f32(x + i);
+        uint32x4_t mask = vcgtq_f32(vx, vzero);
+        float32x4_t vneg = vmulq_f32(vx, valpha);
+        float32x4_t vr = vbslq_f32(mask, vx, vneg);
+        vst1q_f32(y + i, vr);
+        float32x4_t vsq = vmulq_f32(vr, vr);
+        float tmp[4];
+        vst1q_f32(tmp, vsq);
+        l2 += ((double)tmp[0] + (double)tmp[1]) + ((double)tmp[2] + (double)tmp[3]);
+    }
+    for (; i < n; ++i) {
+        float v = x[i];
+        float r = (v > 0.0f) ? v : (alpha * v);
+        y[i] = r;
+        double rd = (double)r;
+        l2 += rd * rd;
+    }
+    return l2;
+#else
+    return phase_gpu_leaky_relu_l2_scalar(x, y, alpha, n);
+#endif
+}

@@ -77,6 +77,14 @@ double phase_gpu_hswiglu_fwd_bwd_par(
     const float *gate, const float *up, const float *dy,
     float *y, float *dg, float *du, size_t n);
 
+
+/* Fused branchless Leaky-ReLU (y[i] = x[i] > 0 ? x[i] : alpha * x[i])
+ * with double-precision L2-energy reduction sum(y[i]^2). */
+double phase_gpu_leaky_relu_l2_scalar(
+    const float *x, float *y, float alpha, size_t n);
+double phase_gpu_leaky_relu_l2_simd(
+    const float *x, float *y, float alpha, size_t n);
+
 #ifdef __cplusplus
 }
 #endif
