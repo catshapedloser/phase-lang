@@ -10,6 +10,11 @@
 #include <math.h>
 #include <string.h>
 
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#define PHASE_SEC_HAS_NEON 1
+#endif
+
 static inline uint32_t load32_le(const uint8_t *p) {
     return ((uint32_t)p[0])
          | ((uint32_t)p[1] << 8)
@@ -76,6 +81,63 @@ static void chacha20_block(const uint32_t state[16], uint8_t out[64]) {
     }
 }
 
+#if defined(PHASE_SEC_HAS_NEON)
+#define ROTL32Q(v, c) vorrq_u32(vshlq_n_u32((v), (c)), vshrq_n_u32((v), 32 - (c)))
+#define ROTL32Q_16(v) vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_u32(v)))
+
+#define QR_NEON(v, a, b, c, d) do { \
+    v[a] = vaddq_u32(v[a], v[b]); v[d] = veorq_u32(v[d], v[a]); v[d] = ROTL32Q_16(v[d]); \
+    v[c] = vaddq_u32(v[c], v[d]); v[b] = veorq_u32(v[b], v[c]); v[b] = ROTL32Q(v[b], 12); \
+    v[a] = vaddq_u32(v[a], v[b]); v[d] = veorq_u32(v[d], v[a]); v[d] = ROTL32Q(v[d], 8);  \
+    v[c] = vaddq_u32(v[c], v[d]); v[b] = veorq_u32(v[b], v[c]); v[b] = ROTL32Q(v[b], 7);  \
+} while (0)
+
+/* Branchless, constant-time 4-block parallel ChaCha20 (256 bytes/iter). */
+static void chacha20_xor_4blocks_neon(
+    const uint32_t state[16],
+    const uint8_t *in,
+    uint8_t *out
+) {
+    uint32x4_t init[16];
+    uint32x4_t v[16];
+    for (int i = 0; i < 16; ++i) {
+        init[i] = vdupq_n_u32(state[i]);
+    }
+    const uint32_t ctrs[4] = {
+        state[12], state[12] + 1u, state[12] + 2u, state[12] + 3u
+    };
+    init[12] = vld1q_u32(ctrs);
+    for (int i = 0; i < 16; ++i) {
+        v[i] = init[i];
+    }
+    for (int r = 0; r < 10; ++r) {
+        QR_NEON(v, 0, 4,  8, 12);
+        QR_NEON(v, 1, 5,  9, 13);
+        QR_NEON(v, 2, 6, 10, 14);
+        QR_NEON(v, 3, 7, 11, 15);
+        QR_NEON(v, 0, 5, 10, 15);
+        QR_NEON(v, 1, 6, 11, 12);
+        QR_NEON(v, 2, 7,  8, 13);
+        QR_NEON(v, 3, 4,  9, 14);
+    }
+    for (int i = 0; i < 16; ++i) {
+        v[i] = vaddq_u32(v[i], init[i]);
+    }
+    uint32_t tmp[16];
+    for (int g = 0; g < 4; ++g) {
+        int k = g * 4;
+        uint32x4x4_t q = {{ v[k], v[k + 1], v[k + 2], v[k + 3] }};
+        vst4q_u32(tmp, q);
+        for (int b = 0; b < 4; ++b) {
+            size_t off = (size_t)b * 64u + (size_t)g * 16u;
+            uint8x16_t ks = vreinterpretq_u8_u32(vld1q_u32(tmp + (size_t)b * 4u));
+            vst1q_u8(out + off, veorq_u8(vld1q_u8(in + off), ks));
+        }
+    }
+    phase_ct_zero(tmp, sizeof(tmp));
+}
+#endif
+
 void phase_chacha20_xor(
     const uint8_t key[32],
     const uint8_t nonce[12],
@@ -97,8 +159,15 @@ void phase_chacha20_xor(
     state[14] = load32_le(nonce + 4);
     state[15] = load32_le(nonce + 8);
 
-    uint8_t ks[64];
     size_t pos = 0u;
+#if defined(PHASE_SEC_HAS_NEON)
+    while (len - pos >= 256u) {
+        chacha20_xor_4blocks_neon(state, in + pos, out + pos);
+        state[12] += 4u;
+        pos += 256u;
+    }
+#endif
+    uint8_t ks[64];
     while (pos < len) {
         chacha20_block(state, ks);
         size_t chunk = (len - pos < 64u) ? (len - pos) : 64u;
