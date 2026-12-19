@@ -123,5 +123,12 @@ int main(void) {
         assert(blocked == 3);
         printf("[PASS] tool_sandbox_shy_cgj_wj: %d/3 invisible probes BLOCKED (SHY/CGJ/WJ)\n", blocked);
     }
+    /* BiDi Trojan-Source (CVE-2021-42574) sandbox escape regression suite */
+    assert(!phase_tool_args_safe("check \xE2\x80\xAE" "hp.niam")); /* RLO U+202E */
+    assert(!phase_tool_args_safe("check \xE2\x80\xAA" "main.ph")); /* LRE U+202A */
+    assert(!phase_tool_args_safe("check \xE2\x81\xA6" "main.ph")); /* LRI U+2066 */
+    assert(!phase_tool_args_safe("check \xE2\x80\x8F" "main.ph")); /* RLM U+200F */
+    assert(phase_tool_args_safe("check examples/stage4/abs_diff_clamp.ph"));
+    printf("[PASS] tool_sandbox_bidi: 4/4 Trojan-Source BiDi probes BLOCKED (RLO/LRE/LRI/RLM), 1/1 clean ALLOWED\n");
     return 0;
 }

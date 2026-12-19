@@ -211,7 +211,10 @@ static bool tool_args_has_invisible_spoof(const char *s) {
             /* Zero-width / format marks (U+200B..200F), word joiner (U+2060) & BOM (U+FEFF) */
             if ((u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] >= 0x8B && u[i + 2] <= 0x8F)) ||
                 (u[i] == 0xE2 && u[i + 1] == 0x81 && u[i + 2] == 0xA0) ||
-                (u[i] == 0xEF && u[i + 1] == 0xBB && u[i + 2] == 0xBF)) {
+                (u[i] == 0xEF && u[i + 1] == 0xBB && u[i + 2] == 0xBF) ||
+                /* BiDi Trojan-Source overrides/isolates (CVE-2021-42574): U+202A..202E, U+2066..2069 */
+                (u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] >= 0xAA && u[i + 2] <= 0xAE)) ||
+                (u[i] == 0xE2 && u[i + 1] == 0x81 && (u[i + 2] >= 0xA6 && u[i + 2] <= 0xA9))) {
                 return true;
             }
             /* Unicode TAG ASCII-smuggling (U+E0001..U+E007F) */
