@@ -162,7 +162,6 @@ kernel void phase_fused_mla_decode_i8(
     device float* oh_l = o_lat_out + head * L;
 
     threadgroup float scratch[32];
-    threadgroup float dot_shared = 0.0f;
     threadgroup float max_s_shared = -INFINITY;
     threadgroup float sum_e_shared = 0.0f;
     threadgroup float alpha_shared = 0.0f;
@@ -194,7 +193,6 @@ kernel void phase_fused_mla_decode_i8(
             for (uint s = 0u; s < n_sg; ++s) total += scratch[s];
             float sc = kv_scale[t];
             float s_val = total * sc;
-            dot_shared = sc;
             if (s_val > max_s_shared) {
                 float alpha = (t == 0u) ? 0.0f : exp(max_s_shared - s_val);
                 max_s_shared = s_val;
