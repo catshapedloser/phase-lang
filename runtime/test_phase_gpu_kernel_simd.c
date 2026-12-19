@@ -1,0 +1,173 @@
+#include "phase_gpu_kernel_simd.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec * 1e-6;
+}
+
+static void fill_det(float *buf, size_t n, uint32_t seed) {
+    uint32_t s = seed;
+    for (size_t i = 0; i < n; ++i) {
+        s = s * 1664525u + 1013904223u;
+        buf[i] = ((float)((int32_t)(s >> 8) - (1 << 23))) / (float)(1 << 23);
+    }
+}
+
+static float max_abs_diff(const float *a, const float *b, size_t n) {
+    float m = 0.0f;
+    for (size_t i = 0; i < n; ++i) {
+        float d = fabsf(a[i] - b[i]);
+        if (d > m) m = d;
+    }
+    return m;
+}
+
+static int cmp_double(const void *a, const void *b) {
+    double da = *(const double *)a;
+    double db = *(const double *)b;
+    return (da > db) - (da < db);
+}
+
+int main(void) {
+    printf("phase_gpu_kernel_simd ISA=%s\n", phase_gpu_simd_isa_name());
+
+    const size_t edges[] = { 0, 1, 3, 7, 15, 16, 17, 255, 1025 };
+    for (size_t ei = 0; ei < sizeof(edges) / sizeof(edges[0]); ++ei) {
+        size_t n = edges[ei];
+        size_t alloc_n = n ? n : 1;
+        float *x = (float *)malloc(alloc_n * sizeof(float));
+        float *b = (float *)malloc(alloc_n * sizeof(float));
+        float *y_ref = (float *)malloc(alloc_n * sizeof(float));
+        float *y_simd = (float *)malloc(alloc_n * sizeof(float));
+        fill_det(x, n, 123u + (uint32_t)ei);
+        fill_det(b, n, 456u + (uint32_t)ei);
+
+        double r_ref = phase_gpu_saxpy_relu_l2_scalar(x, b, y_ref, n, 1.25f, 0.01f);
+        double r_simd = phase_gpu_saxpy_relu_l2_simd(x, b, y_simd, n, 1.25f, 0.01f);
+        float err = max_abs_diff(y_ref, y_simd, n);
+        if (err > 1e-6f || fabs(r_ref - r_simd) > 1e-3) {
+            fprintf(stderr, "FAIL saxpy edge n=%zu err=%g l2_diff=%g\n", n, err, fabs(r_ref - r_simd));
+            return 1;
+        }
+        free(x); free(b); free(y_ref); free(y_simd);
+    }
+    printf("PASS saxpy_relu_l2 edge_parity (9/9 sizes)\n");
+
+    const size_t N = 16777216;
+    float *x = (float *)malloc(N * sizeof(float));
+    float *b = (float *)malloc(N * sizeof(float));
+    float *y_ref = (float *)malloc(N * sizeof(float));
+    float *y_simd = (float *)malloc(N * sizeof(float));
+    float *y_par = (float *)malloc(N * sizeof(float));
+    fill_det(x, N, 1337u);
+    fill_det(b, N, 7331u);
+
+    double l2_ref = phase_gpu_saxpy_relu_l2_scalar(x, b, y_ref, N, 1.25f, 0.01f);
+    double l2_simd = phase_gpu_saxpy_relu_l2_simd(x, b, y_simd, N, 1.25f, 0.01f);
+    double l2_par = phase_gpu_saxpy_relu_l2_par(x, b, y_par, N, 1.25f, 0.01f);
+    uint64_t chk_ref = phase_gpu_checksum_f32(y_ref, N);
+    uint64_t chk_simd = phase_gpu_checksum_f32(y_simd, N);
+    uint64_t chk_par = phase_gpu_checksum_f32(y_par, N);
+    if (chk_ref != chk_simd || chk_ref != chk_par) {
+        fprintf(stderr, "FAIL saxpy chk mismatch\n");
+        return 1;
+    }
+
+    const int iters = 7;
+    double ts[7], tv[7], tp[7];
+    for (int it = 0; it < iters; ++it) {
+        double t0 = now_ms();
+        (void)phase_gpu_saxpy_relu_l2_scalar(x, b, y_ref, N, 1.25f, 0.01f);
+        ts[it] = now_ms() - t0;
+        t0 = now_ms();
+        (void)phase_gpu_saxpy_relu_l2_simd(x, b, y_simd, N, 1.25f, 0.01f);
+        tv[it] = now_ms() - t0;
+        t0 = now_ms();
+        (void)phase_gpu_saxpy_relu_l2_par(x, b, y_par, N, 1.25f, 0.01f);
+        tp[it] = now_ms() - t0;
+    }
+    qsort(ts, iters, sizeof(double), cmp_double);
+    qsort(tv, iters, sizeof(double), cmp_double);
+    qsort(tp, iters, sizeof(double), cmp_double);
+    printf("BENCH saxpy_relu_l2 N=%zu scalar=%.3fms simd=%.3fms (%.2fx) par=%.3fms (%.2fx) chk=%016llx l2_err=%.2e\n",
+           N, ts[3], tv[3], ts[3] / tv[3], tp[3], ts[3] / tp[3],
+           (unsigned long long)chk_par, fabs(l2_ref - l2_par) + fabs(l2_ref - l2_simd));
+    free(x); free(b); free(y_ref); free(y_simd); free(y_par);
+
+    const size_t rows = 64, cols = 65536, MN = rows * cols;
+    float *rx = (float *)malloc(MN * sizeof(float));
+    float *rw = (float *)malloc(cols * sizeof(float));
+    float *ry0 = (float *)malloc(MN * sizeof(float));
+    float *ry1 = (float *)malloc(MN * sizeof(float));
+    float *ry2 = (float *)malloc(MN * sizeof(float));
+    fill_det(rx, MN, 42u);
+    fill_det(rw, cols, 99u);
+    double s0 = phase_gpu_rmsnorm_hsilu_scalar(rx, rw, ry0, rows, cols, 1e-6f);
+    double s1 = phase_gpu_rmsnorm_hsilu_simd(rx, rw, ry1, rows, cols, 1e-6f);
+    double s2 = phase_gpu_rmsnorm_hsilu_par(rx, rw, ry2, rows, cols, 1e-6f);
+    uint64_t rchk0 = phase_gpu_checksum_f32(ry0, MN);
+    uint64_t rchk1 = phase_gpu_checksum_f32(ry1, MN);
+    uint64_t rchk2 = phase_gpu_checksum_f32(ry2, MN);
+    if (rchk0 != rchk1 || rchk0 != rchk2) {
+        fprintf(stderr, "FAIL rmsnorm chk mismatch\n");
+        return 1;
+    }
+    for (int it = 0; it < iters; ++it) {
+        double t0 = now_ms();
+        (void)phase_gpu_rmsnorm_hsilu_scalar(rx, rw, ry0, rows, cols, 1e-6f);
+        ts[it] = now_ms() - t0;
+        t0 = now_ms();
+        (void)phase_gpu_rmsnorm_hsilu_simd(rx, rw, ry1, rows, cols, 1e-6f);
+        tv[it] = now_ms() - t0;
+        t0 = now_ms();
+        (void)phase_gpu_rmsnorm_hsilu_par(rx, rw, ry2, rows, cols, 1e-6f);
+        tp[it] = now_ms() - t0;
+    }
+    qsort(ts, iters, sizeof(double), cmp_double);
+    qsort(tv, iters, sizeof(double), cmp_double);
+    qsort(tp, iters, sizeof(double), cmp_double);
+    printf("BENCH rmsnorm_hsilu %zux%zu scalar=%.3fms simd=%.3fms (%.2fx) par=%.3fms (%.2fx) chk=%016llx sum_err=%.2e\n",
+           rows, cols, ts[3], tv[3], ts[3] / tv[3], tp[3], ts[3] / tp[3],
+           (unsigned long long)rchk2, fabs(s0 - s1) + fabs(s0 - s2));
+    free(rx); free(rw); free(ry0); free(ry1); free(ry2);
+
+    const size_t H = 1024, W = 1024, HW = H * W;
+    float *ga = (float *)malloc(HW * sizeof(float));
+    float *gb = (float *)malloc(HW * sizeof(float));
+    float *gc = (float *)malloc(HW * sizeof(float));
+    fill_det(ga, HW, 2026u);
+    phase_gpu_stencil2d_5pt_scalar(ga, gb, H, W);
+    phase_gpu_stencil2d_5pt_par(ga, gc, H, W);
+    uint64_t schk0 = phase_gpu_checksum_f32(gb, HW);
+    uint64_t schk1 = phase_gpu_checksum_f32(gc, HW);
+    if (schk0 != schk1) {
+        fprintf(stderr, "FAIL stencil chk mismatch\n");
+        return 1;
+    }
+    for (int it = 0; it < iters; ++it) {
+        double t0 = now_ms();
+        phase_gpu_stencil2d_5pt_scalar(ga, gb, H, W);
+        ts[it] = now_ms() - t0;
+        t0 = now_ms();
+        phase_gpu_stencil2d_5pt_simd(ga, gc, H, W);
+        tv[it] = now_ms() - t0;
+        t0 = now_ms();
+        phase_gpu_stencil2d_5pt_par(ga, gc, H, W);
+        tp[it] = now_ms() - t0;
+    }
+    qsort(ts, iters, sizeof(double), cmp_double);
+    qsort(tv, iters, sizeof(double), cmp_double);
+    qsort(tp, iters, sizeof(double), cmp_double);
+    printf("BENCH stencil2d_5pt %zux%zu scalar=%.3fms simd=%.3fms (%.2fx) par=%.3fms (%.2fx) chk=%016llx\n",
+           H, W, ts[3], tv[3], ts[3] / tv[3], tp[3], ts[3] / tp[3], (unsigned long long)schk1);
+    free(ga); free(gb); free(gc);
+
+    printf("ALL_TESTS=PASS\n");
+    return 0;
+}

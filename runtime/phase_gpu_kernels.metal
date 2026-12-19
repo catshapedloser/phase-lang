@@ -1,0 +1,102 @@
+#include <metal_stdlib>
+using namespace metal;
+
+kernel void phase_kernel_saxpy_relu_l2(
+    device const float *x [[buffer(0)]],
+    device const float *b [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant float &alpha [[buffer(3)]],
+    constant float &neg_slope [[buffer(4)]],
+    constant uint &n [[buffer(5)]],
+    device atomic_float *l2_out [[buffer(6)]],
+    uint gid [[thread_position_in_grid]],
+    uint tid [[thread_index_in_simdgroup]],
+    uint sid [[simdgroup_index_in_threadgroup]],
+    uint tcount [[threads_per_threadgroup]])
+{
+    float v = 0.0f;
+    if (gid < n) {
+        float raw = fma(alpha, x[gid], b[gid]);
+        v = (raw > 0.0f) ? raw : (neg_slope * raw);
+        y[gid] = v;
+    }
+    float sq = v * v;
+    float sg_sum = simd_sum(sq);
+    threadgroup float scratch[32];
+    if (tid == 0) {
+        scratch[sid] = sg_sum;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint n_sg = (tcount + 31u) / 32u;
+    if (sid == 0 && tid == 0) {
+        float total = 0.0f;
+        for (uint s = 0; s < n_sg; ++s) {
+            total += scratch[s];
+        }
+        atomic_fetch_add_explicit(l2_out, total, memory_order_relaxed);
+    }
+}
+
+kernel void phase_kernel_rmsnorm_hsilu(
+    device const float *x [[buffer(0)]],
+    device const float *w [[buffer(1)]],
+    device float *y [[buffer(2)]],
+    constant uint &cols [[buffer(3)]],
+    constant float &eps [[buffer(4)]],
+    uint row [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint tcount [[threads_per_threadgroup]])
+{
+    device const float *xr = x + row * cols;
+    device float *yr = y + row * cols;
+
+    float local_ss = 0.0f;
+    for (uint c = tid; c < cols; c += tcount) {
+        float v = xr[c];
+        local_ss = fma(v, v, local_ss);
+    }
+    float sg_ss = simd_sum(local_ss);
+    threadgroup float scratch[32];
+    uint lane = tid & 31u;
+    uint sg = tid >> 5u;
+    if (lane == 0) {
+        scratch[sg] = sg_ss;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    uint n_sg = (tcount + 31u) / 32u;
+    threadgroup float inv_rms_shared = 0.0f;
+    if (tid == 0) {
+        float ss = 0.0f;
+        for (uint s = 0; s < n_sg; ++s) {
+            ss += scratch[s];
+        }
+        inv_rms_shared = rsqrt(ss / float(cols) + eps);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float inv_rms = inv_rms_shared;
+
+    for (uint c = tid; c < cols; c += tcount) {
+        float h = xr[c] * inv_rms * w[c];
+        float g = clamp((h + 3.0f) * (1.0f / 6.0f), 0.0f, 1.0f);
+        yr[c] = h * g;
+    }
+}
+
+kernel void phase_kernel_stencil_2d_5pt(
+    device const float *src [[buffer(0)]],
+    device float *dst [[buffer(1)]],
+    constant uint &h [[buffer(2)]],
+    constant uint &w [[buffer(3)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= w || gid.y >= h) return;
+    uint idx = gid.y * w + gid.x;
+    if (gid.x == 0 || gid.y == 0 || gid.x + 1 == w || gid.y + 1 == h) {
+        dst[idx] = src[idx];
+        return;
+    }
+    float center = src[idx];
+    float nbr = src[idx - w] + src[idx + w] + src[idx - 1] + src[idx + 1];
+    dst[idx] = fma(0.5f, center, 0.125f * nbr);
+}

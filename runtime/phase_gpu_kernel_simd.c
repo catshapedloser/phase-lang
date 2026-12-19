@@ -1,0 +1,401 @@
+#include "phase_gpu_kernel_simd.h"
+
+#include <math.h>
+#include <string.h>
+
+#if defined(__APPLE__)
+#include <dispatch/dispatch.h>
+#endif
+
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#define PHASE_GPU_HAS_NEON 1
+#elif defined(__AVX512F__)
+#include <immintrin.h>
+#define PHASE_GPU_HAS_AVX512 1
+#elif defined(__AVX2__)
+#include <immintrin.h>
+#define PHASE_GPU_HAS_AVX2 1
+#endif
+
+const char *phase_gpu_simd_isa_name(void) {
+#if defined(PHASE_GPU_HAS_NEON)
+    return "ARM64-NEON";
+#elif defined(PHASE_GPU_HAS_AVX512)
+    return "x86_64-AVX512F";
+#elif defined(PHASE_GPU_HAS_AVX2)
+    return "x86_64-AVX2";
+#else
+    return "portable-scalar";
+#endif
+}
+
+uint64_t phase_gpu_checksum_f32(const float *buf, size_t n) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < n; ++i) {
+        int32_t q = (int32_t)lrintf(buf[i] * 1024.0f);
+        h ^= (uint64_t)(uint32_t)q;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+double phase_gpu_saxpy_relu_l2_scalar(
+    const float *x, const float *b, float *y, size_t n, float alpha, float neg_slope) {
+    double acc = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        float v = alpha * x[i] + b[i];
+        float r = (v > 0.0f) ? v : (neg_slope * v);
+        y[i] = r;
+        acc += (double)r * (double)r;
+    }
+    return acc;
+}
+
+double phase_gpu_saxpy_relu_l2_simd(
+    const float *x, const float *b, float *y, size_t n, float alpha, float neg_slope) {
+#if defined(PHASE_GPU_HAS_NEON)
+    size_t i = 0;
+    float32x4_t valpha = vdupq_n_f32(alpha);
+    float32x4_t vslope = vdupq_n_f32(neg_slope);
+    float32x4_t vzero = vdupq_n_f32(0.0f);
+    float64x2_t vacc0 = vdupq_n_f64(0.0);
+    float64x2_t vacc1 = vdupq_n_f64(0.0);
+
+    for (; i + 4 <= n; i += 4) {
+        float32x4_t vx = vld1q_f32(x + i);
+        float32x4_t vb = vld1q_f32(b + i);
+        float32x4_t vv = vfmaq_f32(vb, valpha, vx);
+        uint32x4_t mask = vcgtq_f32(vv, vzero);
+        float32x4_t vneg = vmulq_f32(vv, vslope);
+        float32x4_t vr = vbslq_f32(mask, vv, vneg);
+        vst1q_f32(y + i, vr);
+
+        float64x2_t lo = vcvt_f64_f32(vget_low_f32(vr));
+        float64x2_t hi = vcvt_f64_f32(vget_high_f32(vr));
+        vacc0 = vfmaq_f64(vacc0, lo, lo);
+        vacc1 = vfmaq_f64(vacc1, hi, hi);
+    }
+    double acc = vaddvq_f64(vaddq_f64(vacc0, vacc1));
+    for (; i < n; ++i) {
+        float v = alpha * x[i] + b[i];
+        float r = (v > 0.0f) ? v : (neg_slope * v);
+        y[i] = r;
+        acc += (double)r * (double)r;
+    }
+    return acc;
+#elif defined(PHASE_GPU_HAS_AVX512)
+    size_t i = 0;
+    __m512 valpha = _mm512_set1_ps(alpha);
+    __m512 vslope = _mm512_set1_ps(neg_slope);
+    __m512 vzero = _mm512_setzero_ps();
+    __m512d vacc0 = _mm512_setzero_pd();
+    __m512d vacc1 = _mm512_setzero_pd();
+
+    for (; i + 16 <= n; i += 16) {
+        __m512 vx = _mm512_loadu_ps(x + i);
+        __m512 vb = _mm512_loadu_ps(b + i);
+        __m512 vv = _mm512_fmadd_ps(valpha, vx, vb);
+        __mmask16 m = _mm512_cmp_ps_mask(vv, vzero, _CMP_GT_OQ);
+        __m512 vr = _mm512_mask_mul_ps(vv, ~m, vv, vslope);
+        _mm512_storeu_ps(y + i, vr);
+
+        __m512d lo = _mm512_cvtps_pd(_mm512_castps512_ps256(vr));
+        __m512d hi = _mm512_cvtps_pd(_mm512_extractf32x8_ps(vr, 1));
+        vacc0 = _mm512_fmadd_pd(lo, lo, vacc0);
+        vacc1 = _mm512_fmadd_pd(hi, hi, vacc1);
+    }
+    double acc = _mm512_reduce_add_pd(_mm512_add_pd(vacc0, vacc1));
+    for (; i < n; ++i) {
+        float v = alpha * x[i] + b[i];
+        float r = (v > 0.0f) ? v : (neg_slope * v);
+        y[i] = r;
+        acc += (double)r * (double)r;
+    }
+    return acc;
+#else
+    return phase_gpu_saxpy_relu_l2_scalar(x, b, y, n, alpha, neg_slope);
+#endif
+}
+
+typedef struct {
+    const float *x;
+    const float *b;
+    float *y;
+    size_t n;
+    size_t chunk_sz;
+    float alpha;
+    float neg_slope;
+    double *partials;
+} SaxpyCtx;
+
+#if defined(__APPLE__)
+static void saxpy_worker(void *raw, size_t tid) {
+    SaxpyCtx *ctx = (SaxpyCtx *)raw;
+    size_t start = tid * ctx->chunk_sz;
+    if (start >= ctx->n) {
+        ctx->partials[tid] = 0.0;
+        return;
+    }
+    size_t len = ctx->chunk_sz;
+    if (start + len > ctx->n) len = ctx->n - start;
+    ctx->partials[tid] = phase_gpu_saxpy_relu_l2_simd(
+        ctx->x + start, ctx->b + start, ctx->y + start, len, ctx->alpha, ctx->neg_slope);
+}
+#endif
+
+double phase_gpu_saxpy_relu_l2_par(
+    const float *x, const float *b, float *y, size_t n, float alpha, float neg_slope) {
+#if defined(__APPLE__)
+    if (n < 65536) {
+        return phase_gpu_saxpy_relu_l2_simd(x, b, y, n, alpha, neg_slope);
+    }
+    const size_t nchunks = 32;
+    size_t chunk_sz = (n + nchunks - 1) / nchunks;
+    chunk_sz = (chunk_sz + 15U) & ~15U;
+    size_t actual_chunks = (n + chunk_sz - 1) / chunk_sz;
+    double partials[32] = {0};
+    SaxpyCtx ctx = { x, b, y, n, chunk_sz, alpha, neg_slope, partials };
+    dispatch_apply_f(
+        actual_chunks,
+        dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0),
+        &ctx,
+        saxpy_worker);
+    double acc = 0.0;
+    for (size_t i = 0; i < actual_chunks; ++i) acc += partials[i];
+    return acc;
+#else
+    return phase_gpu_saxpy_relu_l2_simd(x, b, y, n, alpha, neg_slope);
+#endif
+}
+
+static inline float phase_hsilu_scalar(float h) {
+    float g = (h + 3.0f) * (1.0f / 6.0f);
+    if (g < 0.0f) g = 0.0f;
+    if (g > 1.0f) g = 1.0f;
+    return h * g;
+}
+
+double phase_gpu_rmsnorm_hsilu_scalar(
+    const float *x, const float *w, float *y, size_t rows, size_t cols, float eps) {
+    if (rows == 0 || cols == 0) return 0.0;
+    double total = 0.0;
+    float inv_cols = 1.0f / (float)cols;
+    for (size_t r = 0; r < rows; ++r) {
+        const float *xr = x + r * cols;
+        float *yr = y + r * cols;
+        double ss = 0.0;
+        for (size_t c = 0; c < cols; ++c) {
+            double v = (double)xr[c];
+            ss += v * v;
+        }
+        float inv_rms = 1.0f / sqrtf((float)ss * inv_cols + eps);
+        double row_sum = 0.0;
+        for (size_t c = 0; c < cols; ++c) {
+            float h = xr[c] * inv_rms * w[c];
+            float out = phase_hsilu_scalar(h);
+            yr[c] = out;
+            row_sum += (double)out;
+        }
+        total += row_sum;
+    }
+    return total;
+}
+
+double phase_gpu_rmsnorm_hsilu_simd(
+    const float *x, const float *w, float *y, size_t rows, size_t cols, float eps) {
+#if defined(PHASE_GPU_HAS_NEON)
+    if (rows == 0 || cols == 0) return 0.0;
+    double total = 0.0;
+    float inv_cols = 1.0f / (float)cols;
+    float32x4_t vthree = vdupq_n_f32(3.0f);
+    float32x4_t vinv6 = vdupq_n_f32(1.0f / 6.0f);
+    float32x4_t vzero = vdupq_n_f32(0.0f);
+    float32x4_t vone = vdupq_n_f32(1.0f);
+
+    for (size_t r = 0; r < rows; ++r) {
+        const float *xr = x + r * cols;
+        float *yr = y + r * cols;
+        size_t c = 0;
+        float64x2_t vss0 = vdupq_n_f64(0.0);
+        float64x2_t vss1 = vdupq_n_f64(0.0);
+        for (; c + 4 <= cols; c += 4) {
+            float32x4_t vx = vld1q_f32(xr + c);
+            float64x2_t lo = vcvt_f64_f32(vget_low_f32(vx));
+            float64x2_t hi = vcvt_f64_f32(vget_high_f32(vx));
+            vss0 = vfmaq_f64(vss0, lo, lo);
+            vss1 = vfmaq_f64(vss1, hi, hi);
+        }
+        double ss = vaddvq_f64(vaddq_f64(vss0, vss1));
+        for (; c < cols; ++c) {
+            double v = (double)xr[c];
+            ss += v * v;
+        }
+        float inv_rms = 1.0f / sqrtf((float)ss * inv_cols + eps);
+        float32x4_t vir = vdupq_n_f32(inv_rms);
+
+        c = 0;
+        float64x2_t rsum0 = vdupq_n_f64(0.0);
+        float64x2_t rsum1 = vdupq_n_f64(0.0);
+        for (; c + 4 <= cols; c += 4) {
+            float32x4_t vx = vld1q_f32(xr + c);
+            float32x4_t vw = vld1q_f32(w + c);
+            float32x4_t vh = vmulq_f32(vmulq_f32(vx, vir), vw);
+            float32x4_t vg = vmulq_f32(vaddq_f32(vh, vthree), vinv6);
+            vg = vminq_f32(vmaxq_f32(vg, vzero), vone);
+            float32x4_t vo = vmulq_f32(vh, vg);
+            vst1q_f32(yr + c, vo);
+            rsum0 = vaddq_f64(rsum0, vcvt_f64_f32(vget_low_f32(vo)));
+            rsum1 = vaddq_f64(rsum1, vcvt_f64_f32(vget_high_f32(vo)));
+        }
+        double row_sum = vaddvq_f64(vaddq_f64(rsum0, rsum1));
+        for (; c < cols; ++c) {
+            float h = xr[c] * inv_rms * w[c];
+            float out = phase_hsilu_scalar(h);
+            yr[c] = out;
+            row_sum += (double)out;
+        }
+        total += row_sum;
+    }
+    return total;
+#else
+    return phase_gpu_rmsnorm_hsilu_scalar(x, w, y, rows, cols, eps);
+#endif
+}
+
+typedef struct {
+    const float *x;
+    const float *w;
+    float *y;
+    size_t rows;
+    size_t cols;
+    float eps;
+    double *partials;
+} RmsCtx;
+
+#if defined(__APPLE__)
+static void rms_worker(void *raw, size_t r) {
+    RmsCtx *ctx = (RmsCtx *)raw;
+    ctx->partials[r] = phase_gpu_rmsnorm_hsilu_simd(
+        ctx->x + r * ctx->cols, ctx->w, ctx->y + r * ctx->cols, 1, ctx->cols, ctx->eps);
+}
+#endif
+
+double phase_gpu_rmsnorm_hsilu_par(
+    const float *x, const float *w, float *y, size_t rows, size_t cols, float eps) {
+#if defined(__APPLE__)
+    if (rows < 8 || rows > 128 || rows * cols < 65536) {
+        return phase_gpu_rmsnorm_hsilu_simd(x, w, y, rows, cols, eps);
+    }
+    double partials[128] = {0};
+    RmsCtx ctx = { x, w, y, rows, cols, eps, partials };
+    dispatch_apply_f(
+        rows,
+        dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0),
+        &ctx,
+        rms_worker);
+    double total = 0.0;
+    for (size_t r = 0; r < rows; ++r) total += partials[r];
+    return total;
+#else
+    return phase_gpu_rmsnorm_hsilu_simd(x, w, y, rows, cols, eps);
+#endif
+}
+
+void phase_gpu_stencil2d_5pt_scalar(const float *src, float *dst, size_t h, size_t w) {
+    if (h == 0 || w == 0) return;
+    if (h < 3 || w < 3) {
+        memcpy(dst, src, h * w * sizeof(float));
+        return;
+    }
+    memcpy(dst, src, w * sizeof(float));
+    memcpy(dst + (h - 1) * w, src + (h - 1) * w, w * sizeof(float));
+    for (size_t r = 1; r + 1 < h; ++r) {
+        const float *up = src + (r - 1) * w;
+        const float *mid = src + r * w;
+        const float *dn = src + (r + 1) * w;
+        float *out = dst + r * w;
+        out[0] = mid[0];
+        out[w - 1] = mid[w - 1];
+        for (size_t c = 1; c + 1 < w; ++c) {
+            out[c] = 0.5f * mid[c] + 0.125f * (up[c] + dn[c] + mid[c - 1] + mid[c + 1]);
+        }
+    }
+}
+
+static void stencil_row_simd(const float *src, float *dst, size_t r, size_t w) {
+    const float *up = src + (r - 1) * w;
+    const float *mid = src + r * w;
+    const float *dn = src + (r + 1) * w;
+    float *out = dst + r * w;
+    out[0] = mid[0];
+    out[w - 1] = mid[w - 1];
+    size_t c = 1;
+#if defined(PHASE_GPU_HAS_NEON)
+    float32x4_t half = vdupq_n_f32(0.5f);
+    float32x4_t eighth = vdupq_n_f32(0.125f);
+    for (; c + 4 <= w - 1; c += 4) {
+        float32x4_t vc = vld1q_f32(mid + c);
+        float32x4_t vu = vld1q_f32(up + c);
+        float32x4_t vd = vld1q_f32(dn + c);
+        float32x4_t vl = vld1q_f32(mid + c - 1);
+        float32x4_t vr = vld1q_f32(mid + c + 1);
+        float32x4_t s = vaddq_f32(vaddq_f32(vaddq_f32(vu, vd), vl), vr);
+        float32x4_t res = vaddq_f32(vmulq_f32(vc, half), vmulq_f32(s, eighth));
+        vst1q_f32(out + c, res);
+    }
+#endif
+    for (; c + 1 < w; ++c) {
+        out[c] = 0.5f * mid[c] + 0.125f * (up[c] + dn[c] + mid[c - 1] + mid[c + 1]);
+    }
+}
+
+void phase_gpu_stencil2d_5pt_simd(const float *src, float *dst, size_t h, size_t w) {
+    if (h == 0 || w == 0) return;
+    if (h < 3 || w < 3) {
+        memcpy(dst, src, h * w * sizeof(float));
+        return;
+    }
+    memcpy(dst, src, w * sizeof(float));
+    memcpy(dst + (h - 1) * w, src + (h - 1) * w, w * sizeof(float));
+    for (size_t r = 1; r + 1 < h; ++r) {
+        stencil_row_simd(src, dst, r, w);
+    }
+}
+
+typedef struct {
+    const float *src;
+    float *dst;
+    size_t w;
+} StencilCtx;
+
+#if defined(__APPLE__)
+static void stencil_worker(void *raw, size_t idx) {
+    StencilCtx *ctx = (StencilCtx *)raw;
+    stencil_row_simd(ctx->src, ctx->dst, idx + 1, ctx->w);
+}
+#endif
+
+void phase_gpu_stencil2d_5pt_par(const float *src, float *dst, size_t h, size_t w) {
+    if (h == 0 || w == 0) return;
+    if (h < 3 || w < 3) {
+        memcpy(dst, src, h * w * sizeof(float));
+        return;
+    }
+#if defined(__APPLE__)
+    if (h * w < 65536) {
+        phase_gpu_stencil2d_5pt_simd(src, dst, h, w);
+        return;
+    }
+    memcpy(dst, src, w * sizeof(float));
+    memcpy(dst + (h - 1) * w, src + (h - 1) * w, w * sizeof(float));
+    StencilCtx ctx = { src, dst, w };
+    dispatch_apply_f(
+        h - 2,
+        dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0),
+        &ctx,
+        stencil_worker);
+#else
+    phase_gpu_stencil2d_5pt_simd(src, dst, h, w);
+#endif
+}

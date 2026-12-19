@@ -1,0 +1,123 @@
+{
+  "wave": 44,
+  "lane": ":55 GPU Compute & Compilers",
+  "hardware": "Apple M5 Pro (18 cores, 48.0 GB unified memory, macOS ARM64)",
+  "workload": "Fused SAXPY + LeakyReLU + L2^2, N=16,777,216 float32",
+  "expected_checksum": "1cb1ce19316c7122",
+  "iters": 5,
+  "warmups": 2,
+  "results": {
+    "Phase (NEON+GCD 18c)": {
+      "median_ms": 0.979,
+      "min_ms": 0.93,
+      "max_ms": 1.071,
+      "runs_ms": [
+        0.93,
+        0.979,
+        0.959,
+        1.037,
+        1.071
+      ],
+      "checksum": "1cb1ce19316c7122",
+      "phase_speedup": 1.0
+    },
+    "C (clang 21 -O3, 1T)": {
+      "median_ms": 11.12,
+      "min_ms": 10.894,
+      "max_ms": 16.64,
+      "runs_ms": [
+        10.894,
+        11.12,
+        10.92,
+        11.384,
+        16.64
+      ],
+      "checksum": "1cb1ce19316c7122",
+      "phase_speedup": 11.36
+    },
+    "C++20 (clang++ 21 -O3, 1T)": {
+      "median_ms": 9.041,
+      "min_ms": 8.959,
+      "max_ms": 9.122,
+      "runs_ms": [
+        9.122,
+        9.041,
+        9.005,
+        8.959,
+        9.048
+      ],
+      "checksum": "1cb1ce19316c7122",
+      "phase_speedup": 9.23
+    },
+    "Rust (rustc -O3, 1T)": {
+      "median_ms": 14.053,
+      "min_ms": 13.505,
+      "max_ms": 14.301,
+      "runs_ms": [
+        14.018,
+        13.505,
+        14.053,
+        14.066,
+        14.301
+      ],
+      "checksum": "1cb1ce19316c7122",
+      "phase_speedup": 14.35
+    },
+    "Swift 6.4.2 (-O, 1T)": {
+      "median_ms": 41.103,
+      "min_ms": 39.369,
+      "max_ms": 42.083,
+      "runs_ms": [
+        41.449,
+        41.103,
+        39.487,
+        42.083,
+        39.369
+      ],
+      "checksum": "1cb1ce19316c7122",
+      "phase_speedup": 41.98
+    },
+    "Go 1.27.1 (1T)": {
+      "median_ms": 85.344,
+      "min_ms": 83.761,
+      "max_ms": 86.444,
+      "runs_ms": [
+        83.761,
+        85.15,
+        86.304,
+        86.444,
+        85.344
+      ],
+      "checksum": "1cb1ce19316c7122",
+      "phase_speedup": 87.17
+    },
+    "Bun 1.4.2 (1T)": {
+      "median_ms": 93.807,
+      "min_ms": 92.004,
+      "max_ms": 94.288,
+      "runs_ms": [
+        92.004,
+        93.468,
+        93.885,
+        93.807,
+        94.288
+      ],
+      "checksum": "1cb1ce19316c7122",
+      "phase_speedup": 95.82
+    },
+    "Node.js v24 (1T)": {
+      "median_ms": 98.994,
+      "min_ms": 97.018,
+      "max_ms": 101.293,
+      "runs_ms": [
+        97.018,
+        101.293,
+        99.599,
+        98.889,
+        98.994
+      ],
+      "checksum": "1cb1ce19316c7122",
+      "phase_speedup": 101.12
+    }
+  }
+}
