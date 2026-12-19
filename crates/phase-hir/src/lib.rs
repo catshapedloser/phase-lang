@@ -4619,6 +4619,25 @@ impl Checker {
             };
             let (c_ty, c_eff) = self.check_expr(cond);
             self.unify_infer(&c_ty, &HirType::Bool);
+            let c_res = self.resolve_infer(&c_ty);
+            if matches!(
+                c_res,
+                HirType::Int(_)
+                    | HirType::UInt(_)
+                    | HirType::Float(_)
+                    | HirType::Str
+                    | HirType::Char
+                    | HirType::Unit
+                    | HirType::Bit1
+                    | HirType::Trit2
+            ) {
+                self.diag(
+                    "E_TYPE_MISMATCH",
+                    format!("`if` condition must be `Bool`, got `{c_res:?}` (use an explicit comparison like `!= 0`)"),
+                    cond.span,
+                    Some(cond.id),
+                );
+            }
             let pre = self.snapshot_binding_states();
 
             let (t_ty, t_eff) = self.check_block_with_consume(then_block, None, consume_if_var);
