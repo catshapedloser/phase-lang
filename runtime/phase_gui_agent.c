@@ -386,7 +386,7 @@ static int matches_any(const char *lower, const char *const *patterns, size_t co
 static int gui_has_bidi_override(const char *s) {
     if (!s) return 0;
     return phase_unicode_has_spoof(s);
-}}
+}
 
 PhaseGuiSafetyLevel phase_gui_classify_safety(
     const PhaseGuiNode *node,
