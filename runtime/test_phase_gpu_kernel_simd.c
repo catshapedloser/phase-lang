@@ -251,6 +251,51 @@ int main(void) {
                max_ey, max_ed, (unsigned long long)ch_y);
         free(rx); free(rdy); free(ry0); free(rd0); free(ry1); free(rd1);
     }
+    {
+        /* Fused Hard-SwiGLU (zero-exp, ARM64-NEON + 8-thread par) parity + 201 MB roofline bench */
+        const size_t n = 16777216u;
+        float *gate = (float *)malloc(n * sizeof(float));
+        float *up   = (float *)malloc(n * sizeof(float));
+        float *y_sc = (float *)malloc(n * sizeof(float));
+        float *y_si = (float *)malloc(n * sizeof(float));
+        float *y_pa = (float *)malloc(n * sizeof(float));
+        assert(gate && up && y_sc && y_si && y_pa);
+        for (size_t i = 0; i < n; ++i) {
+            gate[i] = (float)((int)(i % 1021u) - 510) * 0.015f;
+            up[i]   = (float)((int)(i % 997u) - 498) * 0.01f;
+        }
+        double t0, t1;
+        t0 = now_ms();
+        (void)phase_gpu_hswiglu_scalar(gate, up, y_sc, n);
+        t1 = now_ms();
+        double ms_sc = t1 - t0;
+
+        t0 = now_ms();
+        (void)phase_gpu_hswiglu_simd(gate, up, y_si, n);
+        t1 = now_ms();
+        double ms_si = t1 - t0;
+
+        t0 = now_ms();
+        (void)phase_gpu_hswiglu_par(gate, up, y_pa, n);
+        t1 = now_ms();
+        double ms_pa = t1 - t0;
+
+        float max_e = 0.0f;
+        for (size_t i = 0; i < n; ++i) {
+            float e1 = fabsf(y_sc[i] - y_si[i]);
+            float e2 = fabsf(y_sc[i] - y_pa[i]);
+            if (e1 > max_e) max_e = e1;
+            if (e2 > max_e) max_e = e2;
+        }
+        assert(max_e == 0.0f);
+        uint64_t chk_sc = phase_gpu_checksum_f32(y_sc, n);
+        uint64_t chk_pa = phase_gpu_checksum_f32(y_pa, n);
+        assert(chk_sc == chk_pa);
+        double gbps_pa = (3.0 * (double)n * 4.0) / (ms_pa * 1e6);
+        printf("BENCH hswiglu N=%zu scalar=%.3fms simd=%.3fms (%.2fx) par=%.3fms (%.2fx, %.1f GB/s) max_err=%.2e chk=%016llx\n",
+               n, ms_sc, ms_si, ms_sc / ms_si, ms_pa, ms_sc / ms_pa, gbps_pa, (double)max_e, (unsigned long long)chk_pa);
+        free(gate); free(up); free(y_sc); free(y_si); free(y_pa);
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }

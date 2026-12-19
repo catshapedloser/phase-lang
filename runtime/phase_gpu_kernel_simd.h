@@ -50,6 +50,15 @@ double phase_gpu_relu2_fwd_bwd_simd(
 double phase_gpu_relu2_fwd_bwd_par(
     const float *x, const float *dy, float *y, float *dx, size_t n);
 
+
+/* Fused Hard-SwiGLU MLP kernel (zero-exp, branchless ARM64-NEON + 8-thread par):
+ *   h(g) = clamp((g + 3) * (1/6), 0, 1)
+ *   y[i] = (gate[i] * h(gate[i])) * up[i]
+ * Returns sum of y[i] for checksum parity verification across scalar/simd/par. */
+double phase_gpu_hswiglu_scalar(const float *gate, const float *up, float *y, size_t n);
+double phase_gpu_hswiglu_simd(const float *gate, const float *up, float *y, size_t n);
+double phase_gpu_hswiglu_par(const float *gate, const float *up, float *y, size_t n);
+
 #ifdef __cplusplus
 }
 #endif
