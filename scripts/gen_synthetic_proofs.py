@@ -295,6 +295,25 @@ def build_candidates() -> list[dict]:
                 f"pub fn main() -> i64 {{ return bsubdiv_{k}({k * 1500}, {k * 500}, {k * 10}); }}\n"
             ),
         })
+    # 10 bounded multiply-then-divide with positive divisor requires-contract proofs
+    for k in range(1, 11):
+        cands.append({
+            "id": f"bmuldiv_{k}",
+            "kind": "positive",
+            "source": (
+                f"pub fn bmuldiv_{k}(a: i64, b: i64, d: i64) -> i64\n"
+                f"    requires a >= 0\n"
+                f"    requires a <= {k * 100}\n"
+                f"    requires b >= 0\n"
+                f"    requires b <= {k * 100}\n"
+                f"    requires d >= 1\n"
+                f"    requires d <= 100\n"
+                f"{{\n"
+                f"    return (a * b) / d\n"
+                f"}}\n"
+                f"pub fn main() -> i64 {{ return bmuldiv_{k}({k * 50}, {k * 20}, {k * 10}); }}\n"
+            ),
+        })
     return cands
 
 
