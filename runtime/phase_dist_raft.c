@@ -453,3 +453,47 @@ bool phase_lww_merge(phase_lww_reg_t *dst, const phase_lww_reg_t *remote) {
     }
     return false;
 }
+
+void phase_pn_init(phase_pn_counter_t *c) {
+    if (!c) return;
+    memset(c, 0, sizeof(*c));
+}
+
+bool phase_pn_inc(phase_pn_counter_t *c, uint32_t node_id, uint64_t delta) {
+    if (!c || node_id >= PHASE_PN_MAX_NODES) return false;
+    c->inc[node_id] += delta;
+    return true;
+}
+
+bool phase_pn_dec(phase_pn_counter_t *c, uint32_t node_id, uint64_t delta) {
+    if (!c || node_id >= PHASE_PN_MAX_NODES) return false;
+    c->dec[node_id] += delta;
+    return true;
+}
+
+int64_t phase_pn_value(const phase_pn_counter_t *c) {
+    if (!c) return 0;
+    uint64_t p = 0ULL;
+    uint64_t n = 0ULL;
+    for (uint32_t i = 0u; i < PHASE_PN_MAX_NODES; ++i) {
+        p += c->inc[i];
+        n += c->dec[i];
+    }
+    return (int64_t)(p - n);
+}
+
+bool phase_pn_merge(phase_pn_counter_t *dst, const phase_pn_counter_t *remote) {
+    if (!dst || !remote) return false;
+    bool changed = false;
+    for (uint32_t i = 0u; i < PHASE_PN_MAX_NODES; ++i) {
+        if (remote->inc[i] > dst->inc[i]) {
+            dst->inc[i] = remote->inc[i];
+            changed = true;
+        }
+        if (remote->dec[i] > dst->dec[i]) {
+            dst->dec[i] = remote->dec[i];
+            changed = true;
+        }
+    }
+    return changed;
+}

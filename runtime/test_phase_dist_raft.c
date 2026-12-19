@@ -1,3 +1,4 @@
+#include <string.h>
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE 1
 #endif
@@ -240,6 +241,36 @@ int main(void) {
         double ns_op = ((double)(lt1.tv_sec - lt0.tv_sec) * 1e9 + (double)(lt1.tv_nsec - lt0.tv_nsec)) / 10000000.0;
         (void)sink;
         printf("[PASS] lww_crdt: ACI=OK tie_break=OK merge=%.2f ns/op\n", ns_op);
+    }
+    {
+        /* 7. PN-Counter CRDT: ACI laws, negative values, bounds/NULL guards */
+        phase_pn_counter_t a, b, c, ab, ba, abc1, abc2;
+        phase_pn_init(&a); phase_pn_init(&b); phase_pn_init(&c);
+        assert(!phase_pn_inc(&a, PHASE_PN_MAX_NODES, 1u));
+        assert(!phase_pn_dec(&a, PHASE_PN_MAX_NODES, 1u));
+        assert(!phase_pn_inc(NULL, 0u, 1u));
+        assert(phase_pn_value(NULL) == 0);
+        assert(!phase_pn_merge(&a, NULL));
+        assert(phase_pn_inc(&a, 0u, 10u) && phase_pn_dec(&a, 0u, 3u));
+        assert(phase_pn_inc(&b, 1u, 5u)  && phase_pn_dec(&b, 1u, 20u));
+        assert(phase_pn_inc(&c, 2u, 7u)  && phase_pn_dec(&c, 0u, 1u));
+        assert(phase_pn_value(&a) == 7);
+        assert(phase_pn_value(&b) == -15);
+        /* Commutativity: merge(a, b) == merge(b, a) */
+        ab = a; ba = b;
+        assert(phase_pn_merge(&ab, &b));
+        assert(phase_pn_merge(&ba, &a));
+        assert(memcmp(&ab, &ba, sizeof(ab)) == 0);
+        assert(phase_pn_value(&ab) == -8);
+        /* Idempotency: merge(ab, b) is no-op */
+        assert(!phase_pn_merge(&ab, &b));
+        /* Associativity: merge(merge(a, b), c) == merge(a, merge(b, c)) */
+        abc1 = ab; phase_pn_merge(&abc1, &c);
+        phase_pn_counter_t bc = b; phase_pn_merge(&bc, &c);
+        abc2 = a; phase_pn_merge(&abc2, &bc);
+        assert(memcmp(&abc1, &abc2, sizeof(abc1)) == 0);
+        assert(phase_pn_value(&abc1) == -1);
+        printf("[PASS] pn_counter_crdt: val=%lld ACI=OK guards=5/5\n", (long long)phase_pn_value(&abc1));
     }
     return 0;
 }

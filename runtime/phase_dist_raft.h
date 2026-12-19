@@ -181,6 +181,23 @@ void phase_lww_init(phase_lww_reg_t *reg, uint32_t node_id, uint64_t init_val, u
 void phase_lww_write(phase_lww_reg_t *reg, phase_hlc_t *clk, uint64_t value, uint64_t wall_pt);
 bool phase_lww_merge(phase_lww_reg_t *dst, const phase_lww_reg_t *remote);
 
+
+/* -------------------------------------------------------------------------
+ * 7. Fixed-replica PN-Counter CRDT (zero-alloc, O(R) merge, satisfies ACI)
+ * ------------------------------------------------------------------------- */
+#define PHASE_PN_MAX_NODES 8u
+
+typedef struct phase_pn_counter {
+    uint64_t inc[PHASE_PN_MAX_NODES];
+    uint64_t dec[PHASE_PN_MAX_NODES];
+} phase_pn_counter_t;
+
+void    phase_pn_init(phase_pn_counter_t *c);
+bool    phase_pn_inc(phase_pn_counter_t *c, uint32_t node_id, uint64_t delta);
+bool    phase_pn_dec(phase_pn_counter_t *c, uint32_t node_id, uint64_t delta);
+int64_t phase_pn_value(const phase_pn_counter_t *c);
+bool    phase_pn_merge(phase_pn_counter_t *dst, const phase_pn_counter_t *remote);
+
 #ifdef __cplusplus
 }
 #endif
