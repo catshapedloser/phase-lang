@@ -148,17 +148,24 @@ void phase_moe_ternary_forward(
 #if defined(__ARM_NEON) || defined(__aarch64__)
         float32x4_t acc0 = vdupq_n_f32(0.0f);
         float32x4_t acc1 = vdupq_n_f32(0.0f);
+        float32x4_t acc2 = vdupq_n_f32(0.0f);
+        float32x4_t acc3 = vdupq_n_f32(0.0f);
+        for (; i + 16u <= din; i += 16u) {
+            int8x16_t w16b = vld1q_s8(row + i);
+            int16x8_t lo16 = vmovl_s8(vget_low_s8(w16b));
+            int16x8_t hi16 = vmovl_s8(vget_high_s8(w16b));
+            acc0 = vfmaq_f32(acc0, vcvtq_f32_s32(vmovl_s16(vget_low_s16(lo16))),  vld1q_f32(x + i));
+            acc1 = vfmaq_f32(acc1, vcvtq_f32_s32(vmovl_s16(vget_high_s16(lo16))), vld1q_f32(x + i + 4u));
+            acc2 = vfmaq_f32(acc2, vcvtq_f32_s32(vmovl_s16(vget_low_s16(hi16))),  vld1q_f32(x + i + 8u));
+            acc3 = vfmaq_f32(acc3, vcvtq_f32_s32(vmovl_s16(vget_high_s16(hi16))), vld1q_f32(x + i + 12u));
+        }
         for (; i + 8u <= din; i += 8u) {
             int8x8_t w8 = vld1_s8(row + i);
             int16x8_t w16 = vmovl_s8(w8);
-            int32x4_t w_lo = vmovl_s16(vget_low_s16(w16));
-            int32x4_t w_hi = vmovl_s16(vget_high_s16(w16));
-            float32x4_t wf_lo = vcvtq_f32_s32(w_lo);
-            float32x4_t wf_hi = vcvtq_f32_s32(w_hi);
-            acc0 = vfmaq_f32(acc0, wf_lo, vld1q_f32(x + i));
-            acc1 = vfmaq_f32(acc1, wf_hi, vld1q_f32(x + i + 4u));
+            acc0 = vfmaq_f32(acc0, vcvtq_f32_s32(vmovl_s16(vget_low_s16(w16))),  vld1q_f32(x + i));
+            acc1 = vfmaq_f32(acc1, vcvtq_f32_s32(vmovl_s16(vget_high_s16(w16))), vld1q_f32(x + i + 4u));
         }
-        acc = vaddvq_f32(vaddq_f32(acc0, acc1));
+        acc = vaddvq_f32(vaddq_f32(vaddq_f32(acc0, acc1), vaddq_f32(acc2, acc3)));
 #endif
         for (; i < din; ++i) {
             acc += (float)row[i] * x[i];
