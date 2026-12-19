@@ -53,6 +53,8 @@ typedef struct phase_isr_ring {
 bool phase_isr_ring_init(phase_isr_ring_t *q, uint8_t *backing, size_t cap_pow2);
 bool phase_isr_ring_push(phase_isr_ring_t *q, uint8_t byte);
 bool phase_isr_ring_pop(phase_isr_ring_t *q, uint8_t *out_byte);
+size_t phase_isr_ring_push_batch(phase_isr_ring_t *q, const uint8_t *data, size_t len);
+size_t phase_isr_ring_pop_batch(phase_isr_ring_t *q, uint8_t *out, size_t max_len);
 size_t phase_isr_ring_len(const phase_isr_ring_t *q);
 
 #ifdef __cplusplus

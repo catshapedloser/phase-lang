@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 static void test_rtos_scheduler(void) {
@@ -98,6 +99,38 @@ int main(void) {
     test_rtos_scheduler();
     test_mmio_bounds_and_align();
     test_isr_ring();
+    {
+        uint8_t backing[128];
+        uint8_t tx[64], rx[64], big[200];
+        phase_isr_ring_t rq;
+        assert(phase_isr_ring_init(&rq, backing, sizeof(backing)));
+        for (size_t i = 0; i < sizeof(tx); ++i) tx[i] = (uint8_t)(i * 3u + 7u);
+        /* Wrap-around + exact byte parity check */
+        for (int round = 0; round < 5; ++round) {
+            assert(phase_isr_ring_push_batch(&rq, tx, sizeof(tx)) == sizeof(tx));
+            assert(phase_isr_ring_pop_batch(&rq, rx, sizeof(rx)) == sizeof(rx));
+            assert(memcmp(tx, rx, sizeof(tx)) == 0);
+        }
+        /* Overflow drop counting check */
+        memset(big, 0x5Au, sizeof(big));
+        assert(phase_isr_ring_push_batch(&rq, big, sizeof(big)) == sizeof(backing));
+        assert(atomic_load(&rq.drops) == (uint64_t)(sizeof(big) - sizeof(backing)));
+        assert(phase_isr_ring_pop_batch(&rq, big, sizeof(backing)) == sizeof(backing));
+        /* Benchmark 64-byte burst DMA push+pop */
+        const int bursts = 100000;
+        struct timespec bt0, bt1;
+        clock_gettime(CLOCK_MONOTONIC, &bt0);
+        for (int b = 0; b < bursts; ++b) {
+            size_t pw = phase_isr_ring_push_batch(&rq, tx, sizeof(tx));
+            size_t pr = phase_isr_ring_pop_batch(&rq, rx, sizeof(rx));
+            (void)pw; (void)pr;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &bt1);
+        double bns = ((double)(bt1.tv_sec - bt0.tv_sec) * 1e9 + (double)(bt1.tv_nsec - bt0.tv_nsec))
+                     / ((double)bursts * (double)sizeof(tx));
+        printf("[PASS] isr_ring_batch: 64B DMA burst=%.3f ns/byte (wrap=OK, drops=%llu)\n",
+               bns, (unsigned long long)atomic_load(&rq.drops));
+    }
     printf("ALL_EMBEDDED_RTOS_TESTS=PASS\n");
     return 0;
 }

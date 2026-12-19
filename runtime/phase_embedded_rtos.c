@@ -111,6 +111,49 @@ bool phase_isr_ring_pop(phase_isr_ring_t *q, uint8_t *out_byte) {
     return true;
 }
 
+
+size_t phase_isr_ring_push_batch(phase_isr_ring_t *q, const uint8_t *data, size_t len) {
+    if (q == NULL || q->buf == NULL || data == NULL || len == 0u) return 0u;
+    size_t head = atomic_load_explicit(&q->head, memory_order_relaxed);
+    size_t tail = atomic_load_explicit(&q->tail, memory_order_acquire);
+    size_t cap = q->mask + 1u;
+    size_t used = head - tail;
+    size_t free_space = (used >= cap) ? 0u : (cap - used);
+    size_t n = (len <= free_space) ? len : free_space;
+    if (n < len) {
+        atomic_fetch_add_explicit(&q->drops, (uint64_t)(len - n), memory_order_relaxed);
+    }
+    if (n == 0u) return 0u;
+    size_t idx = head & q->mask;
+    size_t first = cap - idx;
+    if (first > n) first = n;
+    memcpy(q->buf + idx, data, first);
+    if (n > first) {
+        memcpy(q->buf, data + first, n - first);
+    }
+    atomic_store_explicit(&q->head, head + n, memory_order_release);
+    return n;
+}
+
+size_t phase_isr_ring_pop_batch(phase_isr_ring_t *q, uint8_t *out, size_t max_len) {
+    if (q == NULL || q->buf == NULL || out == NULL || max_len == 0u) return 0u;
+    size_t tail = atomic_load_explicit(&q->tail, memory_order_relaxed);
+    size_t head = atomic_load_explicit(&q->head, memory_order_acquire);
+    size_t avail = head - tail;
+    size_t n = (max_len <= avail) ? max_len : avail;
+    if (n == 0u) return 0u;
+    size_t cap = q->mask + 1u;
+    size_t idx = tail & q->mask;
+    size_t first = cap - idx;
+    if (first > n) first = n;
+    memcpy(out, q->buf + idx, first);
+    if (n > first) {
+        memcpy(out + first, q->buf, n - first);
+    }
+    atomic_store_explicit(&q->tail, tail + n, memory_order_release);
+    return n;
+}
+
 size_t phase_isr_ring_len(const phase_isr_ring_t *q) {
     if (q == NULL) return 0u;
     size_t head = atomic_load_explicit(&q->head, memory_order_acquire);
