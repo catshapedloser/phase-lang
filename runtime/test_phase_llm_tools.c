@@ -109,5 +109,19 @@ int main(void) {
         assert(phase_tool_args_safe("examples/hello.ph --format json"));
         printf("[PASS] tool_sandbox_ext: 7/7 escapes BLOCKED (redirect/URL-enc/ctrl/ZWSP/TAG), 1/1 clean ALLOWED\n");
     }
+    {
+        /* Extended invisible spoofing probes: U+00AD (SHY), U+034F (CGJ), U+2060 (WJ) */
+        const char *ext[3] = {
+            "main\xC2\xAD.ph",
+            "src\xCD\x8F/a.ph",
+            "pkg\xE2\x81\xA0/b.ph"
+        };
+        int blocked = 0;
+        for (int i = 0; i < 3; ++i) {
+            if (!phase_tool_args_safe(ext[i])) blocked++;
+        }
+        assert(blocked == 3);
+        printf("[PASS] tool_sandbox_shy_cgj_wj: %d/3 invisible probes BLOCKED (SHY/CGJ/WJ)\n", blocked);
+    }
     return 0;
 }
