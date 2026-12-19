@@ -845,3 +845,47 @@ PhaseNetStatus phase_h2_parse_headers_payload(
     out_view->header_block_len = payload_len - off - pad_len;
     return PHASE_NET_OK;
 }
+
+PhaseNetStatus phase_h2_parse_data_payload(
+    uint32_t stream_id,
+    uint8_t flags,
+    const uint8_t *payload,
+    size_t payload_len,
+    PhaseH2DataView *out_view
+) {
+    if (!out_view || (!payload && payload_len > 0u)) return PHASE_NET_ERR_ARGS;
+    if (stream_id == 0u) return PHASE_NET_ERR_PROTO;
+    uint8_t pad_len = 0u;
+    size_t offset = 0u;
+    if (flags & PHASE_H2_FLAG_PADDED) {
+        if (payload_len < 1u) return PHASE_NET_ERR_PROTO;
+        pad_len = payload[0];
+        offset = 1u;
+        if ((size_t)pad_len >= payload_len) return PHASE_NET_ERR_PROTO;
+    }
+    out_view->stream_id = stream_id;
+    out_view->end_stream = (flags & PHASE_H2_FLAG_END_STREAM) ? 1 : 0;
+    out_view->pad_len = pad_len;
+    out_view->data = (payload && payload_len > offset + (size_t)pad_len) ? (payload + offset) : payload;
+    out_view->data_len = payload_len - offset - (size_t)pad_len;
+    return PHASE_NET_OK;
+}
+
+PhaseNetStatus phase_h2_parse_priority_payload(
+    uint32_t stream_id,
+    const uint8_t *payload,
+    size_t payload_len,
+    PhaseH2PriorityView *out_view
+) {
+    if (!out_view || !payload) return PHASE_NET_ERR_ARGS;
+    if (stream_id == 0u || payload_len != 5u) return PHASE_NET_ERR_PROTO;
+    uint32_t raw_dep = ((uint32_t)payload[0] << 24) |
+                       ((uint32_t)payload[1] << 16) |
+                       ((uint32_t)payload[2] << 8)  |
+                       ((uint32_t)payload[3]);
+    out_view->stream_id = stream_id;
+    out_view->exclusive = (raw_dep & 0x80000000u) ? 1 : 0;
+    out_view->stream_dep = raw_dep & 0x7FFFFFFFu;
+    out_view->weight = payload[4];
+    return PHASE_NET_OK;
+}

@@ -280,6 +280,39 @@ PhaseNetStatus phase_h2_parse_headers_payload(
     PhaseH2HeadersView *out_view
 );
 
+
+/* RFC 9113 s6.1 zero-copy DATA frame payload parser (supports PADDED flag). */
+typedef struct {
+    uint32_t       stream_id;
+    int            end_stream;
+    uint8_t        pad_len;
+    const uint8_t *data;
+    size_t         data_len;
+} PhaseH2DataView;
+
+PhaseNetStatus phase_h2_parse_data_payload(
+    uint32_t stream_id,
+    uint8_t flags,
+    const uint8_t *payload,
+    size_t payload_len,
+    PhaseH2DataView *out_view
+);
+
+/* RFC 9113 s6.3 PRIORITY frame payload parser (exact 5-byte payload, stream_id != 0). */
+typedef struct {
+    uint32_t stream_id;
+    int      exclusive;
+    uint32_t stream_dep;
+    uint8_t  weight; /* Raw wire byte; RFC weight is weight + 1 (1..256). */
+} PhaseH2PriorityView;
+
+PhaseNetStatus phase_h2_parse_priority_payload(
+    uint32_t stream_id,
+    const uint8_t *payload,
+    size_t payload_len,
+    PhaseH2PriorityView *out_view
+);
+
 #ifdef __cplusplus
 }
 #endif

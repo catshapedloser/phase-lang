@@ -438,6 +438,28 @@ int main(void) {
         assert(phase_h2_parse_headers_payload(7u, PHASE_H2_FLAG_PRIORITY, short_prio, sizeof(short_prio), &hv) == PHASE_NET_ERR_PROTO);
         printf("TEST h2_headers_frame: PASS (RFC 9113 s6.2 zero-copy PADDED+PRIORITY + guards)\n");
     }
+    {
+        /* RFC 9113 s6.1 DATA (PADDED + guards) & s6.3 PRIORITY (exact 5B + guards) */
+        const uint8_t data_padded[] = { 3u, 'h', 'i', '!', 0u, 0u, 0u };
+        PhaseH2DataView dv;
+        assert(phase_h2_parse_data_payload(1u, PHASE_H2_FLAG_PADDED | PHASE_H2_FLAG_END_STREAM,
+                                           data_padded, sizeof(data_padded), &dv) == PHASE_NET_OK);
+        assert(dv.stream_id == 1u && dv.end_stream == 1 && dv.pad_len == 3u && dv.data_len == 3u);
+        assert(memcmp(dv.data, "hi!", 3u) == 0);
+        /* stream_id=0 and pad_len>=payload_len must fail PROTO */
+        assert(phase_h2_parse_data_payload(0u, 0u, data_padded, sizeof(data_padded), &dv) == PHASE_NET_ERR_PROTO);
+        const uint8_t bad_pad[] = { 5u, 0u, 0u };
+        assert(phase_h2_parse_data_payload(1u, PHASE_H2_FLAG_PADDED, bad_pad, sizeof(bad_pad), &dv) == PHASE_NET_ERR_PROTO);
+        assert(phase_h2_parse_data_payload(1u, PHASE_H2_FLAG_PADDED, bad_pad, 0u, &dv) == PHASE_NET_ERR_PROTO);
+
+        const uint8_t prio_wire[5] = { 0x80u, 0x00u, 0x00u, 0x05u, 15u };
+        PhaseH2PriorityView pv;
+        assert(phase_h2_parse_priority_payload(3u, prio_wire, sizeof(prio_wire), &pv) == PHASE_NET_OK);
+        assert(pv.stream_id == 3u && pv.exclusive == 1 && pv.stream_dep == 5u && pv.weight == 15u);
+        assert(phase_h2_parse_priority_payload(0u, prio_wire, 5u, &pv) == PHASE_NET_ERR_PROTO);
+        assert(phase_h2_parse_priority_payload(3u, prio_wire, 4u, &pv) == PHASE_NET_ERR_PROTO);
+        printf("TEST h2_data_and_priority: PASS (RFC 9113 s6.1/s6.3 zero-copy PADDED + guards)\n");
+    }
     printf("ALL phase_net_io TESTS PASSED\n");
     return 0;
 }
