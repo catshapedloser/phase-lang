@@ -96,6 +96,18 @@ def main():
             "fn is_pos(x: i64) -> bool {\n  return x > 0\n}\n",
             "fn is_pos(x: i64) -> bool {\n  return x\n}\n",
         ),
+        (
+            "08_undef_ident_return",
+            "Write a double_val function returning 2 * x in Phase.",
+            "fn double_val(x: i64) -> i64 {\n  return x + x\n}\n",
+            "fn double_val(x: i64) -> i64 {\n  return x + y\n}\n",
+        ),
+        (
+            "09_call_arity_match",
+            "Write an add2 helper and call it cleanly from main in Phase.",
+            "fn add2(a: i64, b: i64) -> i64 {\n  return a + b\n}\npub fn main() -> i64 {\n  return add2(3, 4)\n}\n",
+            "fn add2(a: i64, b: i64) -> i64 {\n  return a + b\n}\npub fn main() -> i64 {\n  return add2(3)\n}\n",
+        ),
     ]
     with tempfile.TemporaryDirectory() as td:
         for slug, prompt, chosen_src, rejected_src in INLINE_SPECS:
