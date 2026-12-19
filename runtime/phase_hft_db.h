@@ -99,6 +99,16 @@ bool phase_lob_vwap_depth(
     double *out_vwap
 );
 
+
+/* Zero-alloc O(1) top-of-book mid-price, integer tick spread, and relative spread in bps.
+ * Returns false on NULL, empty bid/ask side, or crossed/locked book (ask <= bid). */
+bool phase_lob_mid_spread_bps(
+    const phase_lob_t *lob,
+    double *out_mid,
+    int32_t *out_spread_ticks,
+    double *out_spread_bps
+);
+
 #ifdef __cplusplus
 }
 #endif

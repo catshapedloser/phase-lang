@@ -266,5 +266,32 @@ int main(void) {
         printf("[PASS] lob_vwap_depth (1M sweeps): %.2f ms (%.2f ns/op, %.1f M/s, guards=OK)\n",
                ms, (ms * 1e6) / (double)iters, (double)iters / (ms * 1e3));
     }
+    {
+        /* O(1) mid-price, tick spread, and relative spread in bps + guards */
+        phase_lob_t mb;
+        phase_lob_init(&mb);
+        double mid = 0.0, bps = 0.0;
+        int32_t sp = 0;
+        assert(!phase_lob_mid_spread_bps(NULL, &mid, &sp, &bps));
+        assert(!phase_lob_mid_spread_bps(&mb, &mid, &sp, &bps));
+        phase_lob_add(&mb, true, 99u, 100u);
+        assert(!phase_lob_mid_spread_bps(&mb, &mid, &sp, &bps)); /* missing ask */
+        phase_lob_add(&mb, false, 99u, 50u);
+        assert(!phase_lob_mid_spread_bps(&mb, &mid, &sp, &bps)); /* locked book */
+        phase_lob_cancel(&mb, false, 99u, 50u);
+        phase_lob_add(&mb, false, 101u, 100u);
+        assert(phase_lob_mid_spread_bps(&mb, &mid, &sp, &bps));
+        assert(sp == 2 && mid == 100.0 && bps > 199.9 && bps < 200.1);
+        double acc = 0.0;
+        uint64_t t0 = now_ns();
+        for (int i = 0; i < 1000000; ++i) {
+            (void)phase_lob_mid_spread_bps(&mb, &mid, &sp, &bps);
+            acc += bps;
+        }
+        double dt = (double)(now_ns() - t0) / 1e6;
+        assert(acc > 0.0);
+        printf("[PASS] lob_mid_spread_bps (1M ops): %.2f ms (%.2f ns/op, mid=%.1f sp=%d bps=%.1f, guards=OK)\n",
+               dt, dt * 1000.0 / 1000000.0, mid, sp, bps);
+    }
     return 0;
 }

@@ -387,3 +387,21 @@ bool phase_lob_vwap_depth(
     if (out_vwap) *out_vwap = (double)notional / (double)filled;
     return true;
 }
+
+bool phase_lob_mid_spread_bps(
+    const phase_lob_t *lob,
+    double *out_mid,
+    int32_t *out_spread_ticks,
+    double *out_spread_bps
+) {
+    if (!lob || !out_mid || !out_spread_ticks || !out_spread_bps) return false;
+    if (lob->best_bid < 0 || lob->best_ask < 0) return false;
+    if (lob->best_ask <= lob->best_bid) return false;
+    int32_t sp = lob->best_ask - lob->best_bid;
+    double mid = 0.5 * ((double)lob->best_bid + (double)lob->best_ask);
+    if (mid <= 0.0) return false;
+    *out_mid = mid;
+    *out_spread_ticks = sp;
+    *out_spread_bps = 10000.0 * ((double)sp / mid);
+    return true;
+}
