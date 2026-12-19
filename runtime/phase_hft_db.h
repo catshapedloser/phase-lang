@@ -1,0 +1,59 @@
+#ifndef PHASE_HFT_DB_H
+#define PHASE_HFT_DB_H
+
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * Phase Language - Finance, HFT, and Columnar DB Runtime
+ *
+ * Pure C11, zero GC, zero heap allocation in hot paths.
+ *   1. O(1) Bitmap-Indexed L2 Limit Order Book (best bid/ask via clz/ctz)
+ *   2. Cache-Line-Padded Lock-Free SPSC Event Queue
+ *   3. Branchless ARM64-NEON Columnar Query (SUM(price*qty) WHERE price > thresh)
+ */
+
+#define PHASE_LOB_TICKS   4096u
+#define PHASE_LOB_WORDS   (PHASE_LOB_TICKS / 64u)
+
+typedef struct phase_lob {
+    uint64_t bid_qty[PHASE_LOB_TICKS];
+    uint64_t ask_qty[PHASE_LOB_TICKS];
+    uint64_t bid_map[PHASE_LOB_WORDS];
+    uint64_t ask_map[PHASE_LOB_WORDS];
+    int32_t  best_bid; /* -1 if empty */
+    int32_t  best_ask; /* -1 if empty */
+} phase_lob_t;
+
+void    phase_lob_init(phase_lob_t *lob);
+bool    phase_lob_add(phase_lob_t *lob, bool is_bid, uint32_t tick, uint64_t qty);
+bool    phase_lob_cancel(phase_lob_t *lob, bool is_bid, uint32_t tick, uint64_t qty);
+int32_t phase_lob_spread(const phase_lob_t *lob);
+
+/* Cache-line padded SPSC ring buffer for fixed-size 64-bit order messages */
+typedef struct phase_hft_spsc {
+    _Alignas(64) _Atomic size_t head;
+    _Alignas(64) _Atomic size_t tail;
+    _Alignas(64) uint64_t *buf;
+    size_t mask;
+} phase_hft_spsc_t;
+
+bool phase_hft_spsc_init(phase_hft_spsc_t *q, uint64_t *backing, size_t cap_pow2);
+bool phase_hft_spsc_push(phase_hft_spsc_t *q, uint64_t val);
+bool phase_hft_spsc_pop(phase_hft_spsc_t *q, uint64_t *out);
+
+/* Branchless columnar filter-multiply-accumulate: SUM(price*qty) WHERE price > thresh */
+double phase_col_filter_sum_scalar(const float *price, const float *qty, size_t n, float thresh);
+double phase_col_filter_sum_simd(const float *price, const float *qty, size_t n, float thresh);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PHASE_HFT_DB_H */
