@@ -263,6 +263,20 @@ int phase_lsp_format_document_symbol_frame(
     size_t out_cap
 );
 
+
+/* Formats a zero-alloc LSP 3.18 textDocument/completion JSON-RPC frame
+ * containing one completion item (e.g., kind=3 Function, 22 Struct).
+ * Escapes label and detail for valid JSON output.
+ * Returns total bytes written (excluding NUL), or -1 on invalid args / truncation. */
+int phase_lsp_format_completion_item_frame(
+    uint32_t req_id,
+    const char *label,
+    uint32_t lsp_kind,
+    const char *detail,
+    char *out_buf,
+    size_t out_cap
+);
+
 #ifdef __cplusplus
 }
 #endif

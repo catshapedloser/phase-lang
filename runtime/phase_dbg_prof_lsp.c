@@ -681,3 +681,36 @@ int phase_lsp_format_document_symbol_frame(
     if (total < 0 || (size_t)total >= out_cap) return -1;
     return total;
 }
+
+int phase_lsp_format_completion_item_frame(
+    uint32_t req_id,
+    const char *label,
+    uint32_t lsp_kind,
+    const char *detail,
+    char *out_buf,
+    size_t out_cap
+) {
+    if (!label || !detail || !out_buf || out_cap == 0u) {
+        return -1;
+    }
+    char esc_label[256];
+    char esc_detail[512];
+    if (lsp_json_escape_str(label, esc_label, sizeof(esc_label)) < 0 ||
+        lsp_json_escape_str(detail, esc_detail, sizeof(esc_detail)) < 0) {
+        return -1;
+    }
+    char body[1024];
+    int body_len = snprintf(
+        body, sizeof(body),
+        "{\"jsonrpc\":\"2.0\",\"id\":%u,\"result\":{\"isIncomplete\":false,\"items\":[{\"label\":\"%s\",\"kind\":%u,\"detail\":\"%s\"}]}}",
+        req_id, esc_label, lsp_kind, esc_detail
+    );
+    if (body_len < 0 || (size_t)body_len >= sizeof(body)) {
+        return -1;
+    }
+    int total = snprintf(out_buf, out_cap, "Content-Length: %d\r\n\r\n%s", body_len, body);
+    if (total < 0 || (size_t)total >= out_cap) {
+        return -1;
+    }
+    return total;
+}

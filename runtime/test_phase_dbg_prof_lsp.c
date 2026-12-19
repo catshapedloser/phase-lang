@@ -358,5 +358,22 @@ int main(void) {
         assert(phase_lsp_format_document_symbol_frame(11u, long_name, 12u, s0, s1, frame, sizeof(frame)) == -1);
         printf("[PASS] lsp_document_symbol: frame=%d B (body=%d B, round_trip=OK, guards=4/4)\n", n, declared);
     }
+    {
+        char cbuf[1280];
+        int clen = phase_lsp_format_completion_item_frame(
+            91u, "safe_mul_div", 3u, "fn(a: \"i64\", b: i64, d: i64) -> i64", cbuf, sizeof(cbuf)
+        );
+        assert(clen > 0);
+        assert(strstr(cbuf, "Content-Length: ") == cbuf);
+        assert(strstr(cbuf, "\"id\":91") != NULL);
+        assert(strstr(cbuf, "\"label\":\"safe_mul_div\"") != NULL);
+        assert(strstr(cbuf, "\"kind\":3") != NULL);
+        assert(strstr(cbuf, "\\\"i64\\\"") != NULL);
+        assert(phase_lsp_format_completion_item_frame(91u, NULL, 3u, "ok", cbuf, sizeof(cbuf)) == -1);
+        assert(phase_lsp_format_completion_item_frame(91u, "x", 3u, NULL, cbuf, sizeof(cbuf)) == -1);
+        assert(phase_lsp_format_completion_item_frame(91u, "x", 3u, "ok", NULL, sizeof(cbuf)) == -1);
+        assert(phase_lsp_format_completion_item_frame(91u, "x", 3u, "ok", cbuf, 12u) == -1);
+        printf("[PASS] lsp_completion_item_frame: bytes=%d escape=OK guards=4/4\n", clen);
+    }
     return 0;
 }
