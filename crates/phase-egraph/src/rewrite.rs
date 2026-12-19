@@ -55,6 +55,7 @@ pub fn default_sound_rewrites() -> Vec<Box<dyn RewriteRule>> {
         Box::new(IntSubNegRight),
         Box::new(IntAddNegLeft),
         Box::new(IntAddNegRight),
+        Box::new(IntNegNegCancel),
     ]
 }
 
@@ -3417,6 +3418,68 @@ impl RewriteRule for IntAddNegRight {
         for (cid, folded, hir_node, detail) in to_add {
             let fid = eg.add(folded);
             let (merged, did) = eg.union_sound(cid, fid);
+            if did {
+                records.push(RewriteRecord {
+                    rule_name: self.name().into(),
+                    target_class: merged,
+                    hir_node,
+                    detail,
+                });
+            }
+        }
+        records
+    }
+}
+
+/// Pure 2s-complement double-negation involution: `-(-a) -> a`.
+/// Sound for every signed/unsigned integer bit pattern (including `MIN`, since
+/// `wrapping_neg(wrapping_neg(x)) == x`). Skips barrier/trapping nodes and
+/// non-reorderable inner classes to preserve effect ordering.
+pub struct IntNegNegCancel;
+
+impl RewriteRule for IntNegNegCancel {
+    fn name(&self) -> &'static str {
+        "int-neg-neg-cancel"
+    }
+
+    fn apply(&self, eg: &mut EGraph) -> Vec<RewriteRecord> {
+        let mut to_union = Vec::new();
+        for (cid, cls) in eg.canonical_classes_iter() {
+            for node in &cls.nodes {
+                if node.op != PhaseOp::Neg || node.children.len() != 1 {
+                    continue;
+                }
+                if !matches!(node.ty, ValueType::Int { .. }) {
+                    continue;
+                }
+                if node.effect_mask.is_barrier() || node.effect_mask.may_trap() {
+                    continue;
+                }
+                let inner_id = node.children[0];
+                if !class_is_reorderable_pure(eg, inner_id) {
+                    continue;
+                }
+                let Some(inner_cls) = eg.class(inner_id) else { continue; };
+                for inner in &inner_cls.nodes {
+                    if inner.op != PhaseOp::Neg || inner.children.len() != 1 {
+                        continue;
+                    }
+                    if inner.effect_mask.is_barrier() || inner.effect_mask.may_trap() {
+                        continue;
+                    }
+                    let a = inner.children[0];
+                    to_union.push((
+                        cid,
+                        a,
+                        node.hir_node.or(inner.hir_node),
+                        "-(-a) -> a (2s-complement double-negation cancel)".to_string(),
+                    ));
+                }
+            }
+        }
+        let mut records = Vec::new();
+        for (cid, a, hir_node, detail) in to_union {
+            let (merged, did) = eg.union_sound(cid, a);
             if did {
                 records.push(RewriteRecord {
                     rule_name: self.name().into(),

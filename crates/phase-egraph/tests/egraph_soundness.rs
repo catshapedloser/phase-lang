@@ -1354,3 +1354,26 @@ fn int_sub_neg_right_sound_and_eliminates_neg() {
         }
     }
 }
+
+#[test]
+fn int_neg_neg_cancel_soundness() {
+    let i64_ty = ValueType::Int { bits: 64, signed: true };
+    let mut eg = EGraph::new();
+    let a = eg.add(ENode::new(PhaseOp::Var("a".into()), vec![], i64_ty));
+    let neg_a = eg.add(ENode::new(PhaseOp::Neg, vec![a], i64_ty));
+    let root = eg.add(ENode::new(PhaseOp::Neg, vec![neg_a], i64_ty));
+    let stats = saturate(
+        &mut eg,
+        &[Box::new(phase_egraph::rewrite::IntNegNegCancel)],
+        SaturationConfig::default(),
+    );
+    assert!(
+        stats.records.iter().any(|r| r.rule_name == "int-neg-neg-cancel"),
+        "expected int-neg-neg-cancel to fire"
+    );
+    assert_eq!(eg.find(root), eg.find(a), "-(-a) must unify with a");
+    // Bit-exact verification across extremes including i64::MIN.
+    for x in [i64::MIN, i64::MIN + 1, -1, 0, 1, 42, i64::MAX] {
+        assert_eq!(x.wrapping_neg().wrapping_neg(), x);
+    }
+}
