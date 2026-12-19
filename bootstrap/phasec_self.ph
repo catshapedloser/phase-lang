@@ -1201,6 +1201,10 @@ pub fn main() {
     total += 1
     passed += run_test_file("t17_count_primes", "bootstrap/tests/t17_count_primes.ph", 0, 15)
 
+    // Test 18: Iterative base-10 digit sum (digit_sum(987654) = 39)
+    total += 1
+    passed += run_test_file("t18_digit_sum", "bootstrap/tests/t18_digit_sum.ph", 0, 39)
+
     // Test 7: Self-lex our own compiler source file if passed via CLI arg (stage1 self-lex proof)
     let argc = cli_arg_count()
     if argc >= 2 {

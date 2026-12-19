@@ -1,0 +1,1 @@
+fn digit_sum(n0: i64) -> i64 { let mut n: i64 = n0; let mut s: i64 = 0; while n > 0 { let q: i64 = n / 10; let d: i64 = n - q * 10; s = s + d; n = q; } return s; } pub fn main() -> i64 { return digit_sum(987654); }
