@@ -131,6 +131,18 @@ double phase_moe_cosine_distill(
     float *out_grad_student
 );
 
+
+/* Outlier-robust Huber (Smooth-L1) hidden-state / logit distillation loss:
+ *   per-element: 0.5*d^2 if |d|<=delta else delta*(|d| - 0.5*delta), d = s - t
+ *   averaged over n elements; optionally writes exact analytic gradient wrt student. */
+double phase_moe_huber_distill(
+    const float *teacher,
+    const float *student,
+    size_t n,
+    float delta,
+    float *out_grad_student
+);
+
 #ifdef __cplusplus
 }
 #endif

@@ -430,3 +430,34 @@ double phase_moe_cosine_distill(
     }
     return 1.0 - cos_sim;
 }
+
+double phase_moe_huber_distill(
+    const float *teacher,
+    const float *student,
+    size_t n,
+    float delta,
+    float *out_grad_student
+) {
+    if (!teacher || !student || n == 0u || !(delta > 0.0f)) {
+        if (out_grad_student && n > 0u) {
+            for (size_t i = 0u; i < n; ++i) out_grad_student[i] = 0.0f;
+        }
+        return 0.0;
+    }
+    const double d_lim = (double)delta;
+    const double inv_n = 1.0 / (double)n;
+    double sum = 0.0;
+    for (size_t i = 0u; i < n; ++i) {
+        double diff = (double)student[i] - (double)teacher[i];
+        double ad = fabs(diff);
+        if (ad <= d_lim) {
+            sum += 0.5 * diff * diff;
+            if (out_grad_student) out_grad_student[i] = (float)(diff * inv_n);
+        } else {
+            sum += d_lim * (ad - 0.5 * d_lim);
+            double sgn = (diff >= 0.0) ? 1.0 : -1.0;
+            if (out_grad_student) out_grad_student[i] = (float)(d_lim * sgn * inv_n);
+        }
+    }
+    return sum * inv_n;
+}

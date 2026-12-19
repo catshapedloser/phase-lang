@@ -230,5 +230,38 @@ int main(void) {
         assert(max_err < 5e-4);
         printf("[PASS] cosine_distill: loss=%.6f scale_inv=OK zero_safe=OK max|a-fd|=%.2e\n", loss, max_err);
     }
+    {
+        /* Huber (Smooth-L1) distillation: quadratic + linear outlier clamp + FD grad check */
+        const size_t hn = 6u;
+        const float t_vec[6] = {0.1f, -0.5f, 2.0f, 0.0f, -3.5f, 1.2f};
+        float s_vec[6]       = {0.3f, -0.2f, 5.5f, -4.0f, -3.1f, 1.2f};
+        float g_vec[6]       = {0};
+        const float delta = 1.0f;
+        double hloss = phase_moe_huber_distill(t_vec, s_vec, hn, delta, g_vec);
+        assert(hloss > 0.0);
+        assert(phase_moe_huber_distill(t_vec, t_vec, hn, delta, NULL) == 0.0);
+        assert(phase_moe_huber_distill(t_vec, s_vec, hn, 0.0f, g_vec) == 0.0);
+        /* Reload student after zero-delta test and verify finite-difference gradient */
+        float g_check[6] = {0};
+        (void)phase_moe_huber_distill(t_vec, s_vec, hn, delta, g_check);
+        double max_err = 0.0;
+        const float eps = 1e-3f;
+        for (size_t i = 0u; i < hn; ++i) {
+            float orig = s_vec[i];
+            s_vec[i] = orig + eps;
+            double lp = phase_moe_huber_distill(t_vec, s_vec, hn, delta, NULL);
+            s_vec[i] = orig - eps;
+            double lm = phase_moe_huber_distill(t_vec, s_vec, hn, delta, NULL);
+            s_vec[i] = orig;
+            double fd = (lp - lm) / (2.0 * (double)eps);
+            double err = fabs((double)g_check[i] - fd);
+            if (err > max_err) max_err = err;
+        }
+        assert(max_err < 1e-4);
+        /* Outlier grad must be clamped to +-delta/n */
+        assert(fabs((double)g_check[2] - (double)(delta / (float)hn)) < 1e-6);
+        assert(fabs((double)g_check[3] + (double)(delta / (float)hn)) < 1e-6);
+        printf("[PASS] huber_distill (d=1.0): loss=%.6f clamp=OK max|a-fd|=%.2e\n", hloss, max_err);
+    }
     return 0;
 }
