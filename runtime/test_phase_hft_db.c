@@ -293,5 +293,35 @@ int main(void) {
         printf("[PASS] lob_mid_spread_bps (1M ops): %.2f ms (%.2f ns/op, mid=%.1f sp=%d bps=%.1f, guards=OK)\n",
                dt, dt * 1000000.0 / 1000000.0, mid, sp, bps);
     }
+    {
+        /* O(1) Stoikov microprice, imbalance & skew benchmark + guards */
+        phase_lob_t book;
+        phase_lob_init(&book);
+        double mp = 0.0, imb = 0.0, skew = 0.0;
+        assert(!phase_lob_microprice_skew(NULL, &mp, &imb, &skew));
+        assert(!phase_lob_microprice_skew(&book, &mp, &imb, &skew));
+        phase_lob_add(&book, true, 99u, 300u);
+        phase_lob_add(&book, false, 101u, 100u);
+        /* mp = (101*300 + 99*100)/400 = 40200/400 = 100.5, imb = +0.5, skew = +0.5 */
+        assert(phase_lob_microprice_skew(&book, &mp, &imb, &skew));
+        assert(fabs(mp - 100.5) < 1e-12);
+        assert(fabs(imb - 0.5) < 1e-12);
+        assert(fabs(skew - 0.5) < 1e-12);
+        /* locked book must fail */
+        phase_lob_add(&book, true, 101u, 50u);
+        assert(!phase_lob_microprice_skew(&book, &mp, &imb, &skew));
+        phase_lob_cancel(&book, true, 101u, 50u);
+        /* 1M-op latency bench */
+        double acc = 0.0;
+        uint64_t t0 = now_ns();
+        for (int i = 0; i < 1000000; ++i) {
+            (void)phase_lob_microprice_skew(&book, &mp, &imb, &skew);
+            acc += mp;
+        }
+        double dt = (double)(now_ns() - t0) / 1e6;
+        assert(acc > 0.0);
+        printf("[PASS] lob_microprice_skew (1M ops): %.2f ms (%.2f ns/op, mp=%.1f imb=%+.1f skew=%+.1f, guards=OK)\n",
+               dt, dt * 1000000.0 / 1000000.0, mp, imb, skew);
+    }
     return 0;
 }

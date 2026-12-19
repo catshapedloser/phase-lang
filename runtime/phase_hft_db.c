@@ -405,3 +405,31 @@ bool phase_lob_mid_spread_bps(
     *out_spread_bps = 10000.0 * ((double)sp / mid);
     return true;
 }
+
+bool phase_lob_microprice_skew(
+    const phase_lob_t *lob,
+    double *out_microprice,
+    double *out_imbalance,
+    double *out_skew_ticks
+) {
+    if (!lob) return false;
+    int32_t bid = lob->best_bid;
+    int32_t ask = lob->best_ask;
+    if (bid < 0 || ask < 0 || ask <= bid) return false;
+    uint64_t qb = lob->bid_qty[bid];
+    uint64_t qa = lob->ask_qty[ask];
+    uint64_t qsum = qb + qa;
+    if (qsum == 0u) return false;
+    double dsum = (double)qsum;
+    double dqb = (double)qb;
+    double dqa = (double)qa;
+    double db = (double)bid;
+    double da = (double)ask;
+    double mp = (da * dqb + db * dqa) / dsum;
+    double imb = (dqb - dqa) / dsum;
+    double mid = 0.5 * (db + da);
+    if (out_microprice) *out_microprice = mp;
+    if (out_imbalance)  *out_imbalance = imb;
+    if (out_skew_ticks) *out_skew_ticks = mp - mid;
+    return true;
+}

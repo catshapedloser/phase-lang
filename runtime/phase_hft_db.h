@@ -109,6 +109,19 @@ bool phase_lob_mid_spread_bps(
     double *out_spread_bps
 );
 
+
+/* Zero-alloc O(1) top-of-book Stoikov microprice, imbalance [-1, +1], and skew vs mid (ticks).
+ * microprice = (ask * bid_qty + bid * ask_qty) / (bid_qty + ask_qty)
+ * imbalance  = (bid_qty - ask_qty) / (bid_qty + ask_qty)
+ * skew_ticks = microprice - 0.5 * (bid + ask)
+ * Returns false on NULL, empty bid/ask side, zero top volume, or crossed/locked book (ask <= bid). */
+bool phase_lob_microprice_skew(
+    const phase_lob_t *lob,
+    double *out_microprice,
+    double *out_imbalance,
+    double *out_skew_ticks
+);
+
 #ifdef __cplusplus
 }
 #endif
