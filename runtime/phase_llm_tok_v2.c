@@ -232,13 +232,20 @@ int phase_tok_v2_encode(
     size_t n = pretokenize_atomic(tok, input, input_len, out_ids, out_cap);
     if (n == (size_t)-1) return -1;
 
-    /* Exact active-token bitset filter: skips merges whose left or right token
-     * is absent from out_ids in O(1), preserving 100% bit-identical BPE output. */
+    /* Exact active-token + 2048-bit adjacent-pair Bloom filter (zero false negatives).
+     * Skips merges whose (left, right) adjacent pair cannot exist in out_ids in O(1),
+     * preserving 100% bit-identical BPE merge output. */
     uint64_t present[PHASE_TOK_V2_MAX_VOCAB / 64u];
+    uint64_t pair_bits[32]; /* 2048 bits on stack */
     memset(present, 0, sizeof(present));
+    memset(pair_bits, 0, sizeof(pair_bits));
     for (size_t i = 0u; i < n; i++) {
         uint16_t id = out_ids[i];
         present[id >> 6u] |= (1ULL << (id & 63u));
+        if (i + 1u < n) {
+            uint32_t ph = (((uint32_t)id * 2654435761u) ^ ((uint32_t)out_ids[i + 1u] * 2246822519u)) & 2047u;
+            pair_bits[ph >> 6u] |= (1ULL << (ph & 63u));
+        }
     }
 
     for (uint32_t m = 0u; m < tok->num_merges && n >= 2u; m++) {
@@ -248,6 +255,10 @@ int phase_tok_v2_encode(
             ((present[rb >> 6u] >> (rb & 63u)) & 1ULL) == 0ULL) {
             continue;
         }
+        uint32_t qh = (((uint32_t)la * 2654435761u) ^ ((uint32_t)rb * 2246822519u)) & 2047u;
+        if (((pair_bits[qh >> 6u] >> (qh & 63u)) & 1ULL) == 0ULL) {
+            continue;
+        }
         uint16_t mg = tok->merges[m].merged;
 
         size_t w = 0u;
@@ -255,7 +266,15 @@ int phase_tok_v2_encode(
         int merged_any = 0;
         while (r < n) {
             if (r + 1u < n && out_ids[r] == la && out_ids[r + 1u] == rb) {
+                if (w > 0u) {
+                    uint32_t p1 = (((uint32_t)out_ids[w - 1u] * 2654435761u) ^ ((uint32_t)mg * 2246822519u)) & 2047u;
+                    pair_bits[p1 >> 6u] |= (1ULL << (p1 & 63u));
+                }
                 out_ids[w++] = mg;
+                if (r + 2u < n) {
+                    uint32_t p2 = (((uint32_t)mg * 2654435761u) ^ ((uint32_t)out_ids[r + 2u] * 2246822519u)) & 2047u;
+                    pair_bits[p2 >> 6u] |= (1ULL << (p2 & 63u));
+                }
                 merged_any = 1;
                 r += 2u;
             } else {
