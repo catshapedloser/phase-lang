@@ -111,6 +111,26 @@ def main() -> int:
         ):
             patch_ok += 1
 
+    import tempfile
+    inline_cases = [
+        ("inline_immut_assign", "fn f() -> i64 {\n  let x: i64 = 1\n  x = 2\n  return x\n}\n", "E_IMMUT_ASSIGN"),
+        ("inline_bool_ret", "fn f(x: i64) -> bool {\n  return x\n}\n", "E_TYPE_MISMATCH"),
+    ]
+    inline_ok = 0
+    with tempfile.TemporaryDirectory() as td:
+        for name, src, expected_code in inline_cases:
+            fp = Path(td) / f"{name}.ph"
+            fp.write_text(src, encoding="utf-8")
+            proc = subprocess.run([str(PHASEC), "check", "--format", "json", str(fp)], capture_output=True, text=True, timeout=10)
+            try:
+                data = json.loads(proc.stdout)
+                diags = data.get("diagnostics", [])
+                ok = (proc.returncode != 0) and len(diags) >= 1 and data.get("schema_version") == 1 and any(d.get("code") == expected_code and isinstance(d.get("suggested_fix"), str) and len(d["suggested_fix"]) > 0 and isinstance(d.get("span"), dict) for d in diags)
+                if ok:
+                    inline_ok += 1
+            except Exception:
+                pass
+
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     report = {
         "scanned_crates": len(scanned_crates),
@@ -122,11 +142,12 @@ def main() -> int:
         "draft_json_schema_pass": f"{schema_ok}/{len(drafts)}",
         "clean_json_schema_pass": f"{clean_ok}/{len(clean_files)}",
         "patch_manifest_pass": f"{patch_ok}/{len(patch_files)}",
+        "inline_json_fixit_pass": f"{inline_ok}/{len(inline_cases)}",
         "elapsed_ms": round(elapsed_ms, 2),
         "drafts": draft_results,
     }
     print(json.dumps(report, indent=2))
-    return 0 if (len(missing) == 0 and len(dup_arms) == 0 and schema_ok == len(drafts) and clean_ok == len(clean_files) and patch_ok == len(patch_files)) else 1
+    return 0 if (len(missing) == 0 and len(dup_arms) == 0 and schema_ok == len(drafts) and clean_ok == len(clean_files) and patch_ok == len(patch_files) and inline_ok == len(inline_cases)) else 1
 
 if __name__ == "__main__":
     raise SystemExit(main())
