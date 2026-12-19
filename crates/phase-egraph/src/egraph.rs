@@ -358,7 +358,17 @@ impl EGraph {
         if ra == rb {
             return (ra, false);
         }
-        if self.class_effect_mask(ra).is_barrier() || self.class_effect_mask(rb).is_barrier() {
+        let ra_barrier = self
+            .classes
+            .get(ra.as_usize())
+            .and_then(|c| c.as_ref())
+            .is_some_and(|c| c.effect_mask.is_barrier());
+        let rb_barrier = self
+            .classes
+            .get(rb.as_usize())
+            .and_then(|c| c.as_ref())
+            .is_some_and(|c| c.effect_mask.is_barrier());
+        if ra_barrier || rb_barrier {
             return (ra, false);
         }
         let merged = self.union_raw(ra, rb);
@@ -376,8 +386,17 @@ impl EGraph {
     }
 
     fn union_raw(&mut self, ra: EClassId, rb: EClassId) -> EClassId {
-        let (keep, drop) = if self.class(ra).map_or(0, |c| c.nodes.len())
-            >= self.class(rb).map_or(0, |c| c.nodes.len())
+        let la = self
+            .classes
+            .get(ra.as_usize())
+            .and_then(|c| c.as_ref())
+            .map_or(0, |c| c.nodes.len());
+        let lb = self
+            .classes
+            .get(rb.as_usize())
+            .and_then(|c| c.as_ref())
+            .map_or(0, |c| c.nodes.len());
+        let (keep, drop) = if la >= lb
         {
             (ra, rb)
         } else {
@@ -410,55 +429,105 @@ impl EGraph {
         keep
     }
 
-    /// Restore congruence closure after unions.
+    /// Restore congruence closure after unions using reusable scratch buffers
+    /// and generation-stamped bit/epoch arrays (zero per-class heap allocations).
     pub fn rebuild(&mut self) {
         if self.pending.is_empty() {
             return;
         }
-        let mut todo: Vec<EClassId> = Vec::new();
-        let mut touched_parents: Vec<EClassId> = Vec::new();
-        let mut seen_classes: FxHashSet<EClassId> =
-            FxHashSet::with_capacity_and_hasher(self.pending.len() * 2, FxBuildHasher::default());
-        let mut seen_parents: FxHashSet<EClassId> =
-            FxHashSet::with_hasher(FxBuildHasher::default());
+        let mut todo: Vec<EClassId> = Vec::with_capacity(self.pending.len() * 2);
+        let mut touched_parents: Vec<EClassId> = Vec::with_capacity(self.pending.len() * 2);
+        let mut seen_stamp: Vec<u32> = vec![0u32; self.classes.len()];
+        let mut stamp: u32 = 1;
+
+        let mut to_union: Vec<EClassId> = Vec::new();
+        let mut seen_keys: FxHashSet<ENodeKey> = FxHashSet::with_hasher(FxBuildHasher::default());
+        let mut new_nodes: Vec<ENode> = Vec::new();
+        let mut barrier_nodes: Vec<ENode> = Vec::new();
 
         while !self.pending.is_empty() {
             todo.clear();
             todo.append(&mut self.pending);
             touched_parents.clear();
-            seen_classes.clear();
-            seen_parents.clear();
+
+            if seen_stamp.len() < self.classes.len() {
+                seen_stamp.resize(self.classes.len(), 0);
+            }
+            stamp = stamp.wrapping_add(1);
+            if stamp == 0 {
+                seen_stamp.fill(0);
+                stamp = 1;
+            }
+            let cls_stamp = stamp;
 
             for &c in &todo {
                 let rc = self.find_mut(c);
-                if !seen_classes.insert(rc) {
-                    continue;
+                let idx = rc.as_usize();
+                if idx < seen_stamp.len() {
+                    if seen_stamp[idx] == cls_stamp {
+                        continue;
+                    }
+                    seen_stamp[idx] = cls_stamp;
                 }
-                if let Some(cls) = self.classes.get(rc.as_usize()).and_then(|s| s.as_ref()) {
+                if let Some(cls) = self.classes.get(idx).and_then(|s| s.as_ref()) {
                     touched_parents.extend(cls.parents.iter().map(|&(p, _)| p));
                 }
-                self.canonicalize_class(rc);
+                self.canonicalize_class(
+                    rc,
+                    &mut to_union,
+                    &mut seen_keys,
+                    &mut new_nodes,
+                    &mut barrier_nodes,
+                );
             }
+
+            if seen_stamp.len() < self.classes.len() {
+                seen_stamp.resize(self.classes.len(), 0);
+            }
+            stamp = stamp.wrapping_add(1);
+            if stamp == 0 {
+                seen_stamp.fill(0);
+                stamp = 1;
+            }
+            let par_stamp = stamp;
 
             for &p in &touched_parents {
                 let rp = self.find_mut(p);
-                if seen_parents.insert(rp) {
-                    self.canonicalize_class(rp);
+                let idx = rp.as_usize();
+                if idx < seen_stamp.len() {
+                    if seen_stamp[idx] == par_stamp {
+                        continue;
+                    }
+                    seen_stamp[idx] = par_stamp;
                 }
+                self.canonicalize_class(
+                    rp,
+                    &mut to_union,
+                    &mut seen_keys,
+                    &mut new_nodes,
+                    &mut barrier_nodes,
+                );
             }
         }
     }
 
-    fn canonicalize_class(&mut self, cid: EClassId) {
+    fn canonicalize_class(
+        &mut self,
+        cid: EClassId,
+        to_union: &mut Vec<EClassId>,
+        seen_keys: &mut FxHashSet<ENodeKey>,
+        new_nodes: &mut Vec<ENode>,
+        barrier_nodes: &mut Vec<ENode>,
+    ) {
         let Some(mut cls) = self.classes[cid.as_usize()].take() else {
             return;
         };
 
         let old_len = cls.nodes.len();
-        let mut to_union: Vec<EClassId> = Vec::new();
+        to_union.clear();
 
         if old_len == 1 {
-            // Fast path: single-node e-class needs zero seen_keys HashSet allocation.
+            // Fast path: single-node e-class needs zero seen_keys hashing.
             let mut node = cls.nodes.pop().unwrap();
             for ch in &mut node.children {
                 *ch = self.find_mut(*ch);
@@ -478,10 +547,12 @@ impl EGraph {
             }
             cls.nodes.push(node);
         } else {
-            let mut seen_keys: FxHashSet<ENodeKey> =
-                FxHashSet::with_capacity_and_hasher(old_len, FxBuildHasher::default());
-            let mut new_nodes: Vec<ENode> = Vec::with_capacity(old_len);
-            let mut barrier_nodes: Vec<ENode> = Vec::new();
+            seen_keys.clear();
+            if seen_keys.capacity() < old_len {
+                seen_keys.reserve(old_len - seen_keys.capacity());
+            }
+            new_nodes.clear();
+            barrier_nodes.clear();
 
             for mut node in cls.nodes.drain(..) {
                 for ch in &mut node.children {
@@ -510,10 +581,10 @@ impl EGraph {
                 }
             }
 
-            new_nodes.extend(barrier_nodes);
+            new_nodes.append(barrier_nodes);
             let new_len = new_nodes.len();
             self.node_count = self.node_count + new_len - old_len;
-            cls.nodes = new_nodes;
+            cls.nodes.append(new_nodes);
         }
 
         // Canonicalize & deduplicate parent pointers without HashSet allocation.
@@ -528,14 +599,23 @@ impl EGraph {
         }
         self.classes[cid.as_usize()] = Some(cls);
 
-        for other in to_union {
+        for &other in to_union.iter() {
             let ro = self.find_mut(other);
             let rcid = self.find_mut(cid);
-            if ro != rcid
-                && !self.class_effect_mask(ro).is_barrier()
-                && !self.class_effect_mask(rcid).is_barrier()
-            {
-                self.union_raw(rcid, ro);
+            if ro != rcid {
+                let ro_barrier = self
+                    .classes
+                    .get(ro.as_usize())
+                    .and_then(|c| c.as_ref())
+                    .is_some_and(|c| c.effect_mask.is_barrier());
+                let rcid_barrier = self
+                    .classes
+                    .get(rcid.as_usize())
+                    .and_then(|c| c.as_ref())
+                    .is_some_and(|c| c.effect_mask.is_barrier());
+                if !ro_barrier && !rcid_barrier {
+                    self.union_raw(rcid, ro);
+                }
             }
         }
     }
