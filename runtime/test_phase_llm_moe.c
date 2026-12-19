@@ -1,0 +1,169 @@
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+#if !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "phase_llm_moe.h"
+
+#include <assert.h>
+#include <inttypes.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+static uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static uint64_t rng_state = 0x123456789ABCDEF0ULL;
+static float rand_f32(void) {
+    uint64_t x = rng_state;
+    x ^= x >> 12; x ^= x << 25; x ^= x >> 27;
+    rng_state = x;
+    return (float)((x * 2685821657736338717ULL) >> 40) / (float)(1u << 24) * 2.0f - 1.0f;
+}
+
+static void test_aux_loss_free_balance(void) {
+    enum { E = 8, K = 2, D = 64, STEPS = 40, BATCH = 128 };
+    float gate_w[E * D];
+    for (int i = 0; i < E * D; ++i) gate_w[i] = rand_f32() * 0.2f;
+    /* Intentionally skew expert 0 and 1 strongly to induce collapse without balancing */
+    for (int d = 0; d < D; ++d) {
+        gate_w[0 * D + d] += 0.6f;
+        gate_w[1 * D + d] += 0.5f;
+    }
+
+    phase_moe_router_t r_nobias, r_bal;
+    assert(phase_moe_router_init(&r_nobias, E, K, D, 0.0f, gate_w));
+    assert(phase_moe_router_init(&r_bal, E, K, D, 0.05f, gate_w));
+
+    float x[D];
+    phase_moe_route_t route;
+    for (int s = 0; s < STEPS; ++s) {
+        for (int b = 0; b < BATCH; ++b) {
+            for (int d = 0; d < D; ++d) x[d] = 0.35f + 0.5f * rand_f32();
+            phase_moe_router_route(&r_nobias, x, &route);
+            phase_moe_router_route(&r_bal, x, &route);
+        }
+        phase_moe_router_update_bias(&r_bal);
+    }
+
+    phase_moe_balance_stats_t sb = phase_moe_router_stats(&r_nobias);
+    phase_moe_balance_stats_t sa = phase_moe_router_stats(&r_bal);
+    assert(sa.dead_experts == 0u);
+    assert(sa.max_over_mean < sb.max_over_mean);
+    printf("[PASS] moe_balance (E=%d, top-%d): max/mean %.2fx (dead=%u) -> %.2fx (dead=%u)\n",
+           E, K, sb.max_over_mean, sb.dead_experts, sa.max_over_mean, sa.dead_experts);
+}
+
+static void test_kl_grad_fd(void) {
+    enum { V = 16 };
+    float t_logits[V], s_logits[V], grad[V];
+    for (int i = 0; i < V; ++i) {
+        t_logits[i] = rand_f32() * 2.0f;
+        s_logits[i] = rand_f32() * 2.0f;
+    }
+    float T = 2.0f;
+    double kl = phase_moe_kl_distill(t_logits, s_logits, V, T, grad);
+    assert(kl > 0.0);
+
+    float eps = 1e-3f;
+    double max_err = 0.0;
+    for (int i = 0; i < V; ++i) {
+        float orig = s_logits[i];
+        s_logits[i] = orig + eps;
+        double lp = phase_moe_kl_distill(t_logits, s_logits, V, T, NULL);
+        s_logits[i] = orig - eps;
+        double lm = phase_moe_kl_distill(t_logits, s_logits, V, T, NULL);
+        s_logits[i] = orig;
+        double fd = (lp - lm) / (2.0 * (double)eps);
+        double err = fabs((double)grad[i] - fd);
+        if (err > max_err) max_err = err;
+    }
+    assert(max_err < 1e-3);
+    printf("[PASS] kl_distill (T=%.1f): KL=%.6f, max |analytic - fd| = %.2e\n", T, kl, max_err);
+}
+
+static void test_early_exit(void) {
+    float easy[8] = { 6.0f, 0.2f, -0.5f, 0.1f, -0.2f, 0.0f, 0.3f, -0.1f };
+    float hard[8] = { 1.1f, 1.05f, 0.9f, 0.8f, 0.7f, 0.5f, 0.4f, 0.3f };
+    float p_easy = 0.0f, p_hard = 0.0f;
+    assert(phase_moe_early_exit_check(easy, 8u, 0.75f, &p_easy) == true);
+    assert(phase_moe_early_exit_check(hard, 8u, 0.75f, &p_hard) == false);
+    printf("[PASS] early_exit: easy p1=%.4f (EXIT), hard p1=%.4f (CONTINUE)\n", p_easy, p_hard);
+}
+
+static void bench_sparse_vs_dense(void) {
+    enum { E = 8, K = 2, D = 128, TOKENS = 20000 };
+    float gate_w[E * D];
+    for (int i = 0; i < E * D; ++i) gate_w[i] = rand_f32() * 0.25f;
+
+    int8_t *w_all = (int8_t *)malloc((size_t)(E + 1) * D * D);
+    assert(w_all != NULL);
+    for (size_t i = 0u; i < (size_t)(E + 1) * D * D; ++i) {
+        int r = (int)((rng_state = rng_state * 6364136223846793005ULL + 1ULL) >> 62);
+        w_all[i] = (int8_t)((r % 3) - 1);
+    }
+
+    phase_moe_ternary_expert_t shared = { D, D, 1.0f / (float)D, w_all };
+    phase_moe_ternary_expert_t experts[E];
+    for (int e = 0; e < E; ++e) {
+        experts[e].d_in = D;
+        experts[e].d_out = D;
+        experts[e].scale = 1.0f / (float)D;
+        experts[e].w = w_all + (size_t)(e + 1) * D * D;
+    }
+
+    phase_moe_router_t router;
+    assert(phase_moe_router_init(&router, E, K, D, 0.01f, gate_w));
+
+    float x[D], out[D], scratch[D];
+    for (int d = 0; d < D; ++d) x[d] = rand_f32();
+
+    /* Warmup */
+    for (int i = 0; i < 20; ++i) {
+        phase_moe_ffn_sparse(&router, &shared, experts, x, out, scratch);
+        phase_moe_ffn_dense(&shared, experts, E, x, out, scratch);
+    }
+
+    volatile float sink = 0.0f;
+    uint64_t t0 = now_ns();
+    for (int i = 0; i < TOKENS; ++i) {
+        phase_moe_ffn_dense(&shared, experts, E, x, out, scratch);
+        sink += out[i & (D - 1)];
+    }
+    uint64_t dt_dense = now_ns() - t0;
+
+    t0 = now_ns();
+    for (int i = 0; i < TOKENS; ++i) {
+        phase_moe_ffn_sparse(&router, &shared, experts, x, out, scratch);
+        sink += out[i & (D - 1)];
+    }
+    uint64_t dt_sparse = now_ns() - t0;
+
+    double dense_tps = (double)TOKENS / ((double)dt_dense / 1e9);
+    double sparse_tps = (double)TOKENS / ((double)dt_sparse / 1e9);
+    printf("BitNet MoE FFN (D=%d, 1 shared + %d/%d routed, %d tok, sink=%.3f):\n",
+           D, K, E, TOKENS, sink);
+    printf("  Dense  (9/9 active) : %.2f ms  (%.0f tok/s)\n", (double)dt_dense / 1e6, dense_tps);
+    printf("  Sparse (3/9 active) : %.2f ms  (%.0f tok/s) [%.2fx speedup]\n",
+           (double)dt_sparse / 1e6, sparse_tps, (double)dt_dense / (double)dt_sparse);
+
+    free(w_all);
+}
+
+int main(void) {
+    test_aux_loss_free_balance();
+    test_kl_grad_fd();
+    test_early_exit();
+    if (getenv("PHASE_SKIP_BENCH") == NULL) {
+        bench_sparse_vs_dense();
+    }
+    return 0;
+}

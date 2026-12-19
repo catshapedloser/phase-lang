@@ -1,0 +1,257 @@
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+#if !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "phase_llm_moe.h"
+
+#include <math.h>
+#include <string.h>
+
+static inline float sigmoid_f32(float x) {
+    if (x > 16.0f) return 1.0f;
+    if (x < -16.0f) return 0.0f;
+    return 1.0f / (1.0f + expf(-x));
+}
+
+bool phase_moe_router_init(
+    phase_moe_router_t *r,
+    uint32_t num_experts,
+    uint32_t top_k,
+    uint32_t d_model,
+    float gamma,
+    float *gate_w_backing
+) {
+    if (r == NULL || gate_w_backing == NULL || d_model == 0u) return false;
+    if (num_experts == 0u || num_experts > PHASE_MOE_MAX_EXPERTS) return false;
+    if (top_k == 0u || top_k > PHASE_MOE_MAX_TOPK || top_k > num_experts) return false;
+    memset(r, 0, sizeof(*r));
+    r->num_experts = num_experts;
+    r->top_k = top_k;
+    r->d_model = d_model;
+    r->gamma = gamma;
+    r->gate_w = gate_w_backing;
+    return true;
+}
+
+void phase_moe_router_route(
+    phase_moe_router_t *r,
+    const float *x,
+    phase_moe_route_t *out_route
+) {
+    float raw_aff[PHASE_MOE_MAX_EXPERTS];
+    float biased[PHASE_MOE_MAX_EXPERTS];
+    uint32_t ne = r->num_experts;
+    uint32_t dm = r->d_model;
+    uint32_t k = r->top_k;
+
+    for (uint32_t e = 0u; e < ne; ++e) {
+        const float *w = r->gate_w + (size_t)e * dm;
+        float dot = 0.0f;
+        for (uint32_t d = 0u; d < dm; ++d) {
+            dot += w[d] * x[d];
+        }
+        float aff = sigmoid_f32(dot);
+        raw_aff[e] = aff;
+        biased[e] = aff + r->bias[e];
+    }
+
+    bool used[PHASE_MOE_MAX_EXPERTS];
+    memset(used, 0, sizeof(used));
+    float wsum = 0.0f;
+    for (uint32_t slot = 0u; slot < k; ++slot) {
+        uint32_t best_e = 0u;
+        float best_s = -1e30f;
+        for (uint32_t e = 0u; e < ne; ++e) {
+            if (used[e]) continue;
+            if (biased[e] > best_s) {
+                best_s = biased[e];
+                best_e = e;
+            }
+        }
+        used[best_e] = true;
+        out_route->idx[slot] = best_e;
+        /* Gating weights come from unbiased raw affinity. */
+        out_route->weight[slot] = raw_aff[best_e];
+        wsum += raw_aff[best_e];
+        r->counts[best_e] += 1u;
+        r->batch_counts[best_e] += 1u;
+    }
+
+    float inv = (wsum > 1e-8f) ? (1.0f / wsum) : (1.0f / (float)k);
+    for (uint32_t slot = 0u; slot < k; ++slot) {
+        out_route->weight[slot] *= inv;
+    }
+    r->total_tokens += 1u;
+}
+
+void phase_moe_router_update_bias(phase_moe_router_t *r) {
+    uint64_t total = 0u;
+    for (uint32_t e = 0u; e < r->num_experts; ++e) {
+        total += r->batch_counts[e];
+    }
+    if (total == 0u) return;
+    double target = (double)total / (double)r->num_experts;
+    for (uint32_t e = 0u; e < r->num_experts; ++e) {
+        double c = (double)r->batch_counts[e];
+        if (c > target) {
+            r->bias[e] -= r->gamma;
+        } else if (c < target) {
+            r->bias[e] += r->gamma;
+        }
+        r->batch_counts[e] = 0u;
+    }
+}
+
+phase_moe_balance_stats_t phase_moe_router_stats(const phase_moe_router_t *r) {
+    phase_moe_balance_stats_t st;
+    memset(&st, 0, sizeof(st));
+    if (r == NULL || r->num_experts == 0u) return st;
+    uint64_t min_c = UINT64_MAX;
+    uint64_t max_c = 0u;
+    uint64_t sum = 0u;
+    uint32_t dead = 0u;
+    for (uint32_t e = 0u; e < r->num_experts; ++e) {
+        uint64_t c = r->counts[e];
+        if (c < min_c) min_c = c;
+        if (c > max_c) max_c = c;
+        if (c == 0u) dead += 1u;
+        sum += c;
+    }
+    double mean = (double)sum / (double)r->num_experts;
+    st.min_count = min_c;
+    st.max_count = max_c;
+    st.mean_count = mean;
+    st.max_over_mean = (mean > 0.0) ? ((double)max_c / mean) : 0.0;
+    st.dead_experts = dead;
+    return st;
+}
+
+void phase_moe_ternary_forward(
+    const phase_moe_ternary_expert_t *e,
+    const float *x,
+    float *out
+) {
+    uint32_t dout = e->d_out;
+    uint32_t din = e->d_in;
+    float sc = e->scale;
+    for (uint32_t o = 0u; o < dout; ++o) {
+        const int8_t *row = e->w + (size_t)o * din;
+        float acc = 0.0f;
+        for (uint32_t i = 0u; i < din; ++i) {
+            int8_t tv = row[i];
+            if (tv > 0) acc += x[i];
+            else if (tv < 0) acc -= x[i];
+        }
+        out[o] = acc * sc;
+    }
+}
+
+void phase_moe_ffn_sparse(
+    phase_moe_router_t *r,
+    const phase_moe_ternary_expert_t *shared,
+    const phase_moe_ternary_expert_t *experts,
+    const float *x,
+    float *out,
+    float *scratch
+) {
+    phase_moe_route_t route;
+    phase_moe_router_route(r, x, &route);
+    phase_moe_ternary_forward(shared, x, out);
+    uint32_t dout = shared->d_out;
+    for (uint32_t s = 0u; s < r->top_k; ++s) {
+        phase_moe_ternary_forward(&experts[route.idx[s]], x, scratch);
+        float w = route.weight[s];
+        for (uint32_t i = 0u; i < dout; ++i) {
+            out[i] += w * scratch[i];
+        }
+    }
+}
+
+void phase_moe_ffn_dense(
+    const phase_moe_ternary_expert_t *shared,
+    const phase_moe_ternary_expert_t *experts,
+    uint32_t num_experts,
+    const float *x,
+    float *out,
+    float *scratch
+) {
+    phase_moe_ternary_forward(shared, x, out);
+    uint32_t dout = shared->d_out;
+    float w = 1.0f / (float)num_experts;
+    for (uint32_t e = 0u; e < num_experts; ++e) {
+        phase_moe_ternary_forward(&experts[e], x, scratch);
+        for (uint32_t i = 0u; i < dout; ++i) {
+            out[i] += w * scratch[i];
+        }
+    }
+}
+
+bool phase_moe_early_exit_check(
+    const float *logits,
+    size_t vocab_size,
+    float min_prob_margin,
+    float *out_top1_prob
+) {
+    if (logits == NULL || vocab_size < 2u) return false;
+    float max1 = -1e30f;
+    float max2 = -1e30f;
+    for (size_t i = 0u; i < vocab_size; ++i) {
+        float v = logits[i];
+        if (v > max1) {
+            max2 = max1;
+            max1 = v;
+        } else if (v > max2) {
+            max2 = v;
+        }
+    }
+    double sum_exp = 0.0;
+    for (size_t i = 0u; i < vocab_size; ++i) {
+        sum_exp += exp((double)(logits[i] - max1));
+    }
+    float p1 = (float)(1.0 / sum_exp);
+    float p2 = (float)(exp((double)(max2 - max1)) / sum_exp);
+    if (out_top1_prob != NULL) {
+        *out_top1_prob = p1;
+    }
+    return (p1 - p2) >= min_prob_margin;
+}
+
+double phase_moe_kl_distill(
+    const float *teacher_logits,
+    const float *student_logits,
+    size_t n,
+    float temperature,
+    float *out_grad_student
+) {
+    if (n == 0u || temperature <= 0.0f) return 0.0;
+    double inv_t = 1.0 / (double)temperature;
+    double max_t = -1e300, max_s = -1e300;
+    for (size_t i = 0u; i < n; ++i) {
+        double vt = (double)teacher_logits[i] * inv_t;
+        double vs = (double)student_logits[i] * inv_t;
+        if (vt > max_t) max_t = vt;
+        if (vs > max_s) max_s = vs;
+    }
+    double sum_t = 0.0, sum_s = 0.0;
+    for (size_t i = 0u; i < n; ++i) {
+        sum_t += exp((double)teacher_logits[i] * inv_t - max_t);
+        sum_s += exp((double)student_logits[i] * inv_t - max_s);
+    }
+    double kl = 0.0;
+    double t2 = (double)temperature * (double)temperature;
+    for (size_t i = 0u; i < n; ++i) {
+        double log_pt = (double)teacher_logits[i] * inv_t - max_t - log(sum_t);
+        double log_ps = (double)student_logits[i] * inv_t - max_s - log(sum_s);
+        double pt = exp(log_pt);
+        double ps = exp(log_ps);
+        kl += pt * (log_pt - log_ps);
+        if (out_grad_student != NULL) {
+            /* d/dz_s [T^2 * KL(p_t || p_s)] = T * (p_s - p_t) */
+            out_grad_student[i] = (float)((double)temperature * (ps - pt));
+        }
+    }
+    return kl * t2;
+}

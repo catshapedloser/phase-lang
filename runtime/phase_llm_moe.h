@@ -1,0 +1,114 @@
+#ifndef PHASE_LLM_MOE_H
+#define PHASE_LLM_MOE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * Phase-Native LLM Sparse MoE, Aux-Loss-Free Routing, Adaptive Early-Exit,
+ * and KL Logit Distillation Runtime (pure C11, zero external deps).
+ */
+
+#define PHASE_MOE_MAX_EXPERTS 32u
+#define PHASE_MOE_MAX_TOPK    8u
+
+typedef struct phase_moe_router {
+    uint32_t num_experts;
+    uint32_t top_k;
+    uint32_t d_model;
+    float gamma;                              /* aux-loss-free bias step */
+    float *gate_w;                            /* [num_experts * d_model] */
+    float bias[PHASE_MOE_MAX_EXPERTS];        /* updated by load sign only */
+    uint64_t counts[PHASE_MOE_MAX_EXPERTS];   /* cumulative routed counts */
+    uint64_t batch_counts[PHASE_MOE_MAX_EXPERTS];
+    uint64_t total_tokens;
+} phase_moe_router_t;
+
+typedef struct phase_moe_route {
+    uint32_t idx[PHASE_MOE_MAX_TOPK];
+    float weight[PHASE_MOE_MAX_TOPK];
+} phase_moe_route_t;
+
+typedef struct phase_moe_balance_stats {
+    uint64_t min_count;
+    uint64_t max_count;
+    double mean_count;
+    double max_over_mean;
+    uint32_t dead_experts;
+} phase_moe_balance_stats_t;
+
+typedef struct phase_moe_ternary_expert {
+    uint32_t d_in;
+    uint32_t d_out;
+    float scale;
+    int8_t *w; /* values in {-1, 0, +1}, shape [d_out * d_in] */
+} phase_moe_ternary_expert_t;
+
+bool phase_moe_router_init(
+    phase_moe_router_t *r,
+    uint32_t num_experts,
+    uint32_t top_k,
+    uint32_t d_model,
+    float gamma,
+    float *gate_w_backing
+);
+void phase_moe_router_route(
+    phase_moe_router_t *r,
+    const float *x,
+    phase_moe_route_t *out_route
+);
+void phase_moe_router_update_bias(phase_moe_router_t *r);
+phase_moe_balance_stats_t phase_moe_router_stats(const phase_moe_router_t *r);
+
+/* BitNet b1.58 ternary expert forward (add/sub only, zero weight multiplies). */
+void phase_moe_ternary_forward(
+    const phase_moe_ternary_expert_t *e,
+    const float *x,
+    float *out
+);
+
+/* Full Sparse MoE FFN (1 shared + top_k routed) vs Dense FFN (shared + all). */
+void phase_moe_ffn_sparse(
+    phase_moe_router_t *r,
+    const phase_moe_ternary_expert_t *shared,
+    const phase_moe_ternary_expert_t *experts,
+    const float *x,
+    float *out,
+    float *scratch
+);
+void phase_moe_ffn_dense(
+    const phase_moe_ternary_expert_t *shared,
+    const phase_moe_ternary_expert_t *experts,
+    uint32_t num_experts,
+    const float *x,
+    float *out,
+    float *scratch
+);
+
+/* Adaptive early-exit depth gate: returns true if top-1 margin exceeds threshold. */
+bool phase_moe_early_exit_check(
+    const float *logits,
+    size_t vocab_size,
+    float min_prob_margin,
+    float *out_top1_prob
+);
+
+/* Temperature-scaled KL distillation loss KL(p_teacher || p_student) * T^2. */
+double phase_moe_kl_distill(
+    const float *teacher_logits,
+    const float *student_logits,
+    size_t n,
+    float temperature,
+    float *out_grad_student
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PHASE_LLM_MOE_H */
