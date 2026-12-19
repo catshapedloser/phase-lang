@@ -87,6 +87,24 @@ bool phase_rtos_wdog_kick(phase_rtos_watchdog_t *w, uint32_t task_id, uint64_t n
 bool phase_rtos_wdog_disarm(phase_rtos_watchdog_t *w, uint32_t task_id);
 bool phase_rtos_wdog_check(phase_rtos_watchdog_t *w, uint64_t now_ticks, uint64_t *out_expired_mask);
 
+
+/* 6. O(1) Lock-Free 32-Bit RTOS Event Flags Group (ISR-safe, zero heap).
+ * Supports wait-all / wait-any polling with optional atomic auto-clear. */
+typedef struct phase_rtos_events {
+    _Atomic uint32_t bits;
+} phase_rtos_events_t;
+
+void     phase_rtos_events_init(phase_rtos_events_t *e);
+uint32_t phase_rtos_events_set(phase_rtos_events_t *e, uint32_t mask);
+uint32_t phase_rtos_events_clear(phase_rtos_events_t *e, uint32_t mask);
+bool     phase_rtos_events_poll(
+    phase_rtos_events_t *e,
+    uint32_t wait_mask,
+    bool wait_all,
+    bool auto_clear,
+    uint32_t *out_matched
+);
+
 #ifdef __cplusplus
 }
 #endif

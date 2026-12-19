@@ -202,6 +202,36 @@ int main(void) {
         printf("[PASS] rtos_watchdog: 64-task ctzll kick+check=%.2f ns/op (wrap=OK, bad_args=2)\n",
                (double)dt / (double)iters);
     }
+    {
+        /* 6. Lock-free 32-bit RTOS event flags (wait-any, wait-all, auto-clear, guards) */
+        phase_rtos_events_t ev;
+        phase_rtos_events_init(&ev);
+        uint32_t m = 0u;
+        assert(!phase_rtos_events_poll(NULL, 1u, false, false, &m));
+        assert(!phase_rtos_events_poll(&ev, 0u, false, false, &m));
+        assert(!phase_rtos_events_poll(&ev, 0x3u, false, false, &m));
+        assert(phase_rtos_events_set(&ev, 0x1u) == 0x1u);
+        assert(!phase_rtos_events_poll(&ev, 0x3u, true, false, &m));  /* wait-all fails */
+        assert(phase_rtos_events_poll(&ev, 0x3u, false, false, &m) && m == 0x1u); /* wait-any ok */
+        assert(phase_rtos_events_set(&ev, 0x2u) == 0x3u);
+        assert(phase_rtos_events_poll(&ev, 0x3u, true, true, &m) && m == 0x3u);   /* wait-all + clear */
+        assert(!phase_rtos_events_poll(&ev, 0x3u, false, false, &m)); /* cleared */
+        assert(phase_rtos_events_set(&ev, 0xF0u) == 0xF0u);
+        assert(phase_rtos_events_clear(&ev, 0x30u) == 0xC0u);
+        struct timespec rt0, rt1;
+        clock_gettime(CLOCK_MONOTONIC, &rt0);
+        volatile uint64_t sink = 0u;
+        for (int i = 0; i < 1000000; ++i) {
+            phase_rtos_events_set(&ev, 0x1u);
+            uint32_t hit = 0u;
+            (void)phase_rtos_events_poll(&ev, 0x1u, true, true, &hit);
+            sink += hit;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &rt1);
+        double ns = ((double)(rt1.tv_sec - rt0.tv_sec) * 1e9 + (double)(rt1.tv_nsec - rt0.tv_nsec)) / 1000000.0;
+        assert(sink == 1000000u);
+        printf("[PASS] rtos_events: 32-bit lock-free set+poll=%.2f ns/op (wait_all/any/clear=OK, guards=OK)\n", ns);
+    }
     printf("ALL_EMBEDDED_RTOS_TESTS=PASS\n");
     return 0;
 }

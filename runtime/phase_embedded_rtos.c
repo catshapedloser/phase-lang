@@ -280,3 +280,44 @@ bool phase_rtos_wdog_check(phase_rtos_watchdog_t *w, uint64_t now_ticks, uint64_
     }
     return false;
 }
+
+void phase_rtos_events_init(phase_rtos_events_t *e) {
+    if (!e) return;
+    atomic_store_explicit(&e->bits, 0u, memory_order_relaxed);
+}
+
+uint32_t phase_rtos_events_set(phase_rtos_events_t *e, uint32_t mask) {
+    if (!e) return 0u;
+    return atomic_fetch_or_explicit(&e->bits, mask, memory_order_release) | mask;
+}
+
+uint32_t phase_rtos_events_clear(phase_rtos_events_t *e, uint32_t mask) {
+    if (!e) return 0u;
+    return atomic_fetch_and_explicit(&e->bits, ~mask, memory_order_release) & ~mask;
+}
+
+bool phase_rtos_events_poll(
+    phase_rtos_events_t *e,
+    uint32_t wait_mask,
+    bool wait_all,
+    bool auto_clear,
+    uint32_t *out_matched
+) {
+    if (!e || wait_mask == 0u) return false;
+    uint32_t cur = atomic_load_explicit(&e->bits, memory_order_acquire);
+    for (;;) {
+        uint32_t matched = cur & wait_mask;
+        bool ok = wait_all ? (matched == wait_mask) : (matched != 0u);
+        if (!ok) return false;
+        if (!auto_clear) {
+            if (out_matched) *out_matched = matched;
+            return true;
+        }
+        uint32_t next = cur & ~wait_mask;
+        if (atomic_compare_exchange_weak_explicit(
+                &e->bits, &cur, next, memory_order_acq_rel, memory_order_acquire)) {
+            if (out_matched) *out_matched = matched;
+            return true;
+        }
+    }
+}
