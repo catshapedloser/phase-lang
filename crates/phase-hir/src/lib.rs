@@ -3099,7 +3099,27 @@ impl Checker {
             Stmt::While { id, cond, body, .. } => {
                 let pre_loop = self.snapshot_loop_states();
                 self.loop_entry_stack.push(pre_loop.clone());
-                let (_, c_eff) = self.check_expr(cond);
+                let (c_ty, c_eff) = self.check_expr(cond);
+                self.unify_infer(&c_ty, &HirType::Bool);
+                let c_res = self.resolve_infer(&c_ty);
+                if matches!(
+                    c_res,
+                    HirType::Int(_)
+                        | HirType::UInt(_)
+                        | HirType::Float(_)
+                        | HirType::Str
+                        | HirType::Char
+                        | HirType::Unit
+                        | HirType::Bit1
+                        | HirType::Trit2
+                ) {
+                    self.diag(
+                        "E_TYPE_MISMATCH",
+                        format!("`while` condition must be `Bool`, got `{c_res:?}` (use an explicit comparison like `!= 0`)"),
+                        cond.span,
+                        Some(cond.id),
+                    );
+                }
                 self.push_scope(ScopeKind::Loop, self.current_region());
                 let (_, b_eff) = self.check_block(body, None);
                 let exit = self.pop_scope(body.span);
