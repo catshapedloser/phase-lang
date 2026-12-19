@@ -63,7 +63,10 @@ for entry in \
     "thumbv7em-none-eabihf:baremetal_cortex_m4f" \
     "aarch64-pc-windows-msvc:windows_aarch64" \
     "thumbv6m-none-eabi:baremetal_cortex_m0p" \
-    "armv7-linux-androideabi24:android_armv7"; do
+    "armv7-linux-androideabi24:android_armv7" \
+    "aarch64-unknown-freebsd:freebsd_aarch64" \
+    "x86_64-unknown-freebsd:freebsd_x86_64" \
+    "wasm64-unknown-unknown:wasm64_freestanding"; do
     IFS=':' read -r triple label <<< "$entry"
     clang --target="$triple" -std=c11 -Os -ffreestanding -fno-stack-protector \
         -c "$SRC" -o "$TMP/$label.o"
@@ -101,4 +104,4 @@ if [ "$MACOS_CHK" != "$WASM_CHK" ] || [ "$MACOS_CHK" != "$BUN_CHK" ]; then
     echo "FAIL: checksum mismatch macOS=$MACOS_CHK vs Node=$WASM_CHK vs Bun=$BUN_CHK"
     exit 1
 fi
-echo "CROSS_TARGETS=20/20_PASS (live parity macOS==NodeV8==BunJSC=$MACOS_CHK; Universal+5 Apple SDKs+11 Cross-OS/baremetal objs incl. Cortex-M0+ & Android ARMv7+WASM32 840 B)"
+echo "CROSS_TARGETS=23/23_PASS (live parity macOS==NodeV8==BunJSC=$MACOS_CHK; Universal+5 Apple SDKs+14 Cross-OS/baremetal objs incl. FreeBSD ARM64/x86_64 & WASM64+WASM32 ${WASM_SZ} B)"
