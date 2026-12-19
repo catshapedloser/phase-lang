@@ -139,3 +139,86 @@ kernel void phase_fused_absmean_quant_i8(
         q[base + c] = char(s);
     }
 }
+
+// 1-pass online softmax FlashDecoding for INT8-compressed MLA latent KV cache.
+// One threadgroup per head; keeps O(1) sequence scratch (q_abs + o_lat in threadgroup).
+// Expects pre-scaled q_abs[L] and q_rope_sc[R] (* 1/sqrt(D+R)).
+kernel void phase_fused_mla_decode_i8(
+    device const char*  kv_q      [[buffer(0)]], // [seq_len, L + R] int8
+    device const float* kv_scale  [[buffer(1)]], // [seq_len] fp32
+    device const float* q_abs     [[buffer(2)]], // [H, L] fp32 pre-scaled
+    device const float* q_rope_sc [[buffer(3)]], // [H, R] fp32 pre-scaled
+    device float*       o_lat_out [[buffer(4)]], // [H, L] fp32 latent output
+    constant uint&      seq_len   [[buffer(5)]],
+    constant uint&      L         [[buffer(6)]],
+    constant uint&      R         [[buffer(7)]],
+    uint head                     [[threadgroup_position_in_grid]],
+    uint tid                      [[thread_index_in_threadgroup]],
+    uint tcount                   [[threads_per_threadgroup]]
+) {
+    uint stride = L + R;
+    device const float* qh_l = q_abs + head * L;
+    device const float* qh_r = q_rope_sc + head * R;
+    device float* oh_l = o_lat_out + head * L;
+
+    threadgroup float scratch[32];
+    threadgroup float dot_shared = 0.0f;
+    threadgroup float max_s_shared = -INFINITY;
+    threadgroup float sum_e_shared = 0.0f;
+    threadgroup float alpha_shared = 0.0f;
+    threadgroup float w_shared = 0.0f;
+
+    uint lane = tid & 31u;
+    uint sg = tid >> 5u;
+    uint n_sg = (tcount + 31u) / 32u;
+
+    for (uint l = tid; l < L; l += tcount) {
+        oh_l[l] = 0.0f;
+    }
+    threadgroup_barrier(mem_flags::mem_device);
+
+    for (uint t = 0u; t < seq_len; ++t) {
+        device const char* row = kv_q + t * stride;
+        float local_dot = 0.0f;
+        for (uint l = tid; l < L; l += tcount) {
+            local_dot = fma(qh_l[l], float(row[l]), local_dot);
+        }
+        for (uint r = tid; r < R; r += tcount) {
+            local_dot = fma(qh_r[r], float(row[L + r]), local_dot);
+        }
+        float sg_dot = simd_sum(local_dot);
+        if (lane == 0u) scratch[sg] = sg_dot;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (tid == 0u) {
+            float total = 0.0f;
+            for (uint s = 0u; s < n_sg; ++s) total += scratch[s];
+            float sc = kv_scale[t];
+            float s_val = total * sc;
+            dot_shared = sc;
+            if (s_val > max_s_shared) {
+                float alpha = (t == 0u) ? 0.0f : exp(max_s_shared - s_val);
+                max_s_shared = s_val;
+                sum_e_shared = sum_e_shared * alpha + 1.0f;
+                alpha_shared = alpha;
+                w_shared = sc;
+            } else {
+                float w = exp(s_val - max_s_shared);
+                sum_e_shared += w;
+                alpha_shared = 1.0f;
+                w_shared = w * sc;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float a = alpha_shared;
+        float ws = w_shared;
+        for (uint l = tid; l < L; l += tcount) {
+            oh_l[l] = fma(ws, float(row[l]), oh_l[l] * a);
+        }
+        threadgroup_barrier(mem_flags::mem_device);
+    }
+
+    float inv_sum = (sum_e_shared > 0.0f) ? (1.0f / sum_e_shared) : 0.0f;
+    for (uint l = tid; l < L; l += tcount) {
+        oh_l[l] *= inv_sum;
+    }
+}
