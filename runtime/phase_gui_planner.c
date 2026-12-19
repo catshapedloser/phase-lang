@@ -219,3 +219,79 @@ PhaseGuiSafetyLevel phase_gui_overlay_shield(
     }
     return PHASE_GUI_SAFETY_SAFE;
 }
+
+static const PhaseGuiNode *find_node_by_id(const PhaseGuiTree *tree, uint32_t node_id) {
+    if (tree == NULL) return NULL;
+    for (uint32_t i = 0u; i < tree->node_count; ++i) {
+        if (tree->nodes[i].node_id == node_id) return &tree->nodes[i];
+    }
+    return NULL;
+}
+
+void phase_gui_diff_trees(
+    const PhaseGuiTree *pre,
+    const PhaseGuiTree *post,
+    PhaseGuiTreeDiff *out_diff
+) {
+    if (out_diff == NULL) return;
+    memset(out_diff, 0, sizeof(*out_diff));
+    if (pre == NULL && post == NULL) return;
+    if (pre == NULL) {
+        out_diff->added = post->node_count;
+        out_diff->changed = (post->node_count > 0u);
+        return;
+    }
+    if (post == NULL) {
+        out_diff->removed = pre->node_count;
+        out_diff->changed = (pre->node_count > 0u);
+        return;
+    }
+    for (uint32_t i = 0u; i < pre->node_count; ++i) {
+        const PhaseGuiNode *pn = &pre->nodes[i];
+        const PhaseGuiNode *qn = find_node_by_id(post, pn->node_id);
+        if (qn == NULL) {
+            out_diff->removed += 1u;
+            continue;
+        }
+        if (pn->rect.x != qn->rect.x || pn->rect.y != qn->rect.y ||
+            pn->rect.w != qn->rect.w || pn->rect.h != qn->rect.h) {
+            out_diff->moved_or_resized += 1u;
+        }
+        if (strcmp(pn->label, qn->label) != 0 || strcmp(pn->value, qn->value) != 0) {
+            out_diff->text_changed += 1u;
+        }
+    }
+    for (uint32_t i = 0u; i < post->node_count; ++i) {
+        if (find_node_by_id(pre, post->nodes[i].node_id) == NULL) {
+            out_diff->added += 1u;
+        }
+    }
+    out_diff->changed = (out_diff->added | out_diff->removed |
+                         out_diff->moved_or_resized | out_diff->text_changed) != 0u;
+}
+
+bool phase_gui_clamp_target(
+    const PhaseGuiTree *tree,
+    int32_t *io_x,
+    int32_t *io_y,
+    const PhaseGuiRect *opt_bounds
+) {
+    if (tree == NULL || io_x == NULL || io_y == NULL) return false;
+    if (tree->viewport_w <= 0 || tree->viewport_h <= 0) return false;
+    int32_t x = *io_x;
+    int32_t y = *io_y;
+    if (opt_bounds != NULL) {
+        if (opt_bounds->w <= 0 || opt_bounds->h <= 0) return false;
+        if (x < opt_bounds->x || x >= opt_bounds->x + opt_bounds->w ||
+            y < opt_bounds->y || y >= opt_bounds->y + opt_bounds->h) {
+            return false;
+        }
+    }
+    if (x < 0) x = 0;
+    else if (x >= tree->viewport_w) x = tree->viewport_w - 1;
+    if (y < 0) y = 0;
+    else if (y >= tree->viewport_h) y = tree->viewport_h - 1;
+    *io_x = x;
+    *io_y = y;
+    return true;
+}

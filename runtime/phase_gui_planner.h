@@ -77,6 +77,32 @@ PhaseGuiSafetyLevel phase_gui_overlay_shield(
     PhaseGuiReasonCode *out_reason
 );
 
+
+/* Delta summary comparing pre-action and post-action AX trees for 120Hz verification. */
+typedef struct PhaseGuiTreeDiff {
+    uint32_t added;
+    uint32_t removed;
+    uint32_t moved_or_resized;
+    uint32_t text_changed;
+    bool     changed;
+} PhaseGuiTreeDiff;
+
+/* Computes exact structural/text/layout delta between two PhaseGuiTree snapshots. */
+void phase_gui_diff_trees(
+    const PhaseGuiTree *pre,
+    const PhaseGuiTree *post,
+    PhaseGuiTreeDiff *out_diff
+);
+
+/* Validates and clamps a target click coordinate strictly inside the viewport and
+ * verifies non-degenerate bounds. Returns false if viewport or target is invalid. */
+bool phase_gui_clamp_target(
+    const PhaseGuiTree *tree,
+    int32_t *io_x,
+    int32_t *io_y,
+    const PhaseGuiRect *opt_bounds
+);
+
 #ifdef __cplusplus
 }
 #endif

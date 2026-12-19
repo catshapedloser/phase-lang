@@ -129,9 +129,59 @@ static void test_adversarial_shield(void) {
     printf("[PASS] adversarial_shield: 4/4 traps caught (0 false actions), 1/1 benign allowed\n");
 }
 
+
+static void test_tree_diff_and_clamp(void) {
+    PhaseGuiTree pre, post;
+    phase_gui_tree_init(&pre, 1280, 720, 2.0f);
+    phase_gui_tree_init(&post, 1280, 720, 2.0f);
+    for (uint32_t i = 1u; i <= 64u; ++i) {
+        char lbl[32];
+        snprintf(lbl, sizeof(lbl), "Btn%u", i);
+        phase_gui_tree_add_node(&pre, i, 0u, PHASE_GUI_ROLE_BUTTON, i,
+                                PHASE_GUI_FLAG_ENABLED | PHASE_GUI_FLAG_VISIBLE,
+                                (PhaseGuiRect){(int32_t)(i * 10u), 20, 60, 32}, lbl, "");
+        if (i == 64u) continue; /* removed node 64 */
+        const char *l2 = (i == 5u) ? "Updated" : lbl;
+        int32_t x2 = (i == 10u) ? (int32_t)(i * 10u + 8u) : (int32_t)(i * 10u);
+        phase_gui_tree_add_node(&post, i, 0u, PHASE_GUI_ROLE_BUTTON, i,
+                                PHASE_GUI_FLAG_ENABLED | PHASE_GUI_FLAG_VISIBLE,
+                                (PhaseGuiRect){x2, 20, 60, 32}, l2, "");
+    }
+    phase_gui_tree_add_node(&post, 65u, 0u, PHASE_GUI_ROLE_BUTTON, 65u,
+                            PHASE_GUI_FLAG_ENABLED | PHASE_GUI_FLAG_VISIBLE,
+                            (PhaseGuiRect){40, 80, 60, 32}, "NewBtn", "");
+
+    PhaseGuiTreeDiff d;
+    phase_gui_diff_trees(&pre, &post, &d);
+    assert(d.changed && d.added == 1u && d.removed == 1u &&
+           d.moved_or_resized == 1u && d.text_changed == 1u);
+
+    uint64_t t0 = now_ns();
+    for (int iter = 0; iter < 10000; ++iter) {
+        phase_gui_diff_trees(&pre, &post, &d);
+    }
+    double us = (double)(now_ns() - t0) / 10000.0 / 1000.0;
+
+    /* Viewport clamp & zero-area/out-of-bounds traps */
+    int32_t x = 1500, y = -20;
+    assert(phase_gui_clamp_target(&pre, &x, &y, NULL) && x == 1279 && y == 0);
+    PhaseGuiRect good_b = {100, 40, 80, 40};
+    x = 120; y = 55;
+    assert(phase_gui_clamp_target(&pre, &x, &y, &good_b));
+    x = 200; y = 55;
+    assert(!phase_gui_clamp_target(&pre, &x, &y, &good_b));
+    PhaseGuiRect zero_b = {100, 40, 0, 40};
+    x = 100; y = 40;
+    assert(!phase_gui_clamp_target(&pre, &x, &y, &zero_b));
+
+    printf("[PASS] tree_diff_and_clamp: diff={+%u,-%u,mv=%u,txt=%u} in %.2f us/frame, clamp_traps=3/3 OK\n",
+           d.added, d.removed, d.moved_or_resized, d.text_changed, us);
+}
+
 int main(void) {
     test_loop_guard();
     test_native_ui_bridge();
     test_adversarial_shield();
+    test_tree_diff_and_clamp();
     return 0;
 }
