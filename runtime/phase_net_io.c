@@ -922,3 +922,25 @@ PhaseNetStatus phase_h2_parse_push_promise_payload(
     out_view->header_block_len = payload_len - off - pad;
     return PHASE_NET_OK;
 }
+
+/* RFC 9113 s6.10 zero-copy CONTINUATION frame payload parser. */
+PhaseNetStatus phase_h2_parse_continuation_payload(
+    uint32_t stream_id,
+    uint8_t flags,
+    const uint8_t *payload,
+    size_t payload_len,
+    PhaseH2ContinuationView *out_view
+) {
+    if (!out_view || (payload_len > 0u && !payload)) {
+        return PHASE_NET_ERR_ARGS;
+    }
+    uint32_t sid = stream_id & PHASE_H2_STREAM_ID_MASK;
+    if (sid == 0u) {
+        return PHASE_NET_ERR_PROTO;
+    }
+    out_view->stream_id = sid;
+    out_view->end_headers = (flags & PHASE_H2_FLAG_END_HEADERS) ? 1 : 0;
+    out_view->header_fragment = payload_len > 0u ? payload : NULL;
+    out_view->header_fragment_len = payload_len;
+    return PHASE_NET_OK;
+}

@@ -332,6 +332,23 @@ PhaseNetStatus phase_h2_parse_push_promise_payload(
     PhaseH2PushPromiseView *out_view
 );
 
+
+/* RFC 9113 s6.10 zero-copy CONTINUATION frame payload parser (completes 10/10 H2 frame types). */
+typedef struct {
+    uint32_t       stream_id;       /* Must be != 0 */
+    int            end_headers;     /* PHASE_H2_FLAG_END_HEADERS set */
+    const uint8_t *header_fragment; /* Zero-copy pointer into payload */
+    size_t         header_fragment_len;
+} PhaseH2ContinuationView;
+
+PhaseNetStatus phase_h2_parse_continuation_payload(
+    uint32_t stream_id,
+    uint8_t flags,
+    const uint8_t *payload,
+    size_t payload_len,
+    PhaseH2ContinuationView *out_view
+);
+
 #ifdef __cplusplus
 }
 #endif

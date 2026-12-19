@@ -487,6 +487,26 @@ int main(void) {
         assert(phase_h2_parse_push_promise_payload(1u, PHASE_H2_FLAG_PADDED, pp_badpad, sizeof(pp_badpad), &v) == PHASE_NET_ERR_PROTO);
         printf("TEST h2_push_promise: PASS (RFC 9113 s6.6 zero-copy PADDED + high-bit + 4/4 guards)\n");
     }
+    {
+        /* RFC 9113 s6.10 CONTINUATION frame zero-copy parser + guards (10/10 H2 frame types) */
+        const uint8_t frag[6] = { 0x82u, 0x86u, 0x41u, 0x8au, 0x0bu, 0xe2u };
+        PhaseH2ContinuationView cv;
+        assert(phase_h2_parse_continuation_payload(3u, PHASE_H2_FLAG_END_HEADERS, frag, sizeof(frag), &cv) == PHASE_NET_OK);
+        assert(cv.stream_id == 3u && cv.end_headers == 1);
+        assert(cv.header_fragment == frag && cv.header_fragment_len == sizeof(frag));
+        /* High reserved bit masked */
+        assert(phase_h2_parse_continuation_payload(0x80000005u, 0u, frag, sizeof(frag), &cv) == PHASE_NET_OK);
+        assert(cv.stream_id == 5u && cv.end_headers == 0);
+        /* Empty fragment allowed with NULL or non-NULL payload */
+        assert(phase_h2_parse_continuation_payload(7u, PHASE_H2_FLAG_END_HEADERS, NULL, 0u, &cv) == PHASE_NET_OK);
+        assert(cv.header_fragment == NULL && cv.header_fragment_len == 0u);
+        /* Guards: stream_id==0 -> PROTO, NULL out_view / NULL non-empty payload -> ARGS */
+        assert(phase_h2_parse_continuation_payload(0u, 0u, frag, sizeof(frag), &cv) == PHASE_NET_ERR_PROTO);
+        assert(phase_h2_parse_continuation_payload(0x80000000u, 0u, frag, sizeof(frag), &cv) == PHASE_NET_ERR_PROTO);
+        assert(phase_h2_parse_continuation_payload(1u, 0u, NULL, 4u, &cv) == PHASE_NET_ERR_ARGS);
+        assert(phase_h2_parse_continuation_payload(1u, 0u, frag, sizeof(frag), NULL) == PHASE_NET_ERR_ARGS);
+        printf("TEST h2_continuation: PASS (RFC 9113 s6.10 zero-copy + 10/10 H2 frame types + 4/4 guards)\n");
+    }
     printf("ALL phase_net_io TESTS PASSED\n");
     return 0;
 }
