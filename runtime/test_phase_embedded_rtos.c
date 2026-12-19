@@ -232,6 +232,34 @@ int main(void) {
         assert(sink == 1000000u);
         printf("[PASS] rtos_events: 32-bit lock-free set+poll=%.2f ns/op (wait_all/any/clear=OK, guards=OK)\n", ns);
     }
+    {
+        /* 7. Lock-free 32-bit counting semaphore (overflow/underflow/NULL guards + 1M bench) */
+        phase_rtos_sem_t sem;
+        assert(!phase_rtos_sem_init(NULL, 0u, 4u));
+        assert(!phase_rtos_sem_init(&sem, 0u, 0u));
+        assert(!phase_rtos_sem_init(&sem, 5u, 4u));
+        assert(phase_rtos_sem_init(&sem, 1u, 2u));
+        assert(phase_rtos_sem_count(&sem) == 1u);
+        assert(phase_rtos_sem_give(&sem));
+        assert(phase_rtos_sem_count(&sem) == 2u);
+        assert(!phase_rtos_sem_give(&sem)); /* overflow rejected */
+        assert(atomic_load(&sem.rejected_gives) == 1u);
+        assert(phase_rtos_sem_try_take(&sem));
+        assert(phase_rtos_sem_try_take(&sem));
+        assert(!phase_rtos_sem_try_take(&sem)); /* underflow rejected */
+        assert(phase_rtos_sem_count(&sem) == 0u);
+        struct timespec st0, st1;
+        clock_gettime(CLOCK_MONOTONIC, &st0);
+        volatile uint32_t taken = 0u;
+        for (int i = 0; i < 1000000; ++i) {
+            (void)phase_rtos_sem_give(&sem);
+            if (phase_rtos_sem_try_take(&sem)) taken++;
+        }
+        clock_gettime(CLOCK_MONOTONIC, &st1);
+        double ns = ((double)(st1.tv_sec - st0.tv_sec) * 1e9 + (double)(st1.tv_nsec - st0.tv_nsec)) / 1000000.0;
+        assert(taken == 1000000u && phase_rtos_sem_count(&sem) == 0u);
+        printf("[PASS] rtos_sem: 32-bit lock-free give+take=%.2f ns/op (overflow/underflow/NULL=OK)\n", ns);
+    }
     printf("ALL_EMBEDDED_RTOS_TESTS=PASS\n");
     return 0;
 }

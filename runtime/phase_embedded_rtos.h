@@ -105,6 +105,21 @@ bool     phase_rtos_events_poll(
     uint32_t *out_matched
 );
 
+
+/* 7. O(1) Lock-Free 32-Bit Counting Semaphore (ISR-safe, zero heap).
+ * Uses hardware lock-free _Atomic uint32_t for Cortex-M4F/RV32 compatibility
+ * with strict max_count overflow rejection and zero-underflow try_take. */
+typedef struct phase_rtos_sem {
+    _Atomic uint32_t count;
+    uint32_t max_count;
+    _Atomic uint32_t rejected_gives;
+} phase_rtos_sem_t;
+
+bool     phase_rtos_sem_init(phase_rtos_sem_t *s, uint32_t initial, uint32_t max_count);
+bool     phase_rtos_sem_give(phase_rtos_sem_t *s);
+bool     phase_rtos_sem_try_take(phase_rtos_sem_t *s);
+uint32_t phase_rtos_sem_count(const phase_rtos_sem_t *s);
+
 #ifdef __cplusplus
 }
 #endif

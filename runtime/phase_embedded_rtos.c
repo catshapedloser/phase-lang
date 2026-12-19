@@ -321,3 +321,43 @@ bool phase_rtos_events_poll(
         }
     }
 }
+
+bool phase_rtos_sem_init(phase_rtos_sem_t *s, uint32_t initial, uint32_t max_count) {
+    if (!s || max_count == 0u || initial > max_count) return false;
+    atomic_store_explicit(&s->count, initial, memory_order_relaxed);
+    s->max_count = max_count;
+    atomic_store_explicit(&s->rejected_gives, 0u, memory_order_relaxed);
+    return true;
+}
+
+bool phase_rtos_sem_give(phase_rtos_sem_t *s) {
+    if (!s) return false;
+    uint32_t cur = atomic_load_explicit(&s->count, memory_order_relaxed);
+    for (;;) {
+        if (cur >= s->max_count) {
+            atomic_fetch_add_explicit(&s->rejected_gives, 1u, memory_order_relaxed);
+            return false;
+        }
+        if (atomic_compare_exchange_weak_explicit(
+                &s->count, &cur, cur + 1u, memory_order_release, memory_order_relaxed)) {
+            return true;
+        }
+    }
+}
+
+bool phase_rtos_sem_try_take(phase_rtos_sem_t *s) {
+    if (!s) return false;
+    uint32_t cur = atomic_load_explicit(&s->count, memory_order_acquire);
+    for (;;) {
+        if (cur == 0u) return false;
+        if (atomic_compare_exchange_weak_explicit(
+                &s->count, &cur, cur - 1u, memory_order_acquire, memory_order_acquire)) {
+            return true;
+        }
+    }
+}
+
+uint32_t phase_rtos_sem_count(const phase_rtos_sem_t *s) {
+    if (!s) return 0u;
+    return atomic_load_explicit(&s->count, memory_order_acquire);
+}
