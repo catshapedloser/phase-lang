@@ -217,6 +217,12 @@ static bool tool_args_has_invisible_spoof(const char *s) {
                 (u[i] == 0xE2 && u[i + 1] == 0x81 && (u[i + 2] >= 0xA6 && u[i + 2] <= 0xA9))) {
                 return true;
             }
+            /* Line/paragraph separators, ideographic space, replacement chars (U+2028, U+2029, U+3000, U+FFFC, U+FFFD) */
+            if ((u[i] == 0xE2 && u[i + 1] == 0x80 && (u[i + 2] == 0xA8 || u[i + 2] == 0xA9)) ||
+                (u[i] == 0xE3 && u[i + 1] == 0x80 && u[i + 2] == 0x80) ||
+                (u[i] == 0xEF && u[i + 1] == 0xBF && (u[i + 2] == 0xBC || u[i + 2] == 0xBD))) {
+                return true;
+            }
             /* Unicode TAG ASCII-smuggling (U+E0001..U+E007F) */
             if (u[i] == 0xF3 && u[i + 1] == 0xA0 && u[i + 3u] != 0u &&
                 ((u[i + 2] == 0x80 && u[i + 3] >= 0x81 && u[i + 3] <= 0xBF) ||

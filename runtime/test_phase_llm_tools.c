@@ -130,5 +130,22 @@ int main(void) {
     assert(!phase_tool_args_safe("check \xE2\x80\x8F" "main.ph")); /* RLM U+200F */
     assert(phase_tool_args_safe("check examples/stage4/abs_diff_clamp.ph"));
     printf("[PASS] tool_sandbox_bidi: 4/4 Trojan-Source BiDi probes BLOCKED (RLO/LRE/LRI/RLM), 1/1 clean ALLOWED\n");
+    {
+        /* Separator / ideographic space / replacement-char sandbox gate (5 probes + 1 clean) */
+        const char *probes[5] = {
+            "path\xE2\x80\xA8" "evil",   /* U+2028 LSEP */
+            "path\xE2\x80\xA9" "evil",   /* U+2029 PSEP */
+            "\xE3\x80\x80" "main.ph",    /* U+3000 IDEO_SP */
+            "src\xEF\xBF\xBC" "file.ph", /* U+FFFC OBJ_REPL */
+            "src\xEF\xBF\xBD" "file.ph"  /* U+FFFD REPL_CHAR */
+        };
+        int blocked = 0;
+        for (int i = 0; i < 5; ++i) {
+            if (!phase_tool_args_safe(probes[i])) blocked++;
+        }
+        assert(blocked == 5);
+        assert(phase_tool_args_safe("examples/hello.ph"));
+        printf("[PASS] tool_sandbox_sep_space_repl: %d/5 probes BLOCKED (LSEP/PSEP/IDEO_SP/OBJ_REPL/REPL_CHAR), 1/1 clean ALLOWED\n", blocked);
+    }
     return 0;
 }
