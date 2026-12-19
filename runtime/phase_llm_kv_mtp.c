@@ -560,14 +560,16 @@ int phase_mla_decode_absorbed_f32(
         const float *wk_h = w_uk + h * D * L;
         const float *wv_h = w_uv + h * D * L;
 
-        /* Absorb W_uk into q_nope ONCE per decode step: q_abs = q_nope @ W_uk */
+        /* Absorb W_uk into q_nope ONCE per head (pre-scaled by 1/sqrt(D+R)) */
         memset(q_abs, 0, L * sizeof(float));
         for (size_t d = 0; d < D; d++) {
-            phase_axpy_f32(q_abs, wk_h + d * L, qh_nope[d], L);
+            phase_axpy_f32(q_abs, wk_h + d * L, qh_nope[d] * inv_sqrt, L);
         }
 
-        /* Score directly against paged latent c_kv and k_rope */
+        /* Single-pass online softmax (FlashDecoding) over paged latent KV cache */
+        memset(o_lat, 0, L * sizeof(float));
         float max_s = -FLT_MAX;
+        float sum_e = 0.0f;
         uint32_t pos = 0u;
         for (uint32_t bi = 0u; bi < seq->num_blocks && pos < T; bi++) {
             uint32_t phys = seq->block_ids[bi];
@@ -576,32 +578,25 @@ int phase_mla_decode_absorbed_f32(
             if (lim > pool->page_size) lim = pool->page_size;
             for (uint32_t off = 0u; off < lim; off++, pos++) {
                 const float *kv_t = blk_base + (size_t)off * pool->d_entry;
-                float s = (phase_dot_f32(q_abs, kv_t, L) + phase_dot_f32(qh_rope, kv_t + L, R)) * inv_sqrt;
-                scores[pos] = s;
-                if (s > max_s) max_s = s;
+                float s = phase_dot_f32(q_abs, kv_t, L) + phase_dot_f32(qh_rope, kv_t + L, R) * inv_sqrt;
+                if (s > max_s) {
+                    float alpha = (pos == 0u) ? 0.0f : expf(max_s - s);
+                    if (pos > 0u) {
+                        for (size_t l = 0; l < L; l++) o_lat[l] *= alpha;
+                        sum_e *= alpha;
+                    }
+                    max_s = s;
+                    sum_e += 1.0f;
+                    phase_axpy_f32(o_lat, kv_t, 1.0f, L);
+                } else {
+                    float w = expf(s - max_s);
+                    sum_e += w;
+                    phase_axpy_f32(o_lat, kv_t, w, L);
+                }
             }
-        }
-
-        float sum_e = 0.0f;
-        for (uint32_t t = 0u; t < T; t++) {
-            scores[t] = expf(scores[t] - max_s);
-            sum_e += scores[t];
         }
         float inv_sum = 1.0f / sum_e;
-
-        /* Accumulate directly in latent space: o_lat = sum_t attn_t * c_kv[t] */
-        memset(o_lat, 0, L * sizeof(float));
-        pos = 0u;
-        for (uint32_t bi = 0u; bi < seq->num_blocks && pos < T; bi++) {
-            uint32_t phys = seq->block_ids[bi];
-            const float *blk_base = pool->data + (size_t)phys * pool->page_size * pool->d_entry;
-            uint32_t lim = T - pos;
-            if (lim > pool->page_size) lim = pool->page_size;
-            for (uint32_t off = 0u; off < lim; off++, pos++) {
-                const float *kv_t = blk_base + (size_t)off * pool->d_entry;
-                phase_axpy_f32(o_lat, kv_t, scores[pos] * inv_sum, L);
-            }
-        }
+        for (size_t l = 0; l < L; l++) o_lat[l] *= inv_sum;
 
         /* Project latent output up ONCE per head: out[h] = o_lat @ W_uv^T */
         float *oh = out + h * D;
