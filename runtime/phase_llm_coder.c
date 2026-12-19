@@ -1,3 +1,4 @@
+#include <stdio.h>
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE 1
 #endif
@@ -362,4 +363,29 @@ bool phase_coder_extract_sym_slice(
         i++;
     }
     return false;
+}
+
+int phase_coder_format_patch_receipt_json(
+    const phase_multi_patch_result_t *res,
+    char *out_buf,
+    size_t out_cap
+) {
+    if (!res || !out_buf || out_cap == 0u) return -1;
+    int changed = (res->status == PHASE_PATCH_OK && res->before_hash != res->after_hash) ? 1 : 0;
+    int n = snprintf(
+        out_buf,
+        out_cap,
+        "{\"status\":%d,\"applied_count\":%zu,\"failed_hunk_idx\":%zu,"
+        "\"out_len\":%zu,\"before_hash\":\"%016llx\",\"after_hash\":\"%016llx\","
+        "\"changed\":%s}",
+        (int)res->status,
+        res->applied_count,
+        res->failed_hunk_idx,
+        res->out_len,
+        (unsigned long long)res->before_hash,
+        (unsigned long long)res->after_hash,
+        changed ? "true" : "false"
+    );
+    if (n < 0 || (size_t)n >= out_cap) return -1;
+    return n;
 }

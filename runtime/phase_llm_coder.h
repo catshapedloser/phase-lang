@@ -143,6 +143,16 @@ bool phase_coder_extract_sym_slice(
     phase_sym_slice_t *out_slice
 );
 
+
+/* Formats a zero-alloc JSON proof receipt for an atomic multi-hunk patch result
+ * (status, applied_count, failed_hunk_idx, out_len, before_hash, after_hash, changed).
+ * Returns bytes written (excluding NUL), or -1 on invalid args / truncation. */
+int phase_coder_format_patch_receipt_json(
+    const phase_multi_patch_result_t *res,
+    char *out_buf,
+    size_t out_cap
+);
+
 #ifdef __cplusplus
 }
 #endif

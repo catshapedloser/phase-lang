@@ -190,5 +190,34 @@ int main(void) {
         printf("[PASS] sym_slice_extract: parse_expr@L%u-L%u (%zu/%zu B, %.1f%% ctx saved, guards=OK)\n",
                sl.start_line, sl.end_line, sl.len, flen, reduction);
     }
+    {
+        /* Zero-alloc JSON proof receipt for atomic patch transactions */
+        phase_multi_patch_result_t ok_res;
+        ok_res.status = PHASE_PATCH_OK;
+        ok_res.applied_count = 2u;
+        ok_res.failed_hunk_idx = 0u;
+        ok_res.out_len = 128u;
+        ok_res.before_hash = 0x0123456789abcdefULL;
+        ok_res.after_hash  = 0xfedcba9876543210ULL;
+        char rbuf[256];
+        int rn = phase_coder_format_patch_receipt_json(&ok_res, rbuf, sizeof(rbuf));
+        assert(rn > 0 && (size_t)rn < sizeof(rbuf));
+        assert(strstr(rbuf, "\"status\":0") != NULL);
+        assert(strstr(rbuf, "\"applied_count\":2") != NULL);
+        assert(strstr(rbuf, "\"changed\":true") != NULL);
+        assert(strstr(rbuf, "\"before_hash\":\"0123456789abcdef\"") != NULL);
+        /* Failed rollback receipt must report changed:false */
+        phase_multi_patch_result_t fail_res = ok_res;
+        fail_res.status = PHASE_PATCH_NOT_FOUND;
+        fail_res.failed_hunk_idx = 1u;
+        fail_res.after_hash = fail_res.before_hash;
+        int fn = phase_coder_format_patch_receipt_json(&fail_res, rbuf, sizeof(rbuf));
+        assert(fn > 0 && strstr(rbuf, "\"changed\":false") != NULL);
+        /* Truncation & NULL guards */
+        char tiny[16];
+        assert(phase_coder_format_patch_receipt_json(&ok_res, tiny, sizeof(tiny)) == -1);
+        assert(phase_coder_format_patch_receipt_json(NULL, rbuf, sizeof(rbuf)) == -1);
+        printf("[PASS] patch_receipt_json: ok=%d B (changed=true), rollback=%d B (changed=false), guards=OK\n", rn, fn);
+    }
     return 0;
 }
