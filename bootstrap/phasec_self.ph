@@ -1193,6 +1193,10 @@ pub fn main() {
     total += 1
     passed += run_test_file("t15_collatz_steps", "bootstrap/tests/t15_collatz_steps.ph", 0, 111)
 
+    // Test 16: Integer Newton-Raphson sqrt (isqrt(1000000) = 1000)
+    total += 1
+    passed += run_test_file("t16_isqrt_newton", "bootstrap/tests/t16_isqrt_newton.ph", 0, 1000)
+
     // Test 7: Self-lex our own compiler source file if passed via CLI arg (stage1 self-lex proof)
     let argc = cli_arg_count()
     if argc >= 2 {

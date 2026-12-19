@@ -1,0 +1,1 @@
+fn isqrt(n: i64) -> i64 { if n <= 0 { return 0; } let mut x: i64 = n; let mut y: i64 = (x + 1) / 2; while y < x { x = y; y = (x + n / x) / 2; } return x; } pub fn main() -> i64 { return isqrt(1000000); }
