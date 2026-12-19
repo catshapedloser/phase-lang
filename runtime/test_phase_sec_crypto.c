@@ -91,5 +91,40 @@ int main(void) {
            (double)dt / 1e6, mb_s, (unsigned)sink);
     printf("[PASS] checked_proof_ops: add/mul_overflow=CAUGHT nan/inf=CAUGHT\n");
     printf("[PASS] cap_sandbox: 3/3 escalation/scope traps blocked, monotonic_attenuate=OK\n");
+    {
+        /* RFC 8439 Section 2.5.2 Poly1305 test vector + 16 MiB throughput bench */
+        static const uint8_t key[32] = {
+            0x85, 0xd6, 0xbe, 0x78, 0x57, 0x55, 0x6d, 0x33,
+            0x7f, 0x44, 0x52, 0xfe, 0x42, 0xd5, 0x06, 0xa8,
+            0x01, 0x03, 0x80, 0x8a, 0xfb, 0x0d, 0xb2, 0xfd,
+            0x4a, 0xbf, 0xf6, 0xaf, 0x41, 0x49, 0xf5, 0x1b
+        };
+        static const char msg[] = "Cryptographic Forum Research Group";
+        static const uint8_t expected[16] = {
+            0xa8, 0x06, 0x1d, 0xc1, 0x30, 0x51, 0x36, 0xc6,
+            0xc2, 0x2b, 0x8b, 0xaf, 0x0c, 0x01, 0x27, 0xa9
+        };
+        uint8_t tag[16];
+        phase_poly1305_mac(key, (const uint8_t *)msg, sizeof(msg) - 1u, tag);
+        assert(phase_ct_eq(tag, expected, 16u));
+
+        /* 1-bit tamper must fail constant-time compare */
+        uint8_t tampered[16];
+        memcpy(tampered, tag, 16u);
+        tampered[7] ^= 0x01u;
+        assert(!phase_ct_eq(tampered, expected, 16u));
+
+        /* 16 MiB throughput benchmark */
+        static uint8_t big_buf[16u * 1024u * 1024u];
+        big_buf[0] = 0x5a;
+        struct timespec pt0, pt1;
+        clock_gettime(CLOCK_MONOTONIC, &pt0);
+        phase_poly1305_mac(key, big_buf, sizeof(big_buf), tag);
+        clock_gettime(CLOCK_MONOTONIC, &pt1);
+        double pms = (double)(pt1.tv_sec - pt0.tv_sec) * 1e3 + (double)(pt1.tv_nsec - pt0.tv_nsec) * 1e-6;
+        double mibs = (16.0) / (pms * 1e-3);
+        printf("[PASS] poly1305_rfc8439: vector=EXACT tamper=REJECTED 16MiB=%.2f ms (%.1f MiB/s, tag0=0x%02x)\n",
+               pms, mibs, tag[0]);
+    }
     return 0;
 }

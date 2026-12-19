@@ -59,6 +59,15 @@ phase_cap_token_t phase_cap_mint(uint32_t rights, uint64_t scope_hash);
 bool phase_cap_attenuate(phase_cap_token_t *cap, uint32_t drop_or_mask, uint32_t requested_rights);
 bool phase_cap_check(const phase_cap_token_t *cap, uint32_t required_rights, uint64_t scope_hash);
 
+
+/* 5. RFC 8439 Poly1305 one-time MAC (32-byte key, branchless 26-bit limb radix, zero alloc) */
+void phase_poly1305_mac(
+    const uint8_t key[32],
+    const uint8_t *msg,
+    size_t len,
+    uint8_t tag[16]
+);
+
 #ifdef __cplusplus
 }
 #endif

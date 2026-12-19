@@ -218,3 +218,127 @@ bool phase_cap_check(const phase_cap_token_t *cap, uint32_t required_rights, uin
     if (cap->scope_hash != scope_hash) return false;
     return (cap->rights & required_rights) == required_rights;
 }
+
+/* 5. RFC 8439 Poly1305 (public-domain 5x26-bit radix, branchless reduction, zero alloc) */
+static inline uint32_t p1305_load32_le(const uint8_t *p) {
+    return ((uint32_t)p[0]) |
+           ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+static inline void p1305_store32_le(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xffu);
+    p[1] = (uint8_t)((v >> 8) & 0xffu);
+    p[2] = (uint8_t)((v >> 16) & 0xffu);
+    p[3] = (uint8_t)((v >> 24) & 0xffu);
+}
+
+static void p1305_block(
+    uint32_t h[5],
+    const uint32_t r[5],
+    const uint32_t s[4],
+    const uint8_t m[16],
+    uint32_t hibit
+) {
+    uint32_t t0 = p1305_load32_le(m + 0);
+    uint32_t t1 = p1305_load32_le(m + 4);
+    uint32_t t2 = p1305_load32_le(m + 8);
+    uint32_t t3 = p1305_load32_le(m + 12);
+
+    h[0] += t0 & 0x03ffffffu;
+    h[1] += ((t0 >> 26) | (t1 << 6)) & 0x03ffffffu;
+    h[2] += ((t1 >> 20) | (t2 << 12)) & 0x03ffffffu;
+    h[3] += ((t2 >> 14) | (t3 << 18)) & 0x03ffffffu;
+    h[4] += (t3 >> 8) | hibit;
+
+    uint64_t d0 = (uint64_t)h[0] * r[0] + (uint64_t)h[1] * s[3] + (uint64_t)h[2] * s[2] + (uint64_t)h[3] * s[1] + (uint64_t)h[4] * s[0];
+    uint64_t d1 = (uint64_t)h[0] * r[1] + (uint64_t)h[1] * r[0] + (uint64_t)h[2] * s[3] + (uint64_t)h[3] * s[2] + (uint64_t)h[4] * s[1];
+    uint64_t d2 = (uint64_t)h[0] * r[2] + (uint64_t)h[1] * r[1] + (uint64_t)h[2] * r[0] + (uint64_t)h[3] * s[3] + (uint64_t)h[4] * s[2];
+    uint64_t d3 = (uint64_t)h[0] * r[3] + (uint64_t)h[1] * r[2] + (uint64_t)h[2] * r[1] + (uint64_t)h[3] * r[0] + (uint64_t)h[4] * s[3];
+    uint64_t d4 = (uint64_t)h[0] * r[4] + (uint64_t)h[1] * r[3] + (uint64_t)h[2] * r[2] + (uint64_t)h[3] * r[1] + (uint64_t)h[4] * r[0];
+
+    uint32_t c;
+    c = (uint32_t)(d0 >> 26); h[0] = (uint32_t)d0 & 0x03ffffffu; d1 += c;
+    c = (uint32_t)(d1 >> 26); h[1] = (uint32_t)d1 & 0x03ffffffu; d2 += c;
+    c = (uint32_t)(d2 >> 26); h[2] = (uint32_t)d2 & 0x03ffffffu; d3 += c;
+    c = (uint32_t)(d3 >> 26); h[3] = (uint32_t)d3 & 0x03ffffffu; d4 += c;
+    c = (uint32_t)(d4 >> 26); h[4] = (uint32_t)d4 & 0x03ffffffu; h[0] += c * 5u;
+    c = h[0] >> 26;           h[0] &= 0x03ffffffu;               h[1] += c;
+}
+
+void phase_poly1305_mac(
+    const uint8_t key[32],
+    const uint8_t *msg,
+    size_t len,
+    uint8_t tag[16]
+) {
+    uint32_t r[5], s[4], h[5] = {0u, 0u, 0u, 0u, 0u};
+    uint32_t pad[4];
+
+    r[0] = (p1305_load32_le(key + 0)) & 0x03ffffffu;
+    r[1] = (p1305_load32_le(key + 3) >> 2) & 0x03ffff03u;
+    r[2] = (p1305_load32_le(key + 6) >> 4) & 0x03ffc0ffu;
+    r[3] = (p1305_load32_le(key + 9) >> 6) & 0x03f03fffu;
+    r[4] = (p1305_load32_le(key + 12) >> 8) & 0x000fffffu;
+
+    s[0] = r[1] * 5u;
+    s[1] = r[2] * 5u;
+    s[2] = r[3] * 5u;
+    s[3] = r[4] * 5u;
+
+    pad[0] = p1305_load32_le(key + 16);
+    pad[1] = p1305_load32_le(key + 20);
+    pad[2] = p1305_load32_le(key + 24);
+    pad[3] = p1305_load32_le(key + 28);
+
+    size_t off = 0u;
+    while (len - off >= 16u) {
+        p1305_block(h, r, s, msg + off, 1u << 24);
+        off += 16u;
+    }
+    if (off < len) {
+        uint8_t last[16] = {0};
+        size_t rem = len - off;
+        for (size_t i = 0; i < rem; ++i) last[i] = msg[off + i];
+        last[rem] = 1u;
+        p1305_block(h, r, s, last, 0u);
+        phase_ct_zero(last, sizeof(last));
+    }
+
+    /* Full carry + constant-time mod (2^130 - 5) */
+    uint32_t c;
+    c = h[1] >> 26; h[1] &= 0x03ffffffu; h[2] += c;
+    c = h[2] >> 26; h[2] &= 0x03ffffffu; h[3] += c;
+    c = h[3] >> 26; h[3] &= 0x03ffffffu; h[4] += c;
+    c = h[4] >> 26; h[4] &= 0x03ffffffu; h[0] += c * 5u;
+    c = h[0] >> 26; h[0] &= 0x03ffffffu; h[1] += c;
+
+    uint32_t g[5];
+    g[0] = h[0] + 5u; c = g[0] >> 26; g[0] &= 0x03ffffffu;
+    g[1] = h[1] + c;  c = g[1] >> 26; g[1] &= 0x03ffffffu;
+    g[2] = h[2] + c;  c = g[2] >> 26; g[2] &= 0x03ffffffu;
+    g[3] = h[3] + c;  c = g[3] >> 26; g[3] &= 0x03ffffffu;
+    g[4] = h[4] + c - (1u << 26);
+
+    uint32_t mask = (g[4] >> 31) - 1u;
+    for (int i = 0; i < 5; ++i) {
+        h[i] = (g[i] & mask) | (h[i] & ~mask);
+    }
+
+    uint32_t f0 = (h[0]) | (h[1] << 26);
+    uint32_t f1 = (h[1] >> 6) | (h[2] << 20);
+    uint32_t f2 = (h[2] >> 12) | (h[3] << 14);
+    uint32_t f3 = (h[3] >> 18) | (h[4] << 8);
+
+    uint64_t a;
+    a = (uint64_t)f0 + pad[0];            p1305_store32_le(tag + 0,  (uint32_t)a);
+    a = (uint64_t)f1 + pad[1] + (a >> 32); p1305_store32_le(tag + 4,  (uint32_t)a);
+    a = (uint64_t)f2 + pad[2] + (a >> 32); p1305_store32_le(tag + 8,  (uint32_t)a);
+    a = (uint64_t)f3 + pad[3] + (a >> 32); p1305_store32_le(tag + 12, (uint32_t)a);
+
+    phase_ct_zero(r, sizeof(r));
+    phase_ct_zero(s, sizeof(s));
+    phase_ct_zero(h, sizeof(h));
+    phase_ct_zero(pad, sizeof(pad));
+}
