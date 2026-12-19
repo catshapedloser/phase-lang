@@ -151,7 +151,7 @@ def main() -> int:
         "clean_json_schema_pass": f"{clean_ok}/{len(clean_files)}",
         "patch_manifest_pass": f"{patch_ok}/{len(patch_files)}",
         "inline_json_fixit_pass": f"{inline_ok}/{len(inline_cases)}",
-        "phasec_fresh": PHASEC.exists() and (PHASEC.stat().st_mtime >= (Path(__file__).resolve().parents[1] / "crates/phase-agent/src/diagnostics.rs").stat().st_mtime),
+        "phasec_fresh": PHASEC.exists() and all(PHASEC.stat().st_mtime >= rs.stat().st_mtime for rs in (Path(__file__).resolve().parents[1] / "crates").glob("*/src/**/*.rs")),
         "elapsed_ms": round(elapsed_ms, 2),
         "drafts": draft_results,
     }
