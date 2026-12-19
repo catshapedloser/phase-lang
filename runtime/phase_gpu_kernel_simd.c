@@ -332,17 +332,29 @@ static void stencil_row_simd(const float *src, float *dst, size_t r, size_t w) {
     out[w - 1] = mid[w - 1];
     size_t c = 1;
 #if defined(PHASE_GPU_HAS_NEON)
-    float32x4_t half = vdupq_n_f32(0.5f);
-    float32x4_t eighth = vdupq_n_f32(0.125f);
-    for (; c + 4 <= w - 1; c += 4) {
-        float32x4_t vc = vld1q_f32(mid + c);
-        float32x4_t vu = vld1q_f32(up + c);
-        float32x4_t vd = vld1q_f32(dn + c);
-        float32x4_t vl = vld1q_f32(mid + c - 1);
-        float32x4_t vr = vld1q_f32(mid + c + 1);
-        float32x4_t s = vaddq_f32(vaddq_f32(vaddq_f32(vu, vd), vl), vr);
-        float32x4_t res = vaddq_f32(vmulq_f32(vc, half), vmulq_f32(s, eighth));
-        vst1q_f32(out + c, res);
+    if (w >= 12) {
+        /* Align SIMD loop to c=4 (16B aligned for pow2 widths), then use a
+         * sliding-window vextq_f32 register shift so mid is loaded once per 4 floats
+         * instead of 3 overlapping unaligned loads. */
+        for (; c < 4; ++c) {
+            out[c] = 0.5f * mid[c] + 0.125f * (up[c] + dn[c] + mid[c - 1] + mid[c + 1]);
+        }
+        float32x4_t half = vdupq_n_f32(0.5f);
+        float32x4_t eighth = vdupq_n_f32(0.125f);
+        float32x4_t prev_m = vld1q_f32(mid + c - 4);
+        float32x4_t curr_m = vld1q_f32(mid + c);
+        for (; c + 8 <= w - 1; c += 4) {
+            float32x4_t next_m = vld1q_f32(mid + c + 4);
+            float32x4_t vl = vextq_f32(prev_m, curr_m, 3);
+            float32x4_t vr = vextq_f32(curr_m, next_m, 1);
+            float32x4_t vu = vld1q_f32(up + c);
+            float32x4_t vd = vld1q_f32(dn + c);
+            float32x4_t s = vaddq_f32(vaddq_f32(vaddq_f32(vu, vd), vl), vr);
+            float32x4_t res = vfmaq_f32(vmulq_f32(s, eighth), curr_m, half);
+            vst1q_f32(out + c, res);
+            prev_m = curr_m;
+            curr_m = next_m;
+        }
     }
 #endif
     for (; c + 1 < w; ++c) {
