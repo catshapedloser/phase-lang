@@ -220,3 +220,35 @@ kernel void phase_fused_mla_decode_i8(
         oh_l[l] *= inv_sum;
     }
 }
+
+/*
+ * Fused zero-exp Hard-SwiGLU Forward + Backward (single unified-memory pass).
+ *   h(g)  = clamp((g + 3.0) * (1.0/6.0), 0.0, 1.0)
+ *   h'(g) = (g > -3.0 && g < 3.0) ? (1.0/6.0) : 0.0
+ *   y[i]     = (g * h) * u
+ *   dgate[i] = dy * u * (h + g * h')
+ *   dup[i]   = dy * (g * h)
+ * Zero exp(), zero branch divergence (select/clamp), 100% deterministic.
+ */
+kernel void phase_fused_hswiglu_fwd_bwd(
+    device const float* gate  [[buffer(0)]],
+    device const float* up    [[buffer(1)]],
+    device const float* dy    [[buffer(2)]],
+    device float*       y     [[buffer(3)]],
+    device float*       dgate [[buffer(4)]],
+    device float*       dup   [[buffer(5)]],
+    constant uint&      n     [[buffer(6)]],
+    uint                gid   [[thread_position_in_grid]]
+) {
+    if (gid >= n) return;
+    constexpr float inv6 = 1.0f / 6.0f;
+    float g = gate[gid];
+    float u = up[gid];
+    float d = dy[gid];
+    float h = clamp((g + 3.0f) * inv6, 0.0f, 1.0f);
+    float dh = ((g > -3.0f) && (g < 3.0f)) ? inv6 : 0.0f;
+    float gh = g * h;
+    y[gid]     = gh * u;
+    dup[gid]   = d * gh;
+    dgate[gid] = d * u * (h + g * dh);
+}
