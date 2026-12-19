@@ -111,20 +111,26 @@ kernel void phase_fused_absmean_quant_i8(
 ) {
     uint row = gid.y;
     uint base = row * cols;
-    threadgroup float shared_abs[256];
+    threadgroup float sg_abs[8];
     uint tid = gid.x % 256u;
+    uint lane = tid & 31u;
+    uint sg = tid >> 5u;
     float local_sum = 0.0f;
     for (uint c = tid; c < cols; c += 256u) {
         float v = x[base + c];
         if (isfinite(v)) local_sum += fabs(v);
     }
-    shared_abs[tid] = local_sum;
+    float sg_sum = simd_sum(local_sum);
+    if (lane == 0u) sg_abs[sg] = sg_sum;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint s = 128u; s > 0u; s >>= 1u) {
-        if (tid < s) shared_abs[tid] += shared_abs[tid + s];
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+    threadgroup float total_abs_shared = 0.0f;
+    if (tid == 0u) {
+        float total = 0.0f;
+        for (uint s = 0u; s < 8u; ++s) total += sg_abs[s];
+        total_abs_shared = total;
     }
-    float mean_abs = (cols > 0u) ? (shared_abs[0] / float(cols)) : 0.0f;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float mean_abs = (cols > 0u) ? (total_abs_shared / float(cols)) : 0.0f;
     float scale = (mean_abs > 1e-6f) ? (127.0f / mean_abs) : 0.0f;
     if (tid == 0u) scales[row] = (scale > 0.0f) ? (1.0f / scale) : 0.0f;
     for (uint c = tid; c < cols; c += 256u) {

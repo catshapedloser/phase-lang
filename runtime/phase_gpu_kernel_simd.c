@@ -457,11 +457,19 @@ uint64_t phase_gpu_absmean_quant_i8_simd(
 #if defined(__ARM_NEON) || defined(__aarch64__)
         float32x4_t a0 = vdupq_n_f32(0.0f);
         float32x4_t a1 = vdupq_n_f32(0.0f);
+        float32x4_t a2 = vdupq_n_f32(0.0f);
+        float32x4_t a3 = vdupq_n_f32(0.0f);
+        for (; i + 16u <= cols; i += 16u) {
+            a0 = vaddq_f32(a0, vabsq_f32(vld1q_f32(xr + i)));
+            a1 = vaddq_f32(a1, vabsq_f32(vld1q_f32(xr + i + 4u)));
+            a2 = vaddq_f32(a2, vabsq_f32(vld1q_f32(xr + i + 8u)));
+            a3 = vaddq_f32(a3, vabsq_f32(vld1q_f32(xr + i + 12u)));
+        }
         for (; i + 8u <= cols; i += 8u) {
             a0 = vaddq_f32(a0, vabsq_f32(vld1q_f32(xr + i)));
             a1 = vaddq_f32(a1, vabsq_f32(vld1q_f32(xr + i + 4u)));
         }
-        sum_abs = vaddvq_f32(vaddq_f32(a0, a1));
+        sum_abs = vaddvq_f32(vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3)));
 #endif
         for (; i < cols; ++i) {
             float v = xr[i];
@@ -483,12 +491,19 @@ uint64_t phase_gpu_absmean_quant_i8_simd(
         float32x4_t vscale = vdupq_n_f32(scale);
         float32x4_t vlo = vdupq_n_f32(-127.0f);
         float32x4_t vhi = vdupq_n_f32(127.0f);
+        for (; i + 16u <= cols; i += 16u) {
+            float32x4_t s0 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(xr + i), vscale), vlo), vhi);
+            float32x4_t s1 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(xr + i + 4u), vscale), vlo), vhi);
+            float32x4_t s2 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(xr + i + 8u), vscale), vlo), vhi);
+            float32x4_t s3 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(xr + i + 12u), vscale), vlo), vhi);
+            int16x8_t lo16 = vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(s0)), vqmovn_s32(vcvtnq_s32_f32(s1)));
+            int16x8_t hi16 = vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(s2)), vqmovn_s32(vcvtnq_s32_f32(s3)));
+            vst1q_s8(qr + i, vcombine_s8(vqmovn_s16(lo16), vqmovn_s16(hi16)));
+        }
         for (; i + 8u <= cols; i += 8u) {
             float32x4_t s0 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(xr + i), vscale), vlo), vhi);
             float32x4_t s1 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(xr + i + 4u), vscale), vlo), vhi);
-            int32x4_t i0 = vcvtnq_s32_f32(s0);
-            int32x4_t i1 = vcvtnq_s32_f32(s1);
-            int16x8_t i16 = vcombine_s16(vqmovn_s32(i0), vqmovn_s32(i1));
+            int16x8_t i16 = vcombine_s16(vqmovn_s32(vcvtnq_s32_f32(s0)), vqmovn_s32(vcvtnq_s32_f32(s1)));
             vst1_s8(qr + i, vqmovn_s16(i16));
         }
 #endif
