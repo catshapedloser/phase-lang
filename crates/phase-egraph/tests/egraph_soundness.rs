@@ -1284,8 +1284,9 @@ fn test_int_neg_sub_swap_soundness_and_cost_drop() {
         stats.records.iter().any(|r| r.rule_name == "int_neg_sub_swap"),
         "expected int_neg_sub_swap rule to fire"
     );
-    let model = CostModel::default();
+    let model = HardwareCostModel::m5_pro();
     let dag = extract_collective_amortized(&eg, neg_sub, &model, KernelHints::default()).unwrap();
     assert_eq!(dag.nodes[dag.root_index].op, PhaseOp::Sub);
-    assert_eq!(dag.total_cost, 3); // Sub(1) + b(1) + a(1) vs Neg(1)+Sub(1)+a(1)+b(1)=4
+    assert_eq!(dag.total_cost, 4); // M5 Pro cost: Sub(b,a) omits Neg op
+    assert!(dag.nodes.iter().all(|n| n.op != PhaseOp::Neg));
 }

@@ -3164,7 +3164,7 @@ impl RewriteRule for IntNegSubSwap {
     }
 
     fn apply(&self, eg: &mut EGraph) -> Vec<RewriteRecord> {
-        let mut to_add: Vec<(EClassId, ENode, Option<phase_hir::NodeId>, String)> = Vec::new();
+        let mut to_add: Vec<(EClassId, ENode, Option<NodeId>, String)> = Vec::new();
         for (cid, cls) in eg.canonical_classes_iter() {
             if !class_is_reorderable_pure(eg, cid) {
                 continue;
