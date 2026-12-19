@@ -1177,6 +1177,18 @@ pub fn main() {
     total += 1
     passed += run_test_file("t11_div_zero_expr", "bootstrap/tests/t11_div_zero_expr.ph", 8, 0)
 
+    // Test 12: Euclidean GCD via while + if/else (gcd(48, 18) = 6)
+    total += 1
+    passed += run_test_file("t12_gcd_euclid", "bootstrap/tests/t12_gcd_euclid.ph", 0, 6)
+
+    // Test 13: Signed branch difference (abs_diff(12, 35) + abs_diff(40, 7) = 56)
+    total += 1
+    passed += run_test_file("t13_abs_branch", "bootstrap/tests/t13_abs_branch.ph", 0, 56)
+
+    // Test 14: Iterative exponentiation (pow_i(3, 5) = 243)
+    total += 1
+    passed += run_test_file("t14_power_iter", "bootstrap/tests/t14_power_iter.ph", 0, 243)
+
     // Test 7: Self-lex our own compiler source file if passed via CLI arg (stage1 self-lex proof)
     let argc = cli_arg_count()
     if argc >= 2 {
