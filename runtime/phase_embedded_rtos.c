@@ -361,3 +361,34 @@ uint32_t phase_rtos_sem_count(const phase_rtos_sem_t *s) {
     if (!s) return 0u;
     return atomic_load_explicit(&s->count, memory_order_acquire);
 }
+
+void phase_rtos_mutex_init(phase_rtos_mutex_t *m) {
+    if (!m) return;
+    atomic_store_explicit(&m->owner, 0u, memory_order_relaxed);
+    atomic_store_explicit(&m->bad_unlocks, 0u, memory_order_relaxed);
+}
+
+bool phase_rtos_mutex_try_lock(phase_rtos_mutex_t *m, uint32_t task_id) {
+    if (!m || task_id == 0u) return false;
+    uint32_t expected = 0u;
+    return atomic_compare_exchange_strong_explicit(
+        &m->owner, &expected, task_id,
+        memory_order_acquire, memory_order_relaxed);
+}
+
+bool phase_rtos_mutex_unlock(phase_rtos_mutex_t *m, uint32_t task_id) {
+    if (!m || task_id == 0u) return false;
+    uint32_t expected = task_id;
+    if (atomic_compare_exchange_strong_explicit(
+            &m->owner, &expected, 0u,
+            memory_order_release, memory_order_relaxed)) {
+        return true;
+    }
+    atomic_fetch_add_explicit(&m->bad_unlocks, 1u, memory_order_relaxed);
+    return false;
+}
+
+uint32_t phase_rtos_mutex_owner(const phase_rtos_mutex_t *m) {
+    if (!m) return 0u;
+    return atomic_load_explicit(&m->owner, memory_order_relaxed);
+}

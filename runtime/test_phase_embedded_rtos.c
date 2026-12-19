@@ -260,6 +260,32 @@ int main(void) {
         assert(taken == 1000000u && phase_rtos_sem_count(&sem) == 0u);
         printf("[PASS] rtos_sem: 32-bit lock-free give+take=%.2f ns/op (overflow/underflow/NULL=OK)\n", ns);
     }
+    {
+        /* 8. O(1) lock-free ownership mutex: guards, contention, owner check, 1M-op bench */
+        phase_rtos_mutex_t mx;
+        phase_rtos_mutex_init(&mx);
+        assert(phase_rtos_mutex_owner(&mx) == 0u);
+        assert(!phase_rtos_mutex_try_lock(NULL, 1u));
+        assert(!phase_rtos_mutex_try_lock(&mx, 0u));
+        assert(!phase_rtos_mutex_unlock(&mx, 1u)); /* unlock when free */
+        assert(phase_rtos_mutex_try_lock(&mx, 7u));
+        assert(phase_rtos_mutex_owner(&mx) == 7u);
+        assert(!phase_rtos_mutex_try_lock(&mx, 7u)); /* self-lock rejected */
+        assert(!phase_rtos_mutex_try_lock(&mx, 8u)); /* other task rejected */
+        assert(!phase_rtos_mutex_unlock(&mx, 8u));   /* non-owner unlock rejected */
+        assert(phase_rtos_mutex_owner(&mx) == 7u);
+        assert(phase_rtos_mutex_unlock(&mx, 7u));
+        assert(phase_rtos_mutex_owner(&mx) == 0u);
+        assert(atomic_load_explicit(&mx.bad_unlocks, memory_order_relaxed) == 2u);
+        struct timespec ts0, ts1; clock_gettime(CLOCK_MONOTONIC, &ts0);
+        for (int i = 0; i < 1000000; ++i) {
+            bool ok1 = phase_rtos_mutex_try_lock(&mx, 3u);
+            bool ok2 = phase_rtos_mutex_unlock(&mx, 3u);
+            assert(ok1 && ok2);
+        }
+        clock_gettime(CLOCK_MONOTONIC, &ts1); double ns_op = ((double)(ts1.tv_sec - ts0.tv_sec) * 1e9 + (double)(ts1.tv_nsec - ts0.tv_nsec)) / 1000000.0;
+        printf("[PASS] rtos_mutex: 32-bit lock-free lock+unlock=%.2f ns/op (owner/self/NULL=OK, bad_unlocks=2)\n", ns_op);
+    }
     printf("ALL_EMBEDDED_RTOS_TESTS=PASS\n");
     return 0;
 }

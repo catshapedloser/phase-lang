@@ -120,6 +120,20 @@ bool     phase_rtos_sem_give(phase_rtos_sem_t *s);
 bool     phase_rtos_sem_try_take(phase_rtos_sem_t *s);
 uint32_t phase_rtos_sem_count(const phase_rtos_sem_t *s);
 
+
+/* 8. O(1) Lock-Free Ownership Mutex (zero heap, Cortex-M4F/RV32 compatible).
+ * owner == 0 means unlocked; valid task_id is 1..UINT32_MAX.
+ * Rejects task_id == 0, double-lock/self-lock, and non-owner unlock() safely. */
+typedef struct phase_rtos_mutex {
+    _Atomic uint32_t owner;
+    _Atomic uint32_t bad_unlocks;
+} phase_rtos_mutex_t;
+
+void     phase_rtos_mutex_init(phase_rtos_mutex_t *m);
+bool     phase_rtos_mutex_try_lock(phase_rtos_mutex_t *m, uint32_t task_id);
+bool     phase_rtos_mutex_unlock(phase_rtos_mutex_t *m, uint32_t task_id);
+uint32_t phase_rtos_mutex_owner(const phase_rtos_mutex_t *m);
+
 #ifdef __cplusplus
 }
 #endif
