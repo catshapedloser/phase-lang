@@ -178,6 +178,24 @@ PhaseNetStatus phase_h2_decode_goaway(
     const uint8_t **out_debug_data,
     size_t *out_debug_len);
 
+/* RFC 9113 Section 6.5 SETTINGS validation & ACK state tracker. */
+typedef struct {
+    uint32_t header_table_size;
+    uint32_t enable_push;
+    uint32_t max_concurrent_streams;
+    uint32_t initial_window_size;
+    uint32_t max_frame_size;
+    uint32_t max_header_list_size;
+    uint32_t pending_ack;
+} PhaseH2Settings;
+
+void phase_h2_settings_init(PhaseH2Settings *s);
+PhaseNetStatus phase_h2_encode_settings_ack(uint8_t *out, size_t out_cap, size_t *out_written);
+PhaseNetStatus phase_h2_apply_settings_frame(
+    PhaseH2Settings *s,
+    const PhaseH2Frame *frame,
+    int *out_need_ack);
+
 /* RFC 9000 QUIC variable-length integer codec (1, 2, 4, or 8 bytes). */
 #define PHASE_QUIC_VARINT_MAX 4611686018427387903ULL /* (1ULL << 62) - 1 */
 

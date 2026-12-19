@@ -378,6 +378,42 @@ int main(void) {
         assert(phase_h2_decode_goaway(&fr, &lsid, &errc, &got_dbg, &got_len) == PHASE_NET_ERR_PROTO);
         printf("TEST h2_goaway: PASS (RFC 9113 s6.8 zero-copy debug + high-bit mask + short-len guard)\n");
     }
+    {
+        PhaseH2Settings cfg;
+        phase_h2_settings_init(&cfg);
+        assert(cfg.header_table_size == 4096u && cfg.enable_push == 1u &&
+               cfg.initial_window_size == 65535u && cfg.max_frame_size == 16384u);
+        uint8_t ack_buf[16];
+        size_t written = 0u, consumed = 0u;
+        assert(phase_h2_encode_settings_ack(ack_buf, sizeof(ack_buf), &written) == PHASE_NET_OK && written == 9u);
+        PhaseH2Frame fr;
+        assert(phase_h2_decode_frame(ack_buf, written, 0u, &fr, &consumed) == PHASE_NET_OK);
+        int need_ack = -1;
+        /* Unexpected ACK with pending_ack=0 rejected */
+        assert(phase_h2_apply_settings_frame(&cfg, &fr, &need_ack) == PHASE_NET_ERR_PROTO);
+        cfg.pending_ack = 1u;
+        assert(phase_h2_apply_settings_frame(&cfg, &fr, &need_ack) == PHASE_NET_OK && need_ack == 0 && cfg.pending_ack == 0u);
+        /* Valid parameter batch + unknown ID ignored */
+        uint8_t pld[24] = {
+            0x00, 0x02, 0x00, 0x00, 0x00, 0x00, /* ENABLE_PUSH = 0 */
+            0x00, 0x04, 0x00, 0x02, 0x00, 0x00, /* INITIAL_WINDOW_SIZE = 131072 */
+            0x00, 0x05, 0x00, 0x00, 0x80, 0x00, /* MAX_FRAME_SIZE = 32768 */
+            0x00, 0x99, 0xDE, 0xAD, 0xBE, 0xEF  /* unknown -> ignored */
+        };
+        PhaseH2Frame sfr = { 24u, (uint8_t)PHASE_H2_SETTINGS, 0u, 0u, pld };
+        assert(phase_h2_apply_settings_frame(&cfg, &sfr, &need_ack) == PHASE_NET_OK && need_ack == 1);
+        assert(cfg.enable_push == 0u && cfg.initial_window_size == 131072u && cfg.max_frame_size == 32768u);
+        /* Invalid ENABLE_PUSH=2 rejected atomically */
+        pld[5] = 2u;
+        pld[17] = 0x40u;
+        assert(phase_h2_apply_settings_frame(&cfg, &sfr, &need_ack) == PHASE_NET_ERR_PROTO);
+        assert(cfg.max_frame_size == 32768u); /* unchanged on failure */
+        /* Invalid MAX_FRAME_SIZE=16383 rejected */
+        pld[5] = 0u;
+        pld[15] = 0x00u; pld[16] = 0x3Fu; pld[17] = 0xFFu;
+        assert(phase_h2_apply_settings_frame(&cfg, &sfr, &need_ack) == PHASE_NET_ERR_PROTO);
+        printf("TEST h2_settings_ack: PASS (RFC 9113 s6.5 atomic validate + ACK FSM + unknown-ignore)\n");
+    }
     printf("ALL phase_net_io TESTS PASSED\n");
     return 0;
 }

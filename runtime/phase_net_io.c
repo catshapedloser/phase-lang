@@ -419,6 +419,77 @@ PhaseNetStatus phase_h2_decode_goaway(
     return PHASE_NET_OK;
 }
 
+void phase_h2_settings_init(PhaseH2Settings *s) {
+    if (!s) return;
+    s->header_table_size = 4096u;
+    s->enable_push = 1u;
+    s->max_concurrent_streams = 0xFFFFFFFFu;
+    s->initial_window_size = 65535u;
+    s->max_frame_size = PHASE_H2_DEFAULT_MAX_FRAME_SIZE;
+    s->max_header_list_size = 0xFFFFFFFFu;
+    s->pending_ack = 0u;
+}
+
+PhaseNetStatus phase_h2_encode_settings_ack(uint8_t *out, size_t out_cap, size_t *out_written) {
+    if (!out || !out_written) return PHASE_NET_ERR_ARGS;
+    if (out_cap < 9u) return PHASE_NET_ERR_NOMEM;
+    out[0] = 0u; out[1] = 0u; out[2] = 0u;
+    out[3] = (uint8_t)PHASE_H2_SETTINGS;
+    out[4] = (uint8_t)PHASE_H2_FLAG_ACK;
+    out[5] = 0u; out[6] = 0u; out[7] = 0u; out[8] = 0u;
+    *out_written = 9u;
+    return PHASE_NET_OK;
+}
+
+PhaseNetStatus phase_h2_apply_settings_frame(
+    PhaseH2Settings *s,
+    const PhaseH2Frame *frame,
+    int *out_need_ack) {
+    if (!s || !frame || !out_need_ack) return PHASE_NET_ERR_ARGS;
+    if (frame->type != (uint8_t)PHASE_H2_SETTINGS || frame->stream_id != 0u) {
+        return PHASE_NET_ERR_PROTO;
+    }
+    if (frame->flags & PHASE_H2_FLAG_ACK) {
+        if (frame->length != 0u || s->pending_ack == 0u) return PHASE_NET_ERR_PROTO;
+        s->pending_ack -= 1u;
+        *out_need_ack = 0;
+        return PHASE_NET_OK;
+    }
+    if ((frame->length % 6u) != 0u) return PHASE_NET_ERR_PROTO;
+    if (frame->length > 0u && !frame->payload) return PHASE_NET_ERR_PROTO;
+
+    /* Atomic pass 1: validate all parameters before mutating state */
+    PhaseH2Settings next = *s;
+    for (uint32_t off = 0u; off < frame->length; off += 6u) {
+        uint16_t id = (uint16_t)(((uint16_t)frame->payload[off] << 8) | (uint16_t)frame->payload[off + 1u]);
+        uint32_t val = ((uint32_t)frame->payload[off + 2u] << 24) |
+                       ((uint32_t)frame->payload[off + 3u] << 16) |
+                       ((uint32_t)frame->payload[off + 4u] << 8) |
+                       (uint32_t)frame->payload[off + 5u];
+        switch (id) {
+            case 0x01u: next.header_table_size = val; break;
+            case 0x02u:
+                if (val > 1u) return PHASE_NET_ERR_PROTO;
+                next.enable_push = val;
+                break;
+            case 0x03u: next.max_concurrent_streams = val; break;
+            case 0x04u:
+                if (val > 0x7FFFFFFFu) return PHASE_NET_ERR_PROTO;
+                next.initial_window_size = val;
+                break;
+            case 0x05u:
+                if (val < 16384u || val > 16777215u) return PHASE_NET_ERR_PROTO;
+                next.max_frame_size = val;
+                break;
+            case 0x06u: next.max_header_list_size = val; break;
+            default: break; /* RFC 9113 s6.5.2: ignore unknown settings */
+        }
+    }
+    *s = next;
+    *out_need_ack = 1;
+    return PHASE_NET_OK;
+}
+
 /* -------- RFC 9000 QUIC Variable-Length Integer Codec -------- */
 
 PhaseNetStatus phase_quic_varint_encode(
