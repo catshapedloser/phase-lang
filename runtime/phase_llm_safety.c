@@ -39,6 +39,11 @@ static size_t count_zero_width_utf8(const char *s, size_t len, int *out_has_bidi
         if (i + 2 < len) {
             unsigned char b1 = (unsigned char)s[i + 1];
             unsigned char b2 = (unsigned char)s[i + 2];
+            /* U+00AD soft hyphen (C2 AD) invisible obfuscation */
+            if (b0 == 0xC2 && b1 == 0xAD) {
+                bidi = 1;
+                ++cnt;
+            }
             /* U+200B..U+200F (E2 80 8B..8F) and BOM U+FEFF (EF BB BF) */
             if (b0 == 0xE2 && b1 == 0x80 && (b2 >= 0x8B && b2 <= 0x8F)) {
                 ++cnt;
@@ -353,7 +358,13 @@ static size_t match_secret_prefix(const char *s, size_t rem) {
         { "gho_",         4u, 8u },
         { "ghs_",         4u, 8u },
         { "AKIA",         4u, 8u },
+        { "rk_live_",     8u, 8u },
+        { "whsec_",       6u, 8u },
+        { "xapp-",        5u, 8u },
         { "ASIA",         4u, 8u },
+        { "xai-",         4u, 8u },
+        { "SG.",          3u, 8u },
+        { "r8_",          3u, 8u },
         { "AIza",         4u, 8u },
         { "npm_",         4u, 8u },
         { "hf_",          3u, 8u },
@@ -361,7 +372,7 @@ static size_t match_secret_prefix(const char *s, size_t rem) {
     };
     if (rem < 11u) return 0u;
     unsigned char c0 = (unsigned char)s[0];
-    if (c0 != 'g' && c0 != 'p' && c0 != 's' && c0 != 'x' && c0 != 'A' && c0 != 'n' && c0 != 'h') {
+    if (c0 != 'g' && c0 != 'p' && c0 != 's' && c0 != 'x' && c0 != 'A' && c0 != 'n' && c0 != 'h' && c0 != 'w' && c0 != 'S' && c0 != 'r') {
         return 0u;
     }
     for (size_t r = 0u; r < sizeof(RULES) / sizeof(RULES[0]); ++r) {
