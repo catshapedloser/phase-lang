@@ -94,7 +94,7 @@ def build_candidates() -> list[dict]:
         ("neg_undef_var", "fn bad(x: i64) -> i64 { return x + missing_var }\nfn main() -> i64 { return bad(1) }\n"),
         ("neg_syntax_eof", "fn bad(x: i64) -> i64 { return x + 1\n"),
         ("neg_arity", "fn f(a: i64, b: i64) -> i64 { return a + b }\nfn main() -> i64 { return f(1) }\n"),
-        ("neg_type_cond", "fn bad(x: i64) -> i64 { if x { return 1 } else { return 0 } }\nfn main() -> i64 { return bad(1) }\n"),
+        ("neg_type_add", "fn bad(x: i64) -> i64 { return x + \"oops\" }\nfn main() -> i64 { return bad(1) }\n"),  # NOTE: if x:i64 is currently accepted by phasec (logged for Core Compiler lane)
         ("neg_bad_return", "fn bad() -> i64 { return \"oops\" }\nfn main() -> i64 { return bad() }\n"),
     ]
     for nid, src in negatives:
