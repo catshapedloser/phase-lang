@@ -296,6 +296,32 @@ int main(void) {
         assert(phase_safety_redact_secrets(clean, strlen(clean), out, sizeof(out)) == 0u);
         printf("PASS secret_redaction_infra_oauth (6/6 new prefixes: sk-ant-/xoxr-/shpat_/sq0csp-/CFAT_/dckr_pat_, total=28)\n");
     }
+    {
+        /* 6 cloud/platform/OAuth prefixes: vcp_, ghu_, ghr_, dop_v1_, lin_api_, sbp_ (total=34) */
+        const char *toks[6] = {
+            "token vcp_DummyToken1234567890ab",
+            "tok ghu_abcd1234efgh5678ijkl ",
+            "ref ghr_mnop1234qrst5678uvwx\n",
+            "do dop_v1_0123456789abcdef012345",
+            "lin lin_api_9876543210fedcba9876",
+            "sb sbp_11223344556677889900aabb"
+        };
+        const char *prefs[6] = { "vcp_", "ghu_", "ghr_", "dop_v1_", "lin_api_", "sbp_" };
+        size_t masked_ok = 0;
+        for (int i = 0; i < 6; ++i) {
+            char buf[128];
+            size_t r = phase_safety_redact_secrets(toks[i], strlen(toks[i]), buf, sizeof(buf));
+            assert(r >= 1u);
+            assert(strstr(buf, "[REDACTED]") != NULL);
+            assert(strstr(buf, prefs[i]) == NULL);
+            masked_ok++;
+        }
+        /* Short/boundary negative check must NOT redact */
+        char sbuf[64];
+        assert(phase_safety_redact_secrets("vcp_123 ghu_123 lin_api_x", strlen("vcp_123 ghu_123 lin_api_x"), sbuf, sizeof(sbuf)) == 0u);
+        assert(masked_ok == 6u);
+        printf("PASS secret_redaction_cloud_oauth (6/6 new prefixes: vcp_/ghu_/ghr_/dop_v1_/lin_api_/sbp_, total=34)\n");
+    }
     printf("ALL_TESTS=PASS\n");
     return 0;
 }

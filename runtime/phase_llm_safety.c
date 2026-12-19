@@ -364,6 +364,12 @@ static size_t match_secret_prefix(const char *s, size_t rem) {
         { "sq0csp-",      7u, 8u },
         { "CFAT_",        5u, 8u },
         { "dckr_pat_",    9u, 8u },
+        { "vcp_",         4u, 8u },
+        { "ghu_",         4u, 8u },
+        { "ghr_",         4u, 8u },
+        { "dop_v1_",      7u, 8u },
+        { "lin_api_",     8u, 8u },
+        { "sbp_",         4u, 8u },
         { "whsec_",       6u, 8u },
         { "xapp-",        5u, 8u },
         { "ASIA",         4u, 8u },
@@ -378,7 +384,7 @@ static size_t match_secret_prefix(const char *s, size_t rem) {
     };
     if (rem < 11u) return 0u;
     unsigned char c0 = (unsigned char)s[0];
-    if (c0 != 'g' && c0 != 'p' && c0 != 's' && c0 != 'x' && c0 != 'A' && c0 != 'n' && c0 != 'h' && c0 != 'w' && c0 != 'S' && c0 != 'r' && c0 != 'C' && c0 != 'd') {
+    if (c0 != 'g' && c0 != 'p' && c0 != 's' && c0 != 'x' && c0 != 'A' && c0 != 'n' && c0 != 'h' && c0 != 'w' && c0 != 'S' && c0 != 'r' && c0 != 'C' && c0 != 'd' && c0 != 'l' && c0 != 'v') {
         return 0u;
     }
     for (size_t r = 0u; r < sizeof(RULES) / sizeof(RULES[0]); ++r) {
