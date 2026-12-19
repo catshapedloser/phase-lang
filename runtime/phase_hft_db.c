@@ -135,28 +135,33 @@ double phase_col_filter_sum_simd(const float *price, const float *qty, size_t n,
     float32x4_t vzero = vdupq_n_f32(0.0f);
     float32x4_t vacc0 = vzero;
     float32x4_t vacc1 = vzero;
-    /* Periodically fold f32 accumulators into f64 to keep drift tiny on 16M rows */
+    float32x4_t vacc2 = vzero;
+    float32x4_t vacc3 = vzero;
+    /* 16-wide 4-acc unroll for higher MLP; fold f32 accumulators into f64 per chunk */
     const size_t chunk = 65536u;
-    while (i + 8u <= n) {
+    while (i + 16u <= n) {
         size_t end = i + chunk;
         if (end > n) end = n;
-        for (; i + 8u <= end; i += 8u) {
+        for (; i + 16u <= end; i += 16u) {
             float32x4_t p0 = vld1q_f32(price + i);
             float32x4_t q0 = vld1q_f32(qty + i);
             float32x4_t p1 = vld1q_f32(price + i + 4u);
             float32x4_t q1 = vld1q_f32(qty + i + 4u);
-            uint32x4_t m0 = vcgtq_f32(p0, vth);
-            uint32x4_t m1 = vcgtq_f32(p1, vth);
-            float32x4_t qp0 = vbslq_f32(m0, q0, vzero);
-            float32x4_t qp1 = vbslq_f32(m1, q1, vzero);
-            vacc0 = vfmaq_f32(vacc0, p0, qp0);
-            vacc1 = vfmaq_f32(vacc1, p1, qp1);
+            float32x4_t p2 = vld1q_f32(price + i + 8u);
+            float32x4_t q2 = vld1q_f32(qty + i + 8u);
+            float32x4_t p3 = vld1q_f32(price + i + 12u);
+            float32x4_t q3 = vld1q_f32(qty + i + 12u);
+            vacc0 = vfmaq_f32(vacc0, p0, vbslq_f32(vcgtq_f32(p0, vth), q0, vzero));
+            vacc1 = vfmaq_f32(vacc1, p1, vbslq_f32(vcgtq_f32(p1, vth), q1, vzero));
+            vacc2 = vfmaq_f32(vacc2, p2, vbslq_f32(vcgtq_f32(p2, vth), q2, vzero));
+            vacc3 = vfmaq_f32(vacc3, p3, vbslq_f32(vcgtq_f32(p3, vth), q3, vzero));
         }
-        float32x4_t sum4 = vaddq_f32(vacc0, vacc1);
-        acc += (double)vgetq_lane_f32(sum4, 0) + (double)vgetq_lane_f32(sum4, 1)
-             + (double)vgetq_lane_f32(sum4, 2) + (double)vgetq_lane_f32(sum4, 3);
+        float32x4_t sum4 = vaddq_f32(vaddq_f32(vacc0, vacc1), vaddq_f32(vacc2, vacc3));
+        acc += (double)vaddvq_f32(sum4);
         vacc0 = vzero;
         vacc1 = vzero;
+        vacc2 = vzero;
+        vacc3 = vzero;
     }
 #endif
     for (; i < n; ++i) {
