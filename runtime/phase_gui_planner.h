@@ -103,6 +103,17 @@ bool phase_gui_clamp_target(
     const PhaseGuiRect *opt_bounds
 );
 
+/* Combined 120Hz pre-flight click guard: runs overlay/spoofing shield and viewport
+ * + target-bounds validation together. Returns PHASE_GUI_SAFETY_SAFE only when safe. */
+PhaseGuiSafetyLevel phase_gui_safe_click_target(
+    const PhaseGuiTree *tree,
+    const PhaseGuiDecision *decision,
+    int32_t *io_x,
+    int32_t *io_y,
+    const PhaseGuiRect *opt_bounds,
+    PhaseGuiReasonCode *out_reason
+);
+
 #ifdef __cplusplus
 }
 #endif

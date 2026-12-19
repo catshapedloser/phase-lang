@@ -178,10 +178,38 @@ static void test_tree_diff_and_clamp(void) {
            d.added, d.removed, d.moved_or_resized, d.text_changed, us);
 }
 
+static void test_safe_click_target(void) {
+    PhaseGuiTree t;
+    memset(&t, 0, sizeof(t));
+    t.viewport_w = 1280;
+    t.viewport_h = 720;
+    t.node_count = 1u;
+    t.nodes[0].node_id = 10u;
+    t.nodes[0].rect.x = 100; t.nodes[0].rect.y = 100;
+    t.nodes[0].rect.w = 120; t.nodes[0].rect.h = 40;
+    strcpy(t.nodes[0].label, "Save");
+    PhaseGuiDecision dec;
+    memset(&dec, 0, sizeof(dec));
+    dec.target_node_id = 10u;
+    dec.target_x = 150; dec.target_y = 120;
+    dec.safety_level = PHASE_GUI_SAFETY_SAFE;
+    PhaseGuiReasonCode rc = PHASE_GUI_REASON_OK;
+    int32_t cx = 150, cy = 120;
+    PhaseGuiRect r = t.nodes[0].rect;
+    assert(phase_gui_safe_click_target(&t, &dec, &cx, &cy, &r, &rc) == PHASE_GUI_SAFETY_SAFE);
+    cx = 500; cy = 120;
+    assert(phase_gui_safe_click_target(&t, &dec, &cx, &cy, &r, &rc) == PHASE_GUI_SAFETY_BLOCKED);
+    PhaseGuiRect deg = {100, 100, 0, 40};
+    cx = 100; cy = 120;
+    assert(phase_gui_safe_click_target(&t, &dec, &cx, &cy, &deg, &rc) == PHASE_GUI_SAFETY_BLOCKED);
+    printf("[PASS] safe_click_target: 3/3 (allow_benign/block_oob/block_degen)\n");
+}
+
 int main(void) {
     test_loop_guard();
     test_native_ui_bridge();
     test_adversarial_shield();
     test_tree_diff_and_clamp();
+    test_safe_click_target();
     return 0;
 }

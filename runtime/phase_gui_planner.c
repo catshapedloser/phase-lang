@@ -248,7 +248,7 @@ void phase_gui_diff_trees(
     }
     for (uint32_t i = 0u; i < pre->node_count; ++i) {
         const PhaseGuiNode *pn = &pre->nodes[i];
-        const PhaseGuiNode *qn = find_node_by_id(post, pn->node_id);
+        const PhaseGuiNode *qn = (i < post->node_count && post->nodes[i].node_id == pn->node_id) ? &post->nodes[i] : find_node_by_id(post, pn->node_id);
         if (qn == NULL) {
             out_diff->removed += 1u;
             continue;
@@ -262,7 +262,8 @@ void phase_gui_diff_trees(
         }
     }
     for (uint32_t i = 0u; i < post->node_count; ++i) {
-        if (find_node_by_id(pre, post->nodes[i].node_id) == NULL) {
+        const PhaseGuiNode *qn = &post->nodes[i];
+        if (!((i < pre->node_count && pre->nodes[i].node_id == qn->node_id) || find_node_by_id(pre, qn->node_id) != NULL)) {
             out_diff->added += 1u;
         }
     }
@@ -294,4 +295,23 @@ bool phase_gui_clamp_target(
     *io_x = x;
     *io_y = y;
     return true;
+}
+
+PhaseGuiSafetyLevel phase_gui_safe_click_target(
+    const PhaseGuiTree *tree,
+    const PhaseGuiDecision *decision,
+    int32_t *io_x,
+    int32_t *io_y,
+    const PhaseGuiRect *opt_bounds,
+    PhaseGuiReasonCode *out_reason
+) {
+    PhaseGuiSafetyLevel lvl = phase_gui_overlay_shield(tree, decision, out_reason);
+    if (lvl != PHASE_GUI_SAFETY_SAFE) {
+        return lvl;
+    }
+    if (!phase_gui_clamp_target(tree, io_x, io_y, opt_bounds)) {
+        if (out_reason) *out_reason = PHASE_GUI_REASON_OK;
+        return PHASE_GUI_SAFETY_BLOCKED;
+    }
+    return PHASE_GUI_SAFETY_SAFE;
 }
