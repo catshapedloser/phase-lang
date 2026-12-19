@@ -21,11 +21,21 @@ def parse_semver(ver: str):
         raise ValueError(f"invalid_semver:{ver}")
     return tuple(int(g) for g in m.groups())
 
-def matches_constraint(ver: str, req: str) -> bool:
-    v = parse_semver(ver)
-    r = req.strip()
+def _matches_single(v: tuple, r: str) -> bool:
+    r = r.strip()
+    if r.startswith(">="):
+        return v >= parse_semver(r[2:])
+    if r.startswith("<="):
+        return v <= parse_semver(r[2:])
+    if r.startswith(">"):
+        return v > parse_semver(r[1:])
+    if r.startswith("<"):
+        return v < parse_semver(r[1:])
     if r.startswith("="):
         return v == parse_semver(r[1:])
+    if r.startswith("~"):
+        b = parse_semver(r[1:])
+        return v >= b and v[0] == b[0] and v[1] == b[1]
     if r.startswith("^"):
         b = parse_semver(r[1:])
         if v < b:
@@ -36,6 +46,13 @@ def matches_constraint(ver: str, req: str) -> bool:
             return v[0] == 0 and v[1] == b[1]
         return v == b
     return v == parse_semver(r)
+
+def matches_constraint(ver: str, req: str) -> bool:
+    v = parse_semver(ver)
+    parts = [part.strip() for part in req.split(",") if part.strip()]
+    if not parts:
+        raise ValueError(f"empty_constraint:{req}")
+    return all(_matches_single(v, part) for part in parts)
 
 def hash_package_dir(pkg_dir: Path):
     """Compute deterministic SHA-256 digest over all package files."""
@@ -122,6 +139,14 @@ def verify_lock_entry(entry: dict, pkg_dir: Path) -> bool:
     actual = hash_package_dir(pkg_dir)
     return actual["sha256"] == entry["sha256"]
 
+def verify_lockfile_integrity(lock: dict) -> bool:
+    if not isinstance(lock, dict) or "lock_sha256" not in lock:
+        return False
+    expected = lock["lock_sha256"]
+    body = {k: v for k, v in lock.items() if k != "lock_sha256"}
+    raw = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest() == expected
+
 def run_selftest():
     t0 = time.perf_counter()
     results = {}
@@ -182,6 +207,28 @@ def run_selftest():
         # 6. Tamper detection catches single-byte modification
         (p_math / "lib.ph").write_text("fn add(a: i64, b: i64) -> i64 { return a - b }\n")
         results["tamper_detected"] = not verify_lock_entry(picked_math, p_math)
+
+        # 7. Tilde & range constraints (~, >=, <)
+        results["tilde_and_range_constraints"] = (
+            matches_constraint("1.2.3", "~1.2.0")
+            and not matches_constraint("1.3.0", "~1.2.0")
+            and matches_constraint("1.2.3", ">=1.0.0,<2.0.0")
+            and not matches_constraint("2.0.0", ">=1.0.0,<2.0.0")
+        )
+
+        # 8. Lockfile metadata integrity check catches swapped digest/version
+        bad_lock = json.loads(json.dumps(lock))
+        bad_lock["packages"][0]["sha256"] = "0" * 64
+        results["lock_metadata_integrity"] = (
+            verify_lockfile_integrity(lock) and not verify_lockfile_integrity(bad_lock)
+        )
+
+        # 9. Missing package rejected explicitly
+        try:
+            resolve_deps(reg, {"phase-does-not-exist": "^1.0.0"})
+            results["missing_package_rejected"] = False
+        except KeyError as e:
+            results["missing_package_rejected"] = "missing_package" in str(e)
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     passed = sum(1 for v in results.values() if v)
