@@ -120,25 +120,101 @@ pub fn cmd_agent_spec(
         .and_then(|r| fs::read_to_string(r.join("crates/phase-lexer/src/lib.rs")).ok())
         .unwrap_or_else(|| EMBEDDED_LEXER_RS.to_string());
 
-    let generated = match generate_gbnf(&yacc_src, Some(&lexer_src)) {
-        Ok(g) => g,
-        Err(e) => {
-            eprintln!("error: failed to generate PURE GBNF: {e}");
-            return ExitCode::from(1);
-        }
+    let cache_enabled = std::env::var_os("PHASE_NO_CACHE").is_none();
+    let cache_key_input = format!(
+        "agent_spec_v1:{}:{}:{}",
+        env!("CARGO_PKG_VERSION"),
+        sha256_hex(yacc_src.as_bytes()),
+        sha256_hex(lexer_src.as_bytes())
+    );
+    let cache_key = sha256_hex(cache_key_input.as_bytes());
+    let cache_dir = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|h| h.join(".cache/phasec/agent_spec"))
+        .unwrap_or_else(|| std::env::temp_dir().join("phasec_agent_spec_cache"));
+    let meta_path = cache_dir.join(format!("{cache_key}.meta"));
+    let gbnf_cache_path = cache_dir.join(format!("{cache_key}.gbnf"));
+
+    let cached_meta = if cache_enabled {
+        fs::read_to_string(&meta_path).ok().and_then(|s| {
+            let parts: Vec<&str> = s.trim().split('|').collect();
+            if parts.len() == 4 {
+                Some((
+                    parts[0].parse::<usize>().ok()?,
+                    parts[1].parse::<usize>().ok()?,
+                    parts[2].parse::<usize>().ok()?,
+                    parts[3].to_string(),
+                ))
+            } else {
+                None
+            }
+        })
+    } else {
+        None
     };
 
-    if let Some(dest) = gbnf_out {
-        if let Some(parent) = dest.parent() {
-            if !parent.as_os_str().is_empty() {
-                let _ = fs::create_dir_all(parent);
+    let (gbnf_rules, gbnf_lr_cycles, gbnf_undefined_refs, gbnf_sha256) =
+        if let Some((rules, cycles, undef, digest)) = cached_meta
+            .filter(|_| gbnf_out.is_none() || gbnf_cache_path.exists())
+        {
+            if let Some(dest) = gbnf_out {
+                if let Some(parent) = dest.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                }
+                if let Err(e) = fs::copy(&gbnf_cache_path, dest) {
+                    eprintln!("error: failed to write `{}`: {e}", dest.display());
+                    return ExitCode::from(1);
+                }
             }
-        }
-        if let Err(e) = fs::write(dest, &generated.gbnf_text) {
-            eprintln!("error: failed to write `{}`: {e}", dest.display());
-            return ExitCode::from(1);
-        }
-    }
+            (rules, cycles, undef, digest)
+        } else {
+            let generated = match generate_gbnf(&yacc_src, Some(&lexer_src)) {
+                Ok(g) => g,
+                Err(e) => {
+                    eprintln!("error: failed to generate PURE GBNF: {e}");
+                    return ExitCode::from(1);
+                }
+            };
+            let digest = sha256_hex(generated.gbnf_text.as_bytes());
+            if cache_enabled {
+                let _ = fs::create_dir_all(&cache_dir);
+                let tmp_gbnf = cache_dir.join(format!("{cache_key}.{}.gbnf.tmp", std::process::id()));
+                let tmp_meta = cache_dir.join(format!("{cache_key}.{}.meta.tmp", std::process::id()));
+                let meta_body = format!(
+                    "{}|{}|{}|{}
+",
+                    generated.rule_count,
+                    generated.lr_cycles,
+                    generated.undefined_refs,
+                    digest
+                );
+                if fs::write(&tmp_gbnf, &generated.gbnf_text).is_ok() {
+                    let _ = fs::rename(&tmp_gbnf, &gbnf_cache_path);
+                }
+                if fs::write(&tmp_meta, meta_body).is_ok() {
+                    let _ = fs::rename(&tmp_meta, &meta_path);
+                }
+            }
+            if let Some(dest) = gbnf_out {
+                if let Some(parent) = dest.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                }
+                if let Err(e) = fs::write(dest, &generated.gbnf_text) {
+                    eprintln!("error: failed to write `{}`: {e}", dest.display());
+                    return ExitCode::from(1);
+                }
+            }
+            (
+                generated.rule_count,
+                generated.lr_cycles,
+                generated.undefined_refs,
+                digest,
+            )
+        };
 
     let mut keywords = extract_keywords_from_lexer_src(&lexer_src);
     if keywords.is_empty() {
@@ -361,10 +437,10 @@ pub fn cmd_agent_spec(
             "lift",
             "evolve",
         ],
-        gbnf_rules: generated.rule_count,
-        gbnf_lr_cycles: generated.lr_cycles,
-        gbnf_undefined_refs: generated.undefined_refs,
-        gbnf_sha256: sha256_hex(generated.gbnf_text.as_bytes()),
+        gbnf_rules,
+        gbnf_lr_cycles,
+        gbnf_undefined_refs,
+        gbnf_sha256,
         evolution_generation: generation,
         active_capabilities: std::mem::take(&mut active_caps),
     };

@@ -49,10 +49,10 @@ pub fn cmd_new(project_dir: &Path) -> ExitCode {
         "[package]\nname = \"{pkg_name}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n\n[build]\nopt_level = 2\ntarget = \"native\"\n"
     );
     let main_ph = format!(
-        "// {pkg_name} — scaffolded by `phasec new`\n\npub fn compute_sum(n: i64) -> i64\n  requires n >= 0\n{{\n  let mut acc: i64 = 0\n  for i in 0..n {{\n    acc += i\n  }}\n  acc\n}}\n\npub fn main() {{\n  let ans: i64 = compute_sum(10)\n  print_str(\"{pkg_name}: sum(0..10) = \")\n  print_i64(ans)\n}}\n"
+        "// {pkg_name} - scaffolded by `phasec new`\npub fn compute_sum(n: i64) -> i64\n  requires n >= 0\n{{\n  let mut acc: i64 = 0\n  for i in 0..n {{\n    acc += i\n  }}\n  acc\n}}\n\npub fn main() {{\n  let ans: i64 = compute_sum(10)\n  print_str(\"{pkg_name}: sum(0..10) = \")\n  print_i64(ans)\n}}\n"
     );
     let basic_test = format!(
-        "// Basic tests for {pkg_name} — run with `phasec test`\n\n#test\npub fn check_wrapping_re_ops() {{\n  let w: u32 = wrapping_add(4294967295u32, 1u32)\n  assert(w == 0u32)\n  assert(rotl32(0x12345678u32, 8u32) == 0x34567812u32)\n}}\n\npub fn test_region_alloc_sum() {{\n  region scratch {{\n    let mut buf = alloc<i64>(8) in scratch\n    let mut s: i64 = 0\n    for i in 0..8 {{\n      buf[i] = (i as i64) * 3\n      s += buf[i]\n    }}\n    assert(s == 84)\n  }}\n}}\n"
+        "// Basic tests for {pkg_name} - run with `phasec test`\n#test\npub fn check_wrapping_re_ops() {{\n  let w: u32 = wrapping_add(4294967295u32, 1u32)\n  assert w == 0u32\n  assert rotl32(0x12345678u32, 8u32) == 0x34567812u32\n}}\n\npub fn test_region_alloc_sum() {{\n  region scratch {{\n    let mut buf = alloc<i64>(8) in scratch\n    let mut s: i64 = 0\n    for i in 0..8 {{\n      buf[i] = i as i64 * 3\n      s += buf[i]\n    }}\n    assert s == 84\n  }}\n}}\n"
     );
 
     if let Err(e) = fs::write(project_dir.join("Phase.toml"), manifest)

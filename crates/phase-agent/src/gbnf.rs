@@ -250,8 +250,9 @@ fn parse_phase_lexer_rs(src: &str) -> Result<LexerSpec, String> {
 
     for line in kw_body.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with('"') && trimmed.contains("=> TokenKind::") {
-            if let Some((word, after)) = extract_quoted_str(trimmed) {
+        let lit_start = trimmed.strip_prefix('b').unwrap_or(trimmed);
+        if lit_start.starts_with('"') && lit_start.contains("TokenKind::") && lit_start.contains("=>") {
+            if let Some((word, after)) = extract_quoted_str(lit_start) {
                 if let Some(variant) = parse_ident_after(after, "TokenKind::") {
                     variant_to_lit.insert(variant.clone(), word.clone());
                     if let Some(rest) = variant.strip_prefix("Kw") {
@@ -269,7 +270,8 @@ fn parse_phase_lexer_rs(src: &str) -> Result<LexerSpec, String> {
         return Err("failed to parse any keywords from keyword_or_ident".into());
     }
 
-    let raw_body = extract_fn_body(src, "fn next_raw_token")?;
+    let raw_body = extract_fn_body(src, "fn next_raw_token")
+        .or_else(|_| extract_fn_body(src, "pub fn tokenize"))?;
     let mut bison_to_op = BTreeMap::new();
     for line in raw_body.lines() {
         if let Some(pos) = line.find("(TokenKind::") {
