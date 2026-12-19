@@ -434,46 +434,49 @@ pub fn parse_expr(
     state[0] = (pos + 1) as i64
     let next_p = state[0] as usize
     if tok_kind[next_p] == 60 {
-      // function call
+      // function call: buffer arg node IDs in a local region so nested calls
+      // never interleave their arguments into this call's arg_pool slice.
       state[0] = (next_p + 1) as i64
-      let mut tmp_args: i64 = 0
-      let mut local_start: usize = state[3] as usize
-      let mut count: i64 = 0
-      let mut arg_ids: i64 = 0
-      let p_check = state[0] as usize
-      if tok_kind[p_check] != 61 {
-        let mut reading = true
-        while reading {
-          let ae = parse_expr(tok_kind, tok_start, tok_len, tok_val, ast_kind, ast_a, ast_b, ast_c, ast_d, arg_pool, state, 1)
-          if state[2] != 0 { return -1 }
-          let ap = state[3] as usize
-          if ap >= arg_pool.len {
-            state[2] = 9
-            return -1
-          }
-          // note: nested calls inside args could append before parent finishes, so support <=4 flat args via tmp
-          if count == 0 { tmp_args = ae }
-          else if count == 1 { arg_ids = ae }
-          arg_pool[ap] = ae
-          state[3] = (ap + 1) as i64
-          count += 1
-          let pa = state[0] as usize
-          if tok_kind[pa] == 66 {
-            state[0] = (pa + 1) as i64
-          } else {
-            reading = false
+      let mut count: usize = 0
+      region call_args_reg {
+        let local_args = alloc<i64>(16) in call_args_reg
+        let p_check = state[0] as usize
+        if tok_kind[p_check] != 61 {
+          let mut reading = true
+          while reading {
+            let ae = parse_expr(tok_kind, tok_start, tok_len, tok_val, ast_kind, ast_a, ast_b, ast_c, ast_d, arg_pool, state, 1)
+            if state[2] != 0 { return -1 }
+            if count >= 16 {
+              state[2] = 9
+              return -1
+            }
+            local_args[count] = ae
+            count += 1
+            let pa = state[0] as usize
+            if tok_kind[pa] == 66 {
+              state[0] = (pa + 1) as i64
+            } else {
+              reading = false
+            }
           }
         }
+        let pe = state[0] as usize
+        if tok_kind[pe] != 61 {
+          state[2] = 4
+          return -1
+        }
+        state[0] = (pe + 1) as i64
+        let pool_start = state[3] as usize
+        if pool_start + count >= arg_pool.len {
+          state[2] = 9
+          return -1
+        }
+        for i in 0..count {
+          arg_pool[pool_start + i] = local_args[i]
+        }
+        state[3] = (pool_start + count) as i64
+        lhs = alloc_node(ast_kind, ast_a, ast_b, ast_c, ast_d, state, 5, name_s, name_l, pool_start as i64, count as i64)
       }
-      let pe = state[0] as usize
-      if tok_kind[pe] != 61 {
-        state[2] = 4
-        return -1
-      }
-      state[0] = (pe + 1) as i64
-      // Keep simple direct contiguous slice if no nested call interleaved
-      let _unused = tmp_args + arg_ids
-      lhs = alloc_node(ast_kind, ast_a, ast_b, ast_c, ast_d, state, 5, name_s, name_l, local_start as i64, count)
     } else {
       lhs = alloc_node(ast_kind, ast_a, ast_b, ast_c, ast_d, state, 2, name_s, name_l, 0, 0)
     }
@@ -1157,6 +1160,22 @@ pub fn main() {
     // Test 6: Negative typecheck - wrong call arity (E_TYPE_ARITY_MISMATCH = 7)
     total += 1
     passed += run_test_file("t6_bad_arity", "bootstrap/tests/t6_bad_arity.ph", 7, 0)
+
+    // Test 8: Doubly-recursive Fibonacci (fib(10) = 55)
+    total += 1
+    passed += run_test_file("t8_fib_rec", "bootstrap/tests/t8_fib_rec.ph", 0, 55)
+
+    // Test 9: Nested while loops (tetrahedral number T_10 = 220)
+    total += 1
+    passed += run_test_file("t9_nested_while", "bootstrap/tests/t9_nested_while.ph", 0, 220)
+
+    // Test 10: Multi-function call chain (sq(add3(2, 3, 4)) = 81)
+    total += 1
+    passed += run_test_file("t10_multi_fn", "bootstrap/tests/t10_multi_fn.ph", 0, 81)
+
+    // Test 11: Negative proof - divide-by-zero inside arithmetic expression (E_PROOF_DIV_BY_ZERO = 8)
+    total += 1
+    passed += run_test_file("t11_div_zero_expr", "bootstrap/tests/t11_div_zero_expr.ph", 8, 0)
 
     // Test 7: Self-lex our own compiler source file if passed via CLI arg (stage1 self-lex proof)
     let argc = cli_arg_count()
