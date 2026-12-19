@@ -329,6 +329,24 @@ def run_selftest():
         tampered_sha["packages"][0]["sha256"] = "0" * 64
         results["lock_sha256_tamper_detected"] = (not verify_lockfile_integrity(tampered_sha))
 
+        # 18. Strict 0.x caret boundary: ^0.2.3 MUST reject 0.3.0 (minor bump is breaking in 0.x)
+        zero_reg = {
+            "core": [
+                {"version": "0.2.2", "deps": {}, "sha256": "c022"},
+                {"version": "0.3.0", "deps": {}, "sha256": "c030"},
+            ]
+        }
+        try:
+            resolve_deps(zero_reg, {"core": "^0.2.3"})
+            results["caret_zero_minor_jump_blocked"] = False
+        except RuntimeError as e:
+            results["caret_zero_minor_jump_blocked"] = ("unsatisfiable" in str(e))
+
+        # 19. Lockfile missing a package entry (dropped dep) MUST fail verify_lock
+        dropped_pkg = json.loads(json.dumps(lock))
+        dropped_pkg["packages"] = dropped_pkg["packages"][1:]
+        results["lock_missing_pkg_detected"] = (not verify_lockfile_integrity(dropped_pkg))
+
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     passed = sum(1 for v in results.values() if v)
     total = len(results)
