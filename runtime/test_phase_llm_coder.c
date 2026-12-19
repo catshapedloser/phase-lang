@@ -135,5 +135,21 @@ int main(void) {
     test_symbol_index_real_file();
     test_patch_and_repair_loop();
     test_multi_hunk_atomic_and_rollback();
+    {
+        const char *fake_src =
+            "/* struct Phantom { x: i64 }\n"
+            "   enum Ghost { A } */\n"
+            "let s = \"fn fake_in_str() {}\";\n"
+            "fn real_after_skips() {}\n";
+        phase_coder_index_t idx2;
+        size_t n2 = phase_coder_index_buf(&idx2, fake_src, strlen(fake_src));
+        assert(n2 == 1u);
+        assert(phase_coder_find_sym(&idx2, "Phantom") == NULL);
+        assert(phase_coder_find_sym(&idx2, "Ghost") == NULL);
+        assert(phase_coder_find_sym(&idx2, "fake_in_str") == NULL);
+        const phase_sym_entry_t *rs = phase_coder_find_sym(&idx2, "real_after_skips");
+        assert(rs != NULL && rs->line == 4u && rs->kind == PHASE_SYM_FN);
+        printf("[PASS] sym_index_skip: block_comment+string phantoms ignored, real_after_skips@L4\n");
+    }
     return 0;
 }

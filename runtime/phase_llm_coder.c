@@ -7,7 +7,6 @@
 
 #include "phase_llm_coder.h"
 
-#include <ctype.h>
 #include <string.h>
 
 uint64_t phase_coder_fnv1a(const char *data, size_t len) {
@@ -21,11 +20,11 @@ uint64_t phase_coder_fnv1a(const char *data, size_t len) {
 }
 
 static bool is_ident_start(unsigned char c) {
-    return isalpha(c) || c == '_';
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
 
 static bool is_ident_char(unsigned char c) {
-    return isalnum(c) || c == '_';
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
 }
 
 static void record_sym(
@@ -65,6 +64,37 @@ size_t phase_coder_index_buf(phase_coder_index_t *idx, const char *src, size_t l
         if (c == '/' && i + 1u < len && src[i + 1u] == '/') {
             i += 2u;
             while (i < len && src[i] != '\n') i += 1u;
+            continue;
+        }
+        /* Skip block comments while preserving line count */
+        if (c == '/' && i + 1u < len && src[i + 1u] == '*') {
+            i += 2u;
+            while (i < len) {
+                if (src[i] == '\n') line += 1u;
+                if (src[i] == '*' && i + 1u < len && src[i + 1u] == '/') {
+                    i += 2u;
+                    break;
+                }
+                i += 1u;
+            }
+            continue;
+        }
+        /* Skip double-quoted string literals with escapes while preserving line count */
+        if (c == '"') {
+            i += 1u;
+            while (i < len) {
+                if (src[i] == '\\' && i + 1u < len) {
+                    if (src[i + 1u] == '\n') line += 1u;
+                    i += 2u;
+                    continue;
+                }
+                if (src[i] == '\n') line += 1u;
+                if (src[i] == '"') {
+                    i += 1u;
+                    break;
+                }
+                i += 1u;
+            }
             continue;
         }
         if (is_ident_start(c)) {
