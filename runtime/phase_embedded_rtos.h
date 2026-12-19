@@ -57,6 +57,22 @@ size_t phase_isr_ring_push_batch(phase_isr_ring_t *q, const uint8_t *data, size_
 size_t phase_isr_ring_pop_batch(phase_isr_ring_t *q, uint8_t *out, size_t max_len);
 size_t phase_isr_ring_len(const phase_isr_ring_t *q);
 
+
+/* 4. O(1) Deterministic Fixed-Block Static Slab Allocator (up to 64 blocks) */
+typedef struct phase_rtos_slab {
+    uint8_t *base;
+    size_t block_size;
+    size_t block_count;
+    uint64_t valid_mask;   /* bits 0..block_count-1 set */
+    uint64_t used_mask;    /* bit i = 1 iff block i is allocated */
+    uint64_t rejected_frees;
+} phase_rtos_slab_t;
+
+bool   phase_rtos_slab_init(phase_rtos_slab_t *p, uint8_t *backing, size_t block_size, size_t block_count);
+void  *phase_rtos_slab_alloc(phase_rtos_slab_t *p);
+bool   phase_rtos_slab_free(phase_rtos_slab_t *p, void *ptr);
+size_t phase_rtos_slab_in_use(const phase_rtos_slab_t *p);
+
 #ifdef __cplusplus
 }
 #endif

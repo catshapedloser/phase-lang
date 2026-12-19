@@ -131,6 +131,42 @@ int main(void) {
         printf("[PASS] isr_ring_batch: 64B DMA burst=%.3f ns/byte (wrap=OK, drops=%llu)\n",
                bns, (unsigned long long)atomic_load(&rq.drops));
     }
+    {
+        uint8_t backing[64 * 32];
+        phase_rtos_slab_t slab;
+        assert(phase_rtos_slab_init(&slab, backing, 32u, 64u));
+        assert(!phase_rtos_slab_init(&slab, backing, 32u, 65u)); /* >64 rejected */
+        void *ptrs[64];
+        for (size_t i = 0u; i < 64u; ++i) {
+            ptrs[i] = phase_rtos_slab_alloc(&slab);
+            assert(ptrs[i] != NULL);
+        }
+        assert(phase_rtos_slab_alloc(&slab) == NULL); /* exhausted */
+        assert(phase_rtos_slab_in_use(&slab) == 64u);
+        /* Guard checks: OOB, misaligned, double-free */
+        uint8_t outside = 0u;
+        assert(!phase_rtos_slab_free(&slab, &outside));
+        assert(!phase_rtos_slab_free(&slab, backing + 3u));
+        assert(phase_rtos_slab_free(&slab, ptrs[17]));
+        assert(!phase_rtos_slab_free(&slab, ptrs[17])); /* double-free */
+        assert(slab.rejected_frees == 3ULL);
+        assert(phase_rtos_slab_in_use(&slab) == 63u);
+        /* Re-alloc returns slot 17 deterministically */
+        assert(phase_rtos_slab_alloc(&slab) == ptrs[17]);
+        for (size_t i = 0u; i < 64u; ++i) assert(phase_rtos_slab_free(&slab, ptrs[i]));
+        assert(phase_rtos_slab_in_use(&slab) == 0u);
+        /* 1M-op alloc+free WCET benchmark */
+        struct timespec st0, st1;
+        clock_gettime(CLOCK_MONOTONIC, &st0);
+        for (int k = 0; k < 1000000; ++k) {
+            void *p = phase_rtos_slab_alloc(&slab);
+            assert(p != NULL);
+            assert(phase_rtos_slab_free(&slab, p));
+        }
+        clock_gettime(CLOCK_MONOTONIC, &st1);
+        double sns = ((double)(st1.tv_sec - st0.tv_sec) * 1e9 + (double)(st1.tv_nsec - st0.tv_nsec)) / 1e6;
+        printf("[PASS] rtos_slab: O(1) ctzll alloc+free=%.2f ns/op (64 slots, 3 bad frees rejected)\n", sns);
+    }
     printf("ALL_EMBEDDED_RTOS_TESTS=PASS\n");
     return 0;
 }

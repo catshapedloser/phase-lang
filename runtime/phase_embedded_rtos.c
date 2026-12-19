@@ -179,3 +179,58 @@ size_t phase_isr_ring_len(const phase_isr_ring_t *q) {
     size_t tail = atomic_load_explicit(&q->tail, memory_order_acquire);
     return head - tail;
 }
+
+/* 4. O(1) Deterministic Fixed-Block Static Slab Allocator */
+bool phase_rtos_slab_init(phase_rtos_slab_t *p, uint8_t *backing, size_t block_size, size_t block_count) {
+    if (!p || !backing || block_size == 0u || block_count == 0u || block_count > 64u) {
+        return false;
+    }
+    p->base = backing;
+    p->block_size = block_size;
+    p->block_count = block_count;
+    p->valid_mask = (block_count == 64u) ? ~0ULL : ((1ULL << block_count) - 1ULL);
+    p->used_mask = 0ULL;
+    p->rejected_frees = 0ULL;
+    return true;
+}
+
+void *phase_rtos_slab_alloc(phase_rtos_slab_t *p) {
+    if (!p || !p->base) return NULL;
+    uint64_t free_mask = p->valid_mask & ~p->used_mask;
+    if (free_mask == 0ULL) return NULL;
+    unsigned idx = (unsigned)__builtin_ctzll(free_mask);
+    p->used_mask |= (1ULL << idx);
+    return (void *)(p->base + (size_t)idx * p->block_size);
+}
+
+bool phase_rtos_slab_free(phase_rtos_slab_t *p, void *ptr) {
+    if (!p || !p->base || !ptr) {
+        if (p) p->rejected_frees++;
+        return false;
+    }
+    uintptr_t base_addr = (uintptr_t)p->base;
+    uintptr_t addr = (uintptr_t)ptr;
+    size_t total = p->block_size * p->block_count;
+    if (addr < base_addr || addr >= base_addr + total) {
+        p->rejected_frees++;
+        return false;
+    }
+    size_t off = (size_t)(addr - base_addr);
+    if ((off % p->block_size) != 0u) {
+        p->rejected_frees++;
+        return false;
+    }
+    size_t idx = off / p->block_size;
+    uint64_t bit = 1ULL << idx;
+    if ((p->used_mask & bit) == 0ULL) {
+        p->rejected_frees++; /* double-free rejected */
+        return false;
+    }
+    p->used_mask &= ~bit;
+    return true;
+}
+
+size_t phase_rtos_slab_in_use(const phase_rtos_slab_t *p) {
+    if (!p) return 0u;
+    return (size_t)__builtin_popcountll(p->used_mask);
+}
