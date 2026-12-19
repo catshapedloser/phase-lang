@@ -1197,6 +1197,10 @@ pub fn main() {
     total += 1
     passed += run_test_file("t16_isqrt_newton", "bootstrap/tests/t16_isqrt_newton.ph", 0, 1000)
 
+    // Test 17: Multi-function trial-division prime counter (count_primes(50) = 15)
+    total += 1
+    passed += run_test_file("t17_count_primes", "bootstrap/tests/t17_count_primes.ph", 0, 15)
+
     // Test 7: Self-lex our own compiler source file if passed via CLI arg (stage1 self-lex proof)
     let argc = cli_arg_count()
     if argc >= 2 {

@@ -1,0 +1,1 @@
+fn is_prime(n: i64) -> i64 { if n < 2 { return 0; } let mut d: i64 = 2; while d * d <= n { let q: i64 = n / d; if q * d == n { return 0; } d = d + 1; } return 1; } fn count_primes(limit: i64) -> i64 { let mut c: i64 = 0; let mut i: i64 = 2; while i <= limit { if is_prime(i) == 1 { c = c + 1; } i = i + 1; } return c; } pub fn main() -> i64 { return count_primes(50); }
